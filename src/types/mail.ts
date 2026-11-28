@@ -229,7 +229,7 @@ export interface UserProfile {
   quietNightMode: boolean;
 }
 
-export type TranslationEngine = 'free' | 'ai';
+export type TranslationEngine = 'ai';
 
 export type TranslationTargetLang = 'zh-CN' | 'en' | 'ja' | 'ko';
 

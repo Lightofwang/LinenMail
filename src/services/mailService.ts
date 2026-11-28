@@ -881,68 +881,6 @@ export const mailService = {
     }
   },
 
-  async translateEmailFree(req: {
-    emailId: string;
-    targetLang: TranslationTargetLang;
-    subject: string;
-    paragraphs: string[];
-    forceRefresh?: boolean;
-  }): Promise<EmailTranslationRecord> {
-    if (isTauriRuntime()) {
-      return invoke<EmailTranslationRecord>('translate_email_free', {
-        req: {
-          emailId: req.emailId,
-          targetLang: req.targetLang,
-          subject: req.subject,
-          paragraphs: req.paragraphs,
-          forceRefresh: Boolean(req.forceRefresh),
-        },
-      });
-    }
-
-    // Web preview fallback: try Google Translate gtx endpoint directly
-    const allTexts = [req.subject, ...req.paragraphs];
-    const sep = '\n<<<LM_P>>>\n';
-    const joined = allTexts.join(sep);
-    const url = `https://translate.googleapis.com/translate_a/single?client=gtx&sl=auto&tl=${encodeURIComponent(
-      req.targetLang
-    )}&dt=t&q=${encodeURIComponent(joined)}`;
-    try {
-      const res = await fetch(url);
-      if (!res.ok) throw new Error(`HTTP ${res.status}`);
-      const json = await res.json();
-      const translatedText = Array.isArray(json?.[0])
-        ? (json[0] as unknown[])
-            .map((seg) => (Array.isArray(seg) && typeof seg[0] === 'string' ? seg[0] : ''))
-            .join('')
-        : '';
-      const parts = translatedText.split('<<<LM_P>>>').map((s) => s.trim());
-      const subject = parts[0] || req.subject;
-      const paragraphs =
-        parts.length === allTexts.length
-          ? parts.slice(1)
-          : translatedText
-              .split(/\n+/)
-              .map((s) => s.trim())
-              .filter(Boolean);
-      const record: EmailTranslationRecord = {
-        emailId: req.emailId,
-        targetLang: req.targetLang,
-        engine: 'free',
-        subject,
-        paragraphs,
-        providerLabel: '免费翻译通道',
-        updatedAt: new Date().toISOString(),
-      };
-      await mailService.saveEmailTranslation(record);
-      return record;
-    } catch {
-      throw new Error(
-        '当前网页预览环境受跨域限制，免费通道无法直连；在 Windows 桌面安装包中将由 Rust 后端直连微软/谷歌翻译通道。'
-      );
-    }
-  },
-
   async fetchEmailHtml(emailId: string): Promise<string | null> {
     if (!isTauriRuntime()) return null;
     return invoke<string | null>('fetch_email_html', { emailId });

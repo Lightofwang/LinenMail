@@ -68,15 +68,14 @@ export async function getCachedEmailTranslation(
 export async function translateEmailUnified(params: {
   email: EmailItem;
   targetLang: TranslationTargetLang;
-  engine: TranslationEngine;
   llmProfile?: LlmProfile | null;
   forceRefresh?: boolean;
 }): Promise<{ record: EmailTranslationRecord; fromCache: boolean }> {
-  const { email, targetLang, engine, llmProfile, forceRefresh = false } = params;
+  const { email, targetLang, llmProfile, forceRefresh = false } = params;
 
   // 1. Check local cache first unless forceRefresh is requested
   if (!forceRefresh) {
-    const cached = await mailService.getEmailTranslation(email.id, targetLang, engine);
+    const cached = await mailService.getEmailTranslation(email.id, targetLang, 'ai');
     if (cached && cached.paragraphs.length > 0) {
       return { record: cached, fromCache: true };
     }
@@ -86,27 +85,10 @@ export async function translateEmailUnified(params: {
     .map((p) => p.trim())
     .filter(Boolean);
 
-  // 2. Zero-config free translation channel (Rust backend: Microsoft Edge -> Google fallback)
-  if (engine === 'free') {
-    try {
-      const record = await mailService.translateEmailFree({
-        emailId: email.id,
-        targetLang,
-        subject: email.subject,
-        paragraphs: sourceParagraphs,
-        forceRefresh,
-      });
-      return { record, fromCache: false };
-    } catch (err) {
-      const msg = err instanceof Error ? err.message : String(err);
-      throw new TranslationError(msg, 'TRANSLATE_FAILED');
-    }
-  }
-
-  // 3. Custom OpenAI-compatible AI LLM channel
+  // 2. Custom OpenAI-compatible AI LLM channel
   if (!llmProfile || !isLlmProfileConfigured(llmProfile)) {
     throw new TranslationError(
-      '尚未配置可用的自定义 AI 大模型密钥，请前往「系统设置 → AI 大模型配置」填写 API Key，或先切换至「免费通道」。',
+      '尚未配置可用的自定义 AI 大模型，请前往「系统设置 → 邮件翻译与 AI 大模型配置」填写 API Key 或本地模型地址。',
       'NO_AI_KEY'
     );
   }

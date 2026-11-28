@@ -204,7 +204,6 @@ pub fn run() {
             commands::invoke_llm_chat,
             commands::get_email_translation,
             commands::save_email_translation,
-            commands::translate_email_free,
             commands::save_user_profile,
             commands::save_system_settings,
             commands::toggle_contact_star,

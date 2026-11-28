@@ -253,8 +253,21 @@ function sanitizeCssValue(val: string): string | null {
   return cleaned;
 }
 
+function parseHtmlLength(val?: string | null): string | null {
+  if (!val) return null;
+  const trimmed = val.trim();
+  if (/^\d+(?:\.\d+)?$/.test(trimmed)) {
+    return `${trimmed}px`;
+  }
+  if (/^\d+(?:\.\d+)?(?:px|%|em|rem)$/i.test(trimmed)) {
+    return trimmed;
+  }
+  return null;
+}
+
 function parseSafeInlineStyle(el: Element): React.CSSProperties {
   const style: React.CSSProperties = {};
+  const tag = el.tagName.toLowerCase();
   const rawStyle = el.getAttribute('style') || '';
 
   // Map safe legacy HTML email presentation attributes first
@@ -262,15 +275,19 @@ function parseSafeInlineStyle(el: Element): React.CSSProperties {
   if (bgcolor && /^#[0-9a-f]{3,8}$|^[a-z]{3,20}$/i.test(bgcolor.trim())) {
     style.backgroundColor = bgcolor.trim();
   }
+  const widthAttr = parseHtmlLength(el.getAttribute('width'));
+  if (widthAttr && (tag === 'table' || tag === 'td' || tag === 'th' || tag === 'div')) {
+    style.width = widthAttr;
+  }
   const align = el.getAttribute('align')?.trim().toLowerCase();
-  if (align === 'left' || align === 'center' || align === 'right' || align === 'justify') {
+  if (tag !== 'table' && (align === 'left' || align === 'center' || align === 'right' || align === 'justify')) {
     style.textAlign = align;
   }
   const valign = el.getAttribute('valign')?.trim().toLowerCase();
   if (valign === 'top' || valign === 'middle' || valign === 'bottom' || valign === 'baseline') {
     style.verticalAlign = valign;
   }
-  if (el.tagName.toLowerCase() === 'font') {
+  if (tag === 'font') {
     const colorAttr = el.getAttribute('color');
     if (colorAttr && /^#[0-9a-f]{3,8}$|^[a-z]{3,20}$/i.test(colorAttr.trim())) {
       style.color = colorAttr.trim();
@@ -478,10 +495,62 @@ const SafeEmailImage: React.FC<{
   );
 };
 
+type AlignmentContext = 'none' | 'center' | 'left' | 'right';
+
+function hasExplicitSideMargin(style: React.CSSProperties): boolean {
+  const isZeroOrEmpty = (v?: string | number) => {
+    if (v === undefined || v === null) return true;
+    const s = String(v).trim().toLowerCase();
+    return s === '' || s === '0' || s === '0px';
+  };
+  if (!isZeroOrEmpty(style.marginLeft) || !isZeroOrEmpty(style.marginRight)) {
+    return true;
+  }
+  if (style.margin !== undefined && style.margin !== null) {
+    const parts = String(style.margin).trim().toLowerCase().split(/\s+/);
+    if (parts.some((p) => p === 'auto')) return true;
+    // 1-value ("0" or "16px"): if non-zero, only treat as explicit if >0
+    if (parts.length === 1) return !isZeroOrEmpty(parts[0]);
+    // 2-value ("16px 0") or 3-value ("16px 0 8px"): horizontal is parts[1]
+    if (parts.length === 2 || parts.length === 3) return !isZeroOrEmpty(parts[1]);
+    // 4-value ("16px 0 8px 0"): right is parts[1], left is parts[3]
+    if (parts.length >= 4) return !isZeroOrEmpty(parts[1]) || !isZeroOrEmpty(parts[3]);
+  }
+  return false;
+}
+
+function applyHorizontalAlignMargin(
+  style: React.CSSProperties,
+  align: 'center' | 'left' | 'right'
+): React.CSSProperties {
+  const next: React.CSSProperties = { ...style };
+  if (next.margin !== undefined && next.margin !== null) {
+    const parts = String(next.margin).trim().split(/\s+/);
+    const top = parts[0];
+    const bottom = parts.length >= 3 ? parts[2] : parts[0];
+    delete next.margin;
+    if (next.marginTop === undefined && top) next.marginTop = top;
+    if (next.marginBottom === undefined && bottom) next.marginBottom = bottom;
+  }
+  if (align === 'center') {
+    next.marginLeft = 'auto';
+    next.marginRight = 'auto';
+  } else if (align === 'right') {
+    next.marginLeft = 'auto';
+    next.marginRight = 0;
+  } else {
+    next.marginLeft = 0;
+    next.marginRight = 'auto';
+  }
+  return next;
+}
+
 function convertDomNodeToReact(
   node: ChildNode,
   keyPrefix: string,
-  depth: number
+  depth: number,
+  parentAlign: AlignmentContext = 'none',
+  tableDepth = 0
 ): React.ReactNode {
   if (depth > 48) return null;
 
@@ -531,10 +600,29 @@ function convertDomNodeToReact(
     );
   }
 
+  const style = parseSafeInlineStyle(el);
+  const explicitAlignAttr = el.getAttribute('align')?.trim().toLowerCase();
+  const nextParentAlign: AlignmentContext =
+    tag === 'center' || explicitAlignAttr === 'center' || style.textAlign === 'center'
+      ? 'center'
+      : explicitAlignAttr === 'left' || style.textAlign === 'left'
+      ? 'left'
+      : explicitAlignAttr === 'right' || style.textAlign === 'right'
+      ? 'right'
+      : parentAlign;
+
+  const nextTableDepth = tag === 'table' ? tableDepth + 1 : tableDepth;
+
   // Convert children
   const children: React.ReactNode[] = [];
   el.childNodes.forEach((child, idx) => {
-    const rendered = convertDomNodeToReact(child, `${keyPrefix}-${idx}`, depth + 1);
+    const rendered = convertDomNodeToReact(
+      child,
+      `${keyPrefix}-${idx}`,
+      depth + 1,
+      nextParentAlign,
+      nextTableDepth
+    );
     if (rendered !== null && rendered !== undefined && rendered !== false) {
       children.push(rendered);
     }
@@ -544,8 +632,6 @@ function convertDomNodeToReact(
   if (!ALLOWED_TAGS.has(tag)) {
     return children.length > 0 ? <React.Fragment key={keyPrefix}>{children}</React.Fragment> : null;
   }
-
-  const style = parseSafeInlineStyle(el);
 
   if (tag === 'a') {
     const href = el.getAttribute('href')?.trim() || '';
@@ -597,13 +683,29 @@ function convertDomNodeToReact(
   }
 
   if (tag === 'table') {
+    const hasCustomHorizontalMargin = hasExplicitSideMargin(style);
+    const shouldAutoCenterTable =
+      !hasCustomHorizontalMargin &&
+      explicitAlignAttr !== 'left' &&
+      explicitAlignAttr !== 'right' &&
+      (explicitAlignAttr === 'center' ||
+        parentAlign === 'center' ||
+        (tableDepth <= 1 && parentAlign !== 'left' && parentAlign !== 'right'));
+
+    let resolvedTableStyle: React.CSSProperties = style;
+    if (shouldAutoCenterTable) {
+      resolvedTableStyle = applyHorizontalAlignMargin(style, 'center');
+    } else if (!hasCustomHorizontalMargin && (explicitAlignAttr === 'left' || explicitAlignAttr === 'right')) {
+      resolvedTableStyle = applyHorizontalAlignMargin(style, explicitAlignAttr);
+    }
+
     const tableStyle: React.CSSProperties = {
-      ...style,
+      ...resolvedTableStyle,
       maxWidth: '100%',
       borderCollapse: 'collapse',
     };
     return (
-      <div key={keyPrefix} className="max-w-full overflow-x-auto my-1">
+      <div key={keyPrefix} className="w-full max-w-full overflow-x-auto my-1">
         <table style={tableStyle} className="max-w-full">
           {children}
         </table>
@@ -670,8 +772,35 @@ function convertDomNodeToReact(
   }
 
   // Prevent overly wide fixed container divs from forcing horizontal scroll
-  if (safeTag === 'div' && style.width && !style.maxWidth) {
-    style.maxWidth = '100%';
+  // and center fixed-width/max-width top-level card divs (whose <style> margin: 0 auto may have been stripped)
+  if (safeTag === 'div') {
+    if (style.width && !style.maxWidth) {
+      style.maxWidth = '100%';
+    }
+    const hasConstrainedWidth =
+      (style.width && style.width !== '100%' && style.width !== 'auto') ||
+      (style.maxWidth && style.maxWidth !== '100%' && style.maxWidth !== 'none');
+    const hasCustomHorizontalMargin = hasExplicitSideMargin(style);
+    let divStyle = style;
+    if (
+      hasConstrainedWidth &&
+      !hasCustomHorizontalMargin &&
+      explicitAlignAttr !== 'left' &&
+      explicitAlignAttr !== 'right' &&
+      (parentAlign === 'center' ||
+        explicitAlignAttr === 'center' ||
+        (tableDepth === 0 && depth <= 2 && parentAlign !== 'left' && parentAlign !== 'right'))
+    ) {
+      divStyle = applyHorizontalAlignMargin(style, 'center');
+    }
+    return React.createElement(
+      safeTag,
+      {
+        key: keyPrefix,
+        style: Object.keys(divStyle).length > 0 ? divStyle : undefined,
+      },
+      ...children
+    );
   }
 
   const extraClass =
@@ -720,7 +849,7 @@ export const SafeEmailHtml: React.FC<{ html: string }> = ({ html }) => {
   if (!renderedNodes) return null;
 
   return (
-    <div className="email-rich-html font-body text-body-md text-light-on-surface leading-relaxed break-words overflow-x-auto max-w-full">
+    <div className="email-rich-html w-full font-body text-body-md text-light-on-surface leading-relaxed break-words overflow-x-auto max-w-full">
       {renderedNodes}
     </div>
   );

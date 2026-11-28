@@ -14,7 +14,6 @@ import {
   LabelItem,
   LlmProfile,
   MailFolder,
-  TranslationEngine,
   TranslationTargetLang,
   TranslationTargetPreference,
 } from '../types/mail';
@@ -54,7 +53,6 @@ interface MainInboxViewProps {
   searchQuery: string;
   tagFilter: string | null;
   activeLlm: LlmProfile;
-  translationEngine?: TranslationEngine;
   translationTargetLang?: TranslationTargetPreference;
   enableShortcuts: boolean;
   minimalReading: boolean;
@@ -129,7 +127,6 @@ export const MainInboxView: React.FC<MainInboxViewProps> = ({
   searchQuery,
   tagFilter,
   activeLlm,
-  translationEngine = 'free',
   translationTargetLang = 'auto',
   enableShortcuts,
   minimalReading,
@@ -179,7 +176,6 @@ export const MainInboxView: React.FC<MainInboxViewProps> = ({
   const [translation, setTranslation] = useState<EmailTranslationRecord | null>(null);
   const [translationFromCache, setTranslationFromCache] = useState(false);
   const [selectedTargetLang, setSelectedTargetLang] = useState<TranslationTargetLang>('zh-CN');
-  const [selectedEngine, setSelectedEngine] = useState<TranslationEngine>(translationEngine);
   const [translationError, setTranslationError] = useState<{
     message: string;
     code: 'NO_AI_KEY' | 'TRANSLATE_FAILED';
@@ -261,14 +257,12 @@ export const MainInboxView: React.FC<MainInboxViewProps> = ({
 
     if (!activeMail) return;
     const defaultLang = detectDefaultTargetLang(activeMail, translationTargetLang);
-    const defaultEng: TranslationEngine = translationEngine || 'free';
     setSelectedTargetLang(defaultLang);
-    setSelectedEngine(defaultEng);
 
     let cancelled = false;
     void (async () => {
       try {
-        let cached = await getCachedEmailTranslation(activeMail.id, defaultLang, defaultEng);
+        let cached = await getCachedEmailTranslation(activeMail.id, defaultLang, 'ai');
         if (!cached) {
           cached = await getCachedEmailTranslation(activeMail.id);
         }
@@ -276,7 +270,6 @@ export const MainInboxView: React.FC<MainInboxViewProps> = ({
           setTranslation(cached);
           setTranslationFromCache(true);
           setSelectedTargetLang(cached.targetLang);
-          setSelectedEngine(cached.engine);
         }
       } catch {
         // Ignore silent cache lookup failures
@@ -286,7 +279,7 @@ export const MainInboxView: React.FC<MainInboxViewProps> = ({
     return () => {
       cancelled = true;
     };
-  }, [activeMail?.id, translationEngine, translationTargetLang]);
+  }, [activeMail?.id, translationTargetLang]);
 
   // Silently fetch & cache rich HTML body (with inline images) for previously synced emails
   useEffect(() => {
@@ -389,19 +382,16 @@ export const MainInboxView: React.FC<MainInboxViewProps> = ({
 
   const runTranslate = async (
     targetLang: TranslationTargetLang,
-    engine: TranslationEngine,
     forceRefresh = false
   ) => {
     if (!activeMail) return;
     setSelectedTargetLang(targetLang);
-    setSelectedEngine(engine);
     setTranslationError(null);
     setTranslating(true);
     try {
       const res = await translateEmailUnified({
         email: activeMail,
         targetLang,
-        engine,
         llmProfile: activeLlm,
         forceRefresh,
       });
@@ -433,7 +423,7 @@ export const MainInboxView: React.FC<MainInboxViewProps> = ({
       setShowTranslation(true);
       return;
     }
-    void runTranslate(selectedTargetLang, selectedEngine, false);
+    void runTranslate(selectedTargetLang, false);
   };
 
   const handleSendReply = () => {
@@ -1090,11 +1080,7 @@ export const MainInboxView: React.FC<MainInboxViewProps> = ({
                       value={selectedTargetLang}
                       disabled={translating}
                       onChange={(e) =>
-                        void runTranslate(
-                          e.target.value as TranslationTargetLang,
-                          selectedEngine,
-                          false
-                        )
+                        void runTranslate(e.target.value as TranslationTargetLang, false)
                       }
                       className="px-2.5 py-1 rounded-md bg-light-surface-container-lowest border border-light-outline-variant/30 font-label text-label-sm text-light-on-surface focus:ring-1 focus:ring-light-primary focus:outline-none cursor-pointer disabled:opacity-60"
                     >
@@ -1105,44 +1091,10 @@ export const MainInboxView: React.FC<MainInboxViewProps> = ({
                       ))}
                     </select>
 
-                    <div
-                      className="inline-flex items-center p-0.5 rounded-md bg-light-surface-container border border-light-outline-variant/20"
-                      role="group"
-                      aria-label="切换翻译引擎"
-                    >
-                      {(
-                        [
-                          { id: 'free', label: '免费通道' },
-                          { id: 'ai', label: '自定义 AI' },
-                        ] as const
-                      ).map((eng) => {
-                        const active = selectedEngine === eng.id;
-                        return (
-                          <button
-                            key={eng.id}
-                            type="button"
-                            disabled={translating}
-                            onClick={() => {
-                              if (selectedEngine !== eng.id) {
-                                void runTranslate(selectedTargetLang, eng.id, false);
-                              }
-                            }}
-                            className={`px-2.5 py-0.5 rounded font-label text-label-sm whitespace-nowrap shrink-0 transition-colors cursor-pointer disabled:opacity-60 ${
-                              active
-                                ? 'bg-light-surface-container-lowest text-light-on-surface shadow-xs'
-                                : 'text-light-on-surface-variant hover:text-light-on-surface'
-                            }`}
-                          >
-                            {eng.label}
-                          </button>
-                        );
-                      })}
-                    </div>
-
                     <button
                       type="button"
                       disabled={translating}
-                      onClick={() => void runTranslate(selectedTargetLang, selectedEngine, true)}
+                      onClick={() => void runTranslate(selectedTargetLang, true)}
                       title="跳过缓存重新翻译"
                       className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md text-light-on-surface-variant hover:bg-light-surface-container hover:text-light-on-surface font-label text-label-sm whitespace-nowrap shrink-0 transition-colors cursor-pointer disabled:opacity-60"
                     >
@@ -1190,21 +1142,7 @@ export const MainInboxView: React.FC<MainInboxViewProps> = ({
                     <button
                       type="button"
                       disabled={translating}
-                      onClick={() =>
-                        void runTranslate(
-                          selectedTargetLang,
-                          selectedEngine === 'ai' ? 'free' : 'ai',
-                          false
-                        )
-                      }
-                      className="px-3 py-1 rounded-full bg-light-surface-container-lowest text-light-on-surface hover:bg-light-surface-container font-label text-label-sm whitespace-nowrap shrink-0 transition-colors cursor-pointer"
-                    >
-                      {selectedEngine === 'ai' ? '改用免费通道' : '改用自定义 AI'}
-                    </button>
-                    <button
-                      type="button"
-                      disabled={translating}
-                      onClick={() => void runTranslate(selectedTargetLang, selectedEngine, true)}
+                      onClick={() => void runTranslate(selectedTargetLang, true)}
                       className="px-3 py-1 rounded-full bg-light-surface-container-lowest text-light-on-surface hover:bg-light-surface-container font-label text-label-sm whitespace-nowrap shrink-0 transition-colors cursor-pointer"
                     >
                       重试

@@ -873,11 +873,11 @@ export const SystemSettingsView: React.FC<SystemSettingsViewProps> = ({
                     邮件翻译与 AI 大模型配置
                   </h2>
                   <span className="font-mono text-mono-sm text-light-secondary">
-                    免费通道 + OpenAI 兼容
+                    OpenAI 兼容
                   </span>
                 </div>
                 <p className="font-body text-body-sm text-light-on-surface-variant">
-                  支持零配置免密钥免费通道与自定义 OpenAI 兼容大模型双引擎翻译（结果自动本地缓存），同时支持写信一键美化。
+                  使用自定义 OpenAI 兼容大模型进行整封邮件翻译（结果自动本地缓存），同时支持写信一键美化。
                 </p>
               </div>
 
@@ -893,48 +893,9 @@ export const SystemSettingsView: React.FC<SystemSettingsViewProps> = ({
               </button>
             </div>
 
-            {/* Translation Engine & Target Language Defaults */}
+            {/* Translation Target Language Default */}
             <div className="flex flex-col gap-gutter-sm py-gutter-sm border-y border-light-outline-variant/25">
               <div className="flex flex-wrap items-center justify-between gap-gutter-md">
-                <div className="flex flex-col">
-                  <span className="font-title text-title-md text-light-on-surface">
-                    默认邮件翻译引擎
-                  </span>
-                  <span className="font-body text-body-sm text-light-on-surface-variant">
-                    阅读邮件点击「翻译邮件」时默认使用的通道，也可在译文栏随时单封切换
-                  </span>
-                </div>
-                <div
-                  className="flex items-center gap-gutter-xs bg-light-surface-container-low p-gutter-xs rounded-full"
-                  role="group"
-                  aria-label="默认邮件翻译引擎"
-                >
-                  {(
-                    [
-                      { id: 'free', label: '免配置免费通道' },
-                      { id: 'ai', label: '自定义 AI 大模型' },
-                    ] as const
-                  ).map((opt) => {
-                    const active = (systemSettings.translationEngine || 'free') === opt.id;
-                    return (
-                      <button
-                        key={opt.id}
-                        type="button"
-                        onClick={() => onUpdateSystemSettings({ translationEngine: opt.id })}
-                        className={`px-gutter-md py-gutter-xs rounded-full font-label text-label-md whitespace-nowrap shrink-0 transition-colors duration-state-change cursor-pointer ${
-                          active
-                            ? 'bg-light-surface-container-lowest text-light-on-surface shadow-sm'
-                            : 'text-light-on-surface-variant hover:text-light-on-surface'
-                        }`}
-                      >
-                        {opt.label}
-                      </button>
-                    );
-                  })}
-                </div>
-              </div>
-
-              <div className="flex flex-wrap items-center justify-between gap-gutter-md pt-gutter-xs">
                 <div className="flex flex-col">
                   <span className="font-title text-title-md text-light-on-surface">
                     默认翻译目标语言

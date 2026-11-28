@@ -1367,7 +1367,6 @@ export default function App() {
           searchQuery={searchQuery}
           tagFilter={tagFilter}
           activeLlm={activeLlm}
-          translationEngine={systemSettings.translationEngine || 'free'}
           translationTargetLang={systemSettings.translationTargetLang || 'auto'}
           enableShortcuts={profile.enableShortcuts}
           minimalReading={profile.minimalReading}

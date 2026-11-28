@@ -237,7 +237,7 @@ fn default_true() -> bool {
 }
 
 fn default_translation_engine() -> String {
-    "free".to_string()
+    "ai".to_string()
 }
 
 fn default_translation_target_lang() -> String {
@@ -426,15 +426,4 @@ pub struct EmailTranslationRecord {
     pub provider_label: String,
     #[serde(default)]
     pub updated_at: String,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct FreeTranslateRequest {
-    pub email_id: String,
-    pub target_lang: String,
-    pub subject: String,
-    pub paragraphs: Vec<String>,
-    #[serde(default)]
-    pub force_refresh: bool,
 }

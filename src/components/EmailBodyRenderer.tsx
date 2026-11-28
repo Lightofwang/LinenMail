@@ -267,7 +267,7 @@ export const EmailBodyRenderer: React.FC<EmailBodyRendererProps> = ({
 
   if (hasRichHtml && !preferPlain) {
     return (
-      <div className="w-full max-w-[90ch] flex flex-col gap-3">
+      <div className="w-full flex flex-col gap-3">
         <div className="flex items-center justify-end">
           <button
             type="button"
