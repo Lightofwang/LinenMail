@@ -7,6 +7,7 @@ import {
   filterUnifiedDraftsByAccount,
   getAccountCompactLabel,
   getAccountInboxUnreadCount,
+  getHeaderAccountContext,
   resolveComposeAccountId,
   resolveSelectedAccountId,
 } from './accountScope';
@@ -209,3 +210,27 @@ test('getAccountCompactLabel maps common domains cleanly', () => {
     'atelier.cn'
   );
 });
+
+test('getHeaderAccountContext resolves all mailboxes, specific account, and single account', () => {
+  const allCtx = getHeaderAccountContext('all', ACCOUNTS);
+  assert.equal(allCtx.mode, 'all');
+  assert.equal(allCtx.label, '全部邮箱');
+  assert.equal(allCtx.canSwitch, true);
+
+  const acc2Ctx = getHeaderAccountContext('acc-2', ACCOUNTS);
+  assert.equal(acc2Ctx.mode, 'account');
+  assert.equal(acc2Ctx.label, 'alice.work@gmail.com');
+  assert.equal(acc2Ctx.badgeChar, 'G');
+  assert.equal(acc2Ctx.canSwitch, true);
+
+  const singleCtx = getHeaderAccountContext('all', [ACCOUNTS[0]]);
+  assert.equal(singleCtx.mode, 'account');
+  assert.equal(singleCtx.label, 'alice@qq.com');
+  assert.equal(singleCtx.badgeChar, 'Q');
+  assert.equal(singleCtx.canSwitch, false);
+
+  const emptyCtx = getHeaderAccountContext('all', []);
+  assert.equal(emptyCtx.mode, 'none');
+  assert.equal(emptyCtx.canSwitch, false);
+});
+
