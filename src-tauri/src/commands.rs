@@ -1,7 +1,8 @@
 use crate::carddav::{parse_csv_contacts, parse_vcards, sync_carddav_contacts_async};
 use crate::db::{format_bytes, sanitize_filename, Database};
 use crate::mail_protocol::{
-    create_imap_folder_blocking, load_older_emails_blocking, move_email_to_folder_blocking,
+    create_imap_folder_blocking, expunge_email_from_imap_blocking, expunge_emails_batch_blocking,
+    fetch_email_html_blocking, load_older_emails_blocking, move_email_to_folder_blocking,
     move_emails_to_folder_batch_blocking, refetch_attachment_blocking,
     refresh_imap_folders_blocking, send_email_blocking, sync_account_blocking,
     sync_flag_to_imap_blocking, sync_imap_folder_blocking, test_connection_blocking,
@@ -70,14 +71,72 @@ pub async fn load_older_emails(
     state: State<'_, AppState>,
     batch_size: Option<usize>,
     folder_key: Option<String>,
+    account_id: Option<String>,
 ) -> Result<LoadOlderResult, String> {
     let limit = batch_size.unwrap_or(50).clamp(10, 100);
     let target_key = folder_key
         .map(|s| s.trim().to_string())
         .filter(|s| !s.is_empty())
         .unwrap_or_else(|| "inbox".to_string());
+    let scoped_account_id = account_id
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty());
 
     if target_key != "inbox" {
+        if matches!(
+            target_key.as_str(),
+            "sent" | "trash" | "junk" | "archive" | "drafts"
+        ) {
+            let folder_accounts = {
+                let db = state.db.lock().map_err(|_| "数据库锁异常".to_string())?;
+                let folders = db.list_imap_folders_by_kind(&target_key)?;
+                let mut pairs = Vec::new();
+                for f in folders {
+                    if let Some(ref aid) = scoped_account_id {
+                        if &f.account_id != aid {
+                            continue;
+                        }
+                    }
+                    if let Some(acc) = db.get_account_with_secret(Some(&f.account_id))? {
+                        if acc.account.has_credentials {
+                            pairs.push((acc, f));
+                        }
+                    }
+                }
+                pairs
+            };
+            let db_for_task = Arc::clone(&state.db);
+            return tokio::task::spawn_blocking(move || -> Result<LoadOlderResult, String> {
+                let mut total_fetched = 0usize;
+                let mut any_more = false;
+                let mut errors = Vec::new();
+                for (acc, folder) in folder_accounts {
+                    match load_older_emails_blocking(
+                        &db_for_task,
+                        &acc,
+                        limit,
+                        &folder.folder_key,
+                        &folder.raw_name,
+                    ) {
+                        Ok((fetched, has_more)) => {
+                            total_fetched += fetched;
+                            if has_more {
+                                any_more = true;
+                            }
+                        }
+                        Err(err) => errors.push(err),
+                    }
+                }
+                Ok(LoadOlderResult {
+                    fetched_count: total_fetched,
+                    has_more: any_more,
+                    errors,
+                })
+            })
+            .await
+            .map_err(|e| format!("加载历史邮件任务中断: {}", e))?;
+        }
+
         let (acc_opt, folder_opt) = {
             let db = state.db.lock().map_err(|_| "数据库锁异常".to_string())?;
             let folder = db.get_imap_folder(&target_key)?;
@@ -123,6 +182,11 @@ pub async fn load_older_emails(
         for acc in accounts {
             if !acc.account.has_credentials {
                 continue;
+            }
+            if let Some(ref aid) = scoped_account_id {
+                if &acc.account.id != aid {
+                    continue;
+                }
             }
             match load_older_emails_blocking(&db_for_task, &acc, limit, "inbox", "INBOX") {
                 Ok((cnt, more)) => {
@@ -216,21 +280,43 @@ pub async fn move_email_to_folder(
     email_id: String,
     target_folder_key: String,
 ) -> Result<(), String> {
-    let (remote_info, target_mailbox_opt) = {
+    let (remote_info, target_mailbox_opt, stored_folder_key, is_archive) = {
         let db = state.db.lock().map_err(|_| "数据库锁异常".to_string())?;
         let remote_ref = db.get_email_remote_ref(&email_id)?;
-        let target_mbx = if target_folder_key == "inbox" {
-            Some("INBOX".to_string())
+        let account_id_opt = remote_ref.as_ref().map(|(aid, _, _)| aid.clone()).or_else(|| {
+            db.get_email_folder_and_account(&email_id)
+                .ok()
+                .flatten()
+                .and_then(|(aid, _)| aid)
+        });
+
+        let (target_mbx, resolved_key) = if target_folder_key == "inbox" {
+            (Some("INBOX".to_string()), "inbox".to_string())
+        } else if matches!(
+            target_folder_key.as_str(),
+            "trash" | "junk" | "archive" | "sent"
+        ) {
+            if let Some(ref aid) = account_id_opt {
+                if let Some(f) = db.get_imap_folder_by_kind(aid, &target_folder_key)? {
+                    (Some(f.raw_name), f.folder_key)
+                } else {
+                    (None, target_folder_key.clone())
+                }
+            } else {
+                (None, target_folder_key.clone())
+            }
         } else if target_folder_key.starts_with("imap:") {
-            db.get_imap_folder(&target_folder_key)?.map(|f| f.raw_name)
+            let mbx = db.get_imap_folder(&target_folder_key)?.map(|f| f.raw_name);
+            (mbx, target_folder_key.clone())
         } else {
-            None
+            (None, target_folder_key.clone())
         };
+
         let acc = match &remote_ref {
             Some((aid, _, _)) => db.get_account_with_secret(Some(aid))?,
             None => None,
         };
-        ((remote_ref, acc), target_mbx)
+        ((remote_ref, acc), target_mbx, resolved_key, target_folder_key == "archive")
     };
 
     if let ((Some((_, uid, source_mailbox)), Some(acc)), Some(target_mailbox)) =
@@ -246,7 +332,7 @@ pub async fn move_email_to_folder(
     }
 
     let db = state.db.lock().map_err(|_| "数据库锁异常".to_string())?;
-    db.move_email_folder(&email_id, &target_folder_key, target_folder_key == "archive")
+    db.move_email_folder(&email_id, &stored_folder_key, is_archive)
 }
 
 pub async fn run_sync_all_internal(
@@ -414,7 +500,60 @@ pub async fn update_email_flags(
 }
 
 #[tauri::command]
-pub async fn delete_email(state: State<'_, AppState>, email_id: String) -> Result<(), String> {
+pub async fn delete_email(state: State<'_, AppState>, email_id: String) -> Result<bool, String> {
+    let (already_in_trash, remote_info, target_trash_mailbox) = {
+        let db = state.db.lock().map_err(|_| "数据库锁异常".to_string())?;
+        let (acc_id_opt, current_folder) = db
+            .get_email_folder_and_account(&email_id)?
+            .unwrap_or((None, String::new()));
+        let in_trash = db.is_trash_folder_key(&current_folder);
+
+        let remote_ref = db.get_email_remote_ref(&email_id)?;
+        let acc = match &remote_ref {
+            Some((aid, _, _)) => db.get_account_with_secret(Some(aid))?,
+            None => None,
+        };
+
+        if in_trash {
+            db.delete_email(&email_id)?;
+            (true, remote_ref.zip(acc), None)
+        } else {
+            let trash_folder = match acc_id_opt.as_deref() {
+                Some(aid) => db.get_imap_folder_by_kind(aid, "trash")?,
+                None => None,
+            };
+            let target_key = trash_folder
+                .as_ref()
+                .map(|f| f.folder_key.clone())
+                .unwrap_or_else(|| "trash".to_string());
+            let target_mbx = trash_folder.map(|f| f.raw_name);
+            db.move_email_folder(&email_id, &target_key, false)?;
+            (false, remote_ref.zip(acc), target_mbx)
+        }
+    };
+
+    if let Some(((_, uid, source_mailbox), acc)) = remote_info {
+        if acc.account.has_credentials {
+            if already_in_trash {
+                tokio::task::spawn_blocking(move || {
+                    let _ = expunge_email_from_imap_blocking(&acc, &source_mailbox, uid);
+                });
+            } else if let Some(target_mbx) = target_trash_mailbox {
+                tokio::task::spawn_blocking(move || {
+                    let _ = move_email_to_folder_blocking(&acc, &source_mailbox, uid, &target_mbx);
+                });
+            }
+        }
+    }
+
+    Ok(already_in_trash)
+}
+
+#[tauri::command]
+pub async fn permanent_delete_email(
+    state: State<'_, AppState>,
+    email_id: String,
+) -> Result<(), String> {
     let remote_info = {
         let db = state.db.lock().map_err(|_| "数据库锁异常".to_string())?;
         let info = if let Some((aid, uid, mailbox)) = db.get_email_remote_ref(&email_id)? {
@@ -428,11 +567,62 @@ pub async fn delete_email(state: State<'_, AppState>, email_id: String) -> Resul
     };
 
     if let Some((acc, uid, mailbox)) = remote_info {
-        tokio::task::spawn_blocking(move || {
-            let _ = sync_flag_to_imap_blocking(&acc, &mailbox, uid, "+FLAGS (\\Deleted)");
-        });
+        if acc.account.has_credentials {
+            tokio::task::spawn_blocking(move || {
+                let _ = expunge_email_from_imap_blocking(&acc, &mailbox, uid);
+            });
+        }
     }
     Ok(())
+}
+
+#[tauri::command]
+pub async fn empty_trash(
+    state: State<'_, AppState>,
+    account_id: Option<String>,
+) -> Result<usize, String> {
+    let scoped_aid = account_id
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string);
+    let (count, grouped_remote) = {
+        let db = state.db.lock().map_err(|_| "数据库锁异常".to_string())?;
+        let trash_items = db.list_trash_emails_for_empty(scoped_aid.as_deref())?;
+        if trash_items.is_empty() {
+            return Ok(0);
+        }
+        let ids: Vec<String> = trash_items.iter().map(|(id, _)| id.clone()).collect();
+        let mut by_account: std::collections::HashMap<String, Vec<(u32, String)>> =
+            std::collections::HashMap::new();
+        for (_, remote_opt) in trash_items {
+            if let Some((aid, uid, mbx)) = remote_opt {
+                by_account.entry(aid).or_default().push((uid, mbx));
+            }
+        }
+
+        let mut tasks = Vec::new();
+        for (aid, items) in by_account {
+            if let Some(acc) = db.get_account_with_secret(Some(&aid))? {
+                if acc.account.has_credentials {
+                    tasks.push((acc, items));
+                }
+            }
+        }
+
+        db.mark_emails_permanently_deleted(&ids)?;
+        (ids.len(), tasks)
+    };
+
+    if !grouped_remote.is_empty() {
+        tokio::task::spawn_blocking(move || {
+            for (acc, items) in grouped_remote {
+                let _ = expunge_emails_batch_blocking(&acc, &items);
+            }
+        });
+    }
+
+    Ok(count)
 }
 
 fn build_attachments_from_paths(paths: Vec<std::path::PathBuf>) -> Vec<EmailAttachment> {
@@ -1130,6 +1320,46 @@ pub async fn translate_email_free(
     }
 
     Ok(record)
+}
+
+#[tauri::command]
+pub async fn fetch_email_html(
+    state: State<'_, AppState>,
+    email_id: String,
+) -> Result<Option<String>, String> {
+    let (cached, remote_info) = {
+        let db = state.db.lock().map_err(|_| "数据库锁异常".to_string())?;
+        if let Some(existing) = db.get_email_html(&email_id)? {
+            (Some(existing), None)
+        } else {
+            let remote = if let Some((aid, uid, mailbox)) = db.get_email_remote_ref(&email_id)? {
+                db.get_account_with_secret(Some(&aid))?
+                    .map(|acc| (acc, mailbox, uid))
+            } else {
+                None
+            };
+            (None, remote)
+        }
+    };
+
+    if let Some(existing) = cached {
+        return Ok(Some(existing));
+    }
+
+    let Some((acc, mailbox, uid)) = remote_info else {
+        return Ok(None);
+    };
+
+    let html = tokio::task::spawn_blocking(move || fetch_email_html_blocking(&acc, &mailbox, uid))
+        .await
+        .map_err(|e| format!("拉取富文本正文任务中断: {}", e))??;
+
+    {
+        let db = state.db.lock().map_err(|_| "数据库锁异常".to_string())?;
+        let _ = db.update_email_html(&email_id, &html);
+    }
+
+    Ok(Some(html))
 }
 
 #[tauri::command]

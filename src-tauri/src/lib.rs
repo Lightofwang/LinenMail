@@ -183,6 +183,8 @@ pub fn run() {
             commands::delete_draft,
             commands::update_email_flags,
             commands::delete_email,
+            commands::permanent_delete_email,
+            commands::empty_trash,
             commands::pick_attachment_files,
             commands::read_attachment_paths,
             commands::download_attachment,
@@ -214,6 +216,7 @@ pub fn run() {
             commands::sync_imap_folder,
             commands::create_imap_folder,
             commands::move_email_to_folder,
+            commands::fetch_email_html,
         ])
         .run(tauri::generate_context!())
         .expect("error while running LinenMail desktop application");

@@ -37,6 +37,25 @@ import {
   SystemSettingsState,
   UserProfile,
 } from './types/mail';
+import {
+  AccountScope,
+  emailBelongsToAccount,
+  filterEmailsByAccount,
+  filterImapFoldersByAccount,
+  filterUnifiedDraftsByAccount,
+  getAccountInboxUnreadCount,
+  resolveComposeAccountId,
+  resolveSelectedAccountId,
+} from './utils/accountScope';
+import {
+  buildUnifiedDrafts,
+  emailBelongsToFolder,
+  getSystemImapFoldersByKind,
+  isEmailInTrash,
+  isUnifiedSystemKind,
+  resolveCanonicalFolder,
+  UnifiedSystemKind,
+} from './utils/folderMatching';
 import { AccountSettingsView } from './views/AccountSettingsView';
 import { ComposeView } from './views/ComposeView';
 import { ContactsView } from './views/ContactsView';
@@ -46,6 +65,7 @@ import { OnboardingView } from './views/OnboardingView';
 import { SystemSettingsView } from './views/SystemSettingsView';
 
 const STORAGE_KEY = 'linenmail_workspace_v2';
+const SELECTED_ACCOUNT_STORAGE_KEY = 'linenmail_selected_account_v1';
 
 interface PersistedState {
   emails: EmailItem[];
@@ -178,6 +198,13 @@ export default function App() {
 
   const [activeRoute, setActiveRoute] = useState<AppRoute>('inbox');
   const [activeFolder, setActiveFolder] = useState<MailFolder>('inbox');
+  const [rawSelectedAccountId, setRawSelectedAccountId] = useState<AccountScope>(() => {
+    try {
+      return localStorage.getItem(SELECTED_ACCOUNT_STORAGE_KEY) || 'all';
+    } catch {
+      return 'all';
+    }
+  });
   const [activeEmailId, setActiveEmailId] = useState<string>(initial.emails[0]?.id || '');
   const [searchQuery, setSearchQuery] = useState<string>('');
   const [tagFilter, setTagFilter] = useState<string | null>(null);
@@ -328,9 +355,70 @@ export default function App() {
     [accounts]
   );
 
+  const selectedAccountId = useMemo(
+    () => resolveSelectedAccountId(rawSelectedAccountId, accounts),
+    [rawSelectedAccountId, accounts]
+  );
+
+  const activeScopeAccount = useMemo(
+    () =>
+      selectedAccountId === 'all'
+        ? null
+        : accounts.find((a) => a.id === selectedAccountId) || null,
+    [selectedAccountId, accounts]
+  );
+
+  const totalInboxUnreadCount = useMemo(
+    () => getAccountInboxUnreadCount(emails, 'all', defaultAccount?.id, imapFolders),
+    [emails, defaultAccount?.id, imapFolders]
+  );
+
+  const unreadByAccountId = useMemo(() => {
+    const map: Record<string, number> = {};
+    for (const acc of accounts) {
+      map[acc.id] = getAccountInboxUnreadCount(emails, acc.id, defaultAccount?.id, imapFolders);
+    }
+    return map;
+  }, [accounts, emails, defaultAccount?.id, imapFolders]);
+
+  const scopedEmails = useMemo(
+    () => filterEmailsByAccount(emails, selectedAccountId, defaultAccount?.id),
+    [emails, selectedAccountId, defaultAccount?.id]
+  );
+
+  const scopedImapFolders = useMemo(
+    () => filterImapFoldersByAccount(imapFolders, selectedAccountId),
+    [imapFolders, selectedAccountId]
+  );
+
   const inboxUnreadCount = useMemo(
-    () => emails.filter((e) => e.folder === 'inbox' && !e.archived && e.unread).length,
-    [emails]
+    () => getAccountInboxUnreadCount(emails, selectedAccountId, defaultAccount?.id, imapFolders),
+    [emails, selectedAccountId, defaultAccount?.id, imapFolders]
+  );
+
+  const allUnifiedDrafts = useMemo(
+    () => buildUnifiedDrafts(drafts, emails, imapFolders),
+    [drafts, emails, imapFolders]
+  );
+
+  const unifiedDrafts = useMemo(
+    () => filterUnifiedDraftsByAccount(allUnifiedDrafts, selectedAccountId, accounts),
+    [allUnifiedDrafts, selectedAccountId, accounts]
+  );
+
+  const trashCount = useMemo(
+    () => scopedEmails.filter((e) => emailBelongsToFolder(e, 'trash', scopedImapFolders)).length,
+    [scopedEmails, scopedImapFolders]
+  );
+
+  const junkCount = useMemo(
+    () => scopedEmails.filter((e) => emailBelongsToFolder(e, 'junk', scopedImapFolders)).length,
+    [scopedEmails, scopedImapFolders]
+  );
+
+  const serverDraftFolders = useMemo(
+    () => getSystemImapFoldersByKind(scopedImapFolders, 'drafts'),
+    [scopedImapFolders]
   );
 
   // Dynamically recompute label counts from live emails
@@ -394,18 +482,30 @@ export default function App() {
   const activeImapFolder = useMemo(
     () =>
       activeFolder.startsWith('imap:')
-        ? imapFolders.find((f) => f.folderKey === activeFolder) || null
+        ? scopedImapFolders.find((f) => f.folderKey === activeFolder) || null
         : null,
-    [activeFolder, imapFolders]
+    [activeFolder, scopedImapFolders]
   );
+
+  const activeSystemImapFolders = useMemo(() => {
+    if (isUnifiedSystemKind(activeFolder) && activeFolder !== 'drafts') {
+      return getSystemImapFoldersByKind(scopedImapFolders, activeFolder);
+    }
+    return [];
+  }, [activeFolder, scopedImapFolders]);
 
   const handleLoadOlderEmails = useCallback(async () => {
     if (loadingOlder || syncing || syncingFolder) return;
     const targetFolder = activeFolder;
+    const cacheKey = `${selectedAccountId}:${targetFolder}`;
     setLoadingOlder(true);
     try {
-      const res = await mailService.loadOlderEmails(50, targetFolder);
-      setHasMoreOlderByFolder((prev) => ({ ...prev, [targetFolder]: res.hasMore }));
+      const res = await mailService.loadOlderEmails(
+        50,
+        targetFolder,
+        selectedAccountId === 'all' ? null : selectedAccountId
+      );
+      setHasMoreOlderByFolder((prev) => ({ ...prev, [cacheKey]: res.hasMore }));
       if (mailService.isDesktop()) {
         await refreshFromSqlite();
       }
@@ -423,7 +523,7 @@ export default function App() {
     } finally {
       setLoadingOlder(false);
     }
-  }, [loadingOlder, syncing, syncingFolder, activeFolder, refreshFromSqlite]);
+  }, [loadingOlder, syncing, syncingFolder, activeFolder, selectedAccountId, refreshFromSqlite]);
 
   const handleRefreshImapFolders = useCallback(async () => {
     if (refreshingFolders) return;
@@ -468,27 +568,110 @@ export default function App() {
     [syncingFolder, refreshFromSqlite]
   );
 
+  const handleSyncSystemKind = useCallback(
+    async (kind: UnifiedSystemKind, label: string, onlyUnsynced = false) => {
+      if (syncingFolder || !mailService.isDesktop()) return;
+      const targets = getSystemImapFoldersByKind(scopedImapFolders, kind).filter((f) =>
+        onlyUnsynced ? !f.syncedAt && f.emailCount === 0 : true
+      );
+      if (targets.length === 0) return;
+
+      setSyncingFolder(true);
+      try {
+        let totalFetched = 0;
+        for (const folder of targets) {
+          try {
+            totalFetched += await mailService.syncImapFolder(folder.id);
+          } catch {
+            // Continue syncing remaining accounts if one fails
+          }
+        }
+        await refreshFromSqlite();
+        if (!onlyUnsynced || totalFetched > 0) {
+          setSyncNotice(
+            totalFetched > 0
+              ? `「${label}」已静默同步 ${totalFetched} 封邮件`
+              : `「${label}」已是最新`
+          );
+          setTimeout(() => setSyncNotice(null), 3500);
+        }
+      } catch (e) {
+        if (!onlyUnsynced) {
+          setSyncNotice(`同步「${label}」失败：${String(e)}`);
+          setTimeout(() => setSyncNotice(null), 4500);
+        }
+      } finally {
+        setSyncingFolder(false);
+      }
+    },
+    [scopedImapFolders, syncingFolder, refreshFromSqlite]
+  );
+
+  const handleSelectAccount = (nextId: AccountScope) => {
+    setRawSelectedAccountId(nextId);
+    try {
+      localStorage.setItem(SELECTED_ACCOUNT_STORAGE_KEY, nextId);
+    } catch {
+      // Ignore storage quota errors
+    }
+
+    const nextFolders = filterImapFoldersByAccount(imapFolders, nextId);
+    const nextEmails = filterEmailsByAccount(emails, nextId, defaultAccount?.id);
+
+    let nextFolder: MailFolder = activeFolder;
+    if (
+      activeFolder.startsWith('imap:') &&
+      !nextFolders.some((f) => f.folderKey === activeFolder)
+    ) {
+      nextFolder = 'inbox';
+      setActiveFolder('inbox');
+    }
+
+    const firstMatch = nextEmails.find((e) =>
+      emailBelongsToFolder(e, nextFolder, nextFolders)
+    );
+    setActiveEmailId(firstMatch?.id || '');
+  };
+
   const handleSelectFolder = (folder: MailFolder) => {
-    setActiveFolder(folder);
+    const canonical = resolveCanonicalFolder(folder, scopedImapFolders);
+    setActiveFolder(canonical);
     setActiveRoute('inbox');
     setSearchQuery('');
-    const firstInFolder = emails.find((e) =>
-      folder === 'inbox'
-        ? e.folder === 'inbox' && !e.archived
-        : folder === 'sent'
-        ? e.folder === 'sent' && !e.archived
-        : folder === 'archive'
-        ? e.folder === 'archive' || !!e.archived
-        : e.folder === folder && !e.archived
+    const firstInFolder = scopedEmails.find((e) =>
+      emailBelongsToFolder(e, canonical, scopedImapFolders)
     );
     if (firstInFolder) {
       setActiveEmailId(firstInFolder.id);
+    }
+    if (
+      mailService.isDesktop() &&
+      isUnifiedSystemKind(canonical) &&
+      canonical !== 'drafts'
+    ) {
+      const labelsMap: Record<UnifiedSystemKind, string> = {
+        sent: '已发送',
+        drafts: '草稿箱',
+        archive: '归档',
+        trash: '已删除',
+        junk: '垃圾邮件',
+      };
+      void handleSyncSystemKind(canonical, labelsMap[canonical], true);
+    }
+  };
+
+  const handleSelectDraftsView = () => {
+    setSearchQuery('');
+    setActiveRoute('drafts');
+    if (mailService.isDesktop()) {
+      void handleSyncSystemKind('drafts', '草稿箱', true);
     }
   };
 
   const handleCreateImapFolder = useCallback(
     async (folderName: string) => {
-      const created = await mailService.createImapFolder(folderName, defaultAccount?.id);
+      const targetAccountId = activeScopeAccount?.id || defaultAccount?.id;
+      const created = await mailService.createImapFolder(folderName, targetAccountId);
       if (mailService.isDesktop()) {
         await refreshFromSqlite();
       } else {
@@ -502,7 +685,7 @@ export default function App() {
       setSyncNotice(`已创建文件夹「${created.displayName}」`);
       setTimeout(() => setSyncNotice(null), 3500);
     },
-    [defaultAccount?.id, refreshFromSqlite]
+    [activeScopeAccount?.id, defaultAccount?.id, refreshFromSqlite]
   );
 
   const handleMoveEmailToFolder = useCallback(
@@ -570,8 +753,71 @@ export default function App() {
   };
 
   const handleDeleteEmail = (id: string) => {
-    setEmails((prev) => prev.filter((m) => m.id !== id));
+    const target = emails.find((m) => m.id === id);
+    const alreadyInTrash = target ? isEmailInTrash(target, imapFolders) : false;
+
+    if (alreadyInTrash) {
+      setEmails((prev) => prev.filter((m) => m.id !== id));
+      setSyncNotice('已彻底删除该邮件');
+      setTimeout(() => setSyncNotice(null), 2500);
+    } else {
+      const accountTrashFolder = target?.accountId
+        ? imapFolders.find((f) => f.accountId === target.accountId && f.kind === 'trash')
+        : undefined;
+      const targetTrashKey = accountTrashFolder?.folderKey || 'trash';
+      setEmails((prev) =>
+        prev.map((m) =>
+          m.id === id ? { ...m, folder: targetTrashKey, archived: false } : m
+        )
+      );
+      setSyncNotice('已移入「已删除」');
+      setTimeout(() => setSyncNotice(null), 2500);
+    }
     void mailService.deleteEmail(id);
+  };
+
+  const handleRestoreEmail = (id: string) => {
+    void handleMoveEmailToFolder(id, 'inbox', '收件箱');
+  };
+
+  const handleEmptyTrash = async () => {
+    const trashIds = new Set(
+      scopedEmails.filter((e) => isEmailInTrash(e, scopedImapFolders)).map((e) => e.id)
+    );
+    if (trashIds.size === 0) return;
+
+    setEmails((prev) => prev.filter((m) => !trashIds.has(m.id)));
+    if (mailService.isDesktop()) {
+      try {
+        const count = await mailService.emptyTrash(
+          selectedAccountId === 'all' ? null : selectedAccountId
+        );
+        await refreshFromSqlite();
+        setSyncNotice(`已彻底清空 ${count} 封已删除邮件`);
+        setTimeout(() => setSyncNotice(null), 3500);
+      } catch (e) {
+        await refreshFromSqlite();
+        setSyncNotice(`清空已删除失败：${String(e)}`);
+        setTimeout(() => setSyncNotice(null), 4500);
+      }
+    } else {
+      setSyncNotice(`已彻底清空 ${trashIds.size} 封已删除邮件`);
+      setTimeout(() => setSyncNotice(null), 3500);
+    }
+  };
+
+  const handleDeleteUnifiedDraft = async (draft: DraftItem) => {
+    if (draft.source === 'remote' && draft.remoteEmailId) {
+      const remoteId = draft.remoteEmailId;
+      setEmails((prev) => prev.filter((m) => m.id !== remoteId));
+      if (mailService.isDesktop()) {
+        await mailService.permanentDeleteEmail(remoteId);
+      }
+      setSyncNotice('已删除云端草稿');
+      setTimeout(() => setSyncNotice(null), 2500);
+      return;
+    }
+    await handleDeleteDraft(draft.id);
   };
 
   const handleChangeTag = (id: string, tag: string) => {
@@ -581,16 +827,19 @@ export default function App() {
 
   const handleSendFullEmail = useCallback(
     async (payload: {
+      accountId?: string;
       recipients: string[];
       cc: string;
       subject: string;
       body: string;
       attachments: EmailAttachment[];
     }): Promise<{ ok: boolean; sentId?: string; error?: string }> => {
+      const resolvedAccountId =
+        resolveComposeAccountId(selectedAccountId, accounts, payload.accountId) || null;
       if (mailService.isDesktop()) {
         try {
           const sentMail = await mailService.sendEmail({
-            accountId: defaultAccount?.id || null,
+            accountId: resolvedAccountId,
             recipients: payload.recipients,
             cc: payload.cc,
             subject: payload.subject,
@@ -612,6 +861,7 @@ export default function App() {
       const lines = payload.body.split('\n').filter(Boolean);
       const newMail: EmailItem = {
         id: sentId,
+        accountId: resolvedAccountId,
         sender: `我 → ${payload.recipients[0]}`,
         email: payload.recipients[0],
         recipient: recipientLabel,
@@ -635,11 +885,17 @@ export default function App() {
       setEmails((prev) => [newMail, ...prev]);
       return { ok: true, sentId };
     },
-    [defaultAccount?.id, profile.initial, profile.name]
+    [selectedAccountId, accounts, profile.initial, profile.name]
   );
 
-  const handleSendQuickReply = (toEmail: string, subject: string, body: string) => {
+  const handleSendQuickReply = (
+    toEmail: string,
+    subject: string,
+    body: string,
+    accountId?: string | null
+  ) => {
     void handleSendFullEmail({
+      accountId: accountId || undefined,
       recipients: [toEmail],
       cc: '',
       subject,
@@ -651,7 +907,8 @@ export default function App() {
   const handleScheduleEmail = async (item: ScheduledEmailItem) => {
     const withAcc: ScheduledEmailItem = {
       ...item,
-      accountId: defaultAccount?.id || null,
+      accountId:
+        resolveComposeAccountId(selectedAccountId, accounts, item.accountId) || null,
     };
     if (mailService.isDesktop()) {
       const saved = await mailService.scheduleEmail(withAcc);
@@ -724,6 +981,20 @@ export default function App() {
       `素笺 LinenMail 附件\n来自：${email.sender} <${email.email}>\n主题：${email.subject}\n文件：${att.name} (${att.size})\n`
     );
     return res.message;
+  };
+
+  const handleFetchEmailHtml = async (emailId: string): Promise<string | null> => {
+    try {
+      const html = await mailService.fetchEmailHtml(emailId);
+      if (html !== null) {
+        setEmails((prev) =>
+          prev.map((m) => (m.id === emailId ? { ...m, bodyHtml: html } : m))
+        );
+      }
+      return html;
+    } catch {
+      return null;
+    }
   };
 
   const handleDownloadContactAttachment = async (att: ContactAttachment): Promise<string> => {
@@ -871,7 +1142,21 @@ export default function App() {
     if (emailId) {
       const target = emails.find((e) => e.id === emailId);
       if (target) {
-        setActiveFolder(target.archived ? 'archive' : target.folder);
+        if (
+          selectedAccountId !== 'all' &&
+          !emailBelongsToAccount(target, selectedAccountId, defaultAccount?.id)
+        ) {
+          const nextAcc = target.accountId || 'all';
+          setRawSelectedAccountId(nextAcc);
+          try {
+            localStorage.setItem(SELECTED_ACCOUNT_STORAGE_KEY, nextAcc);
+          } catch {
+            // ignore
+          }
+        }
+        setActiveFolder(
+          target.archived ? 'archive' : resolveCanonicalFolder(target.folder, imapFolders)
+        );
         setActiveEmailId(target.id);
         setEmails((prev) => prev.map((m) => (m.id === target.id ? { ...m, unread: false } : m)));
         void mailService.updateEmailFlags(target.id, { unread: false });
@@ -884,10 +1169,14 @@ export default function App() {
   };
 
   if (activeRoute === 'compose') {
+    const composeAccountId = resolveComposeAccountId(selectedAccountId, accounts);
+    const composeAccount = accounts.find((a) => a.id === composeAccountId) || defaultAccount;
     return (
       <ComposeView
         profile={profile}
-        senderEmail={defaultAccount?.email || profile.primaryEmail}
+        senderEmail={composeAccount?.email || profile.primaryEmail}
+        accounts={accounts}
+        initialAccountId={composeAccountId}
         activeLlm={activeLlm}
         contacts={mergedContacts}
         prefill={composePrefill}
@@ -1036,7 +1325,7 @@ export default function App() {
         searchPlaceholder={searchPlaceholder}
         userInitial={profile.initial}
         userName={profile.name}
-        userEmail={defaultAccount?.email || profile.primaryEmail}
+        userEmail={activeScopeAccount?.email || defaultAccount?.email || profile.primaryEmail}
         syncing={syncing}
         lastSyncText={lastSyncText}
         onSyncNow={() => void handleSyncNow()}
@@ -1059,14 +1348,21 @@ export default function App() {
 
       {activeRoute === 'inbox' && (
         <MainInboxView
-          emails={emails}
+          emails={scopedEmails}
           labels={computedLabels}
+          accounts={accounts}
+          selectedAccountId={selectedAccountId}
+          totalUnreadCount={totalInboxUnreadCount}
+          unreadByAccountId={unreadByAccountId}
           activeFolder={activeFolder}
           activeImapFolder={activeImapFolder}
           inboxUnreadCount={inboxUnreadCount}
-          draftCount={drafts.length}
-          imapFolders={imapFolders}
+          draftCount={unifiedDrafts.length}
+          trashCount={trashCount}
+          junkCount={junkCount}
+          imapFolders={scopedImapFolders}
           refreshingFolders={refreshingFolders}
+          canSyncActiveFolder={activeSystemImapFolders.length > 0}
           activeEmailId={activeEmailId}
           searchQuery={searchQuery}
           tagFilter={tagFilter}
@@ -1077,29 +1373,44 @@ export default function App() {
           minimalReading={profile.minimalReading}
           undoSeconds={profile.undoSeconds}
           userName={profile.name}
-          userEmail={defaultAccount?.email || profile.primaryEmail}
+          userEmail={activeScopeAccount?.email || defaultAccount?.email || profile.primaryEmail}
           syncing={syncing}
           syncingFolder={syncingFolder}
           loadingOlder={loadingOlder}
           hasMoreOlder={
-            (hasMoreOlderByFolder[activeFolder] ?? mailService.isDesktop()) &&
+            (hasMoreOlderByFolder[`${selectedAccountId}:${activeFolder}`] ??
+              mailService.isDesktop()) &&
             accounts.some((a) => a.hasCredentials)
           }
           lastSyncText={lastSyncText}
           syncNotice={syncNotice}
           onSyncNow={() => void handleSyncNow()}
           onSyncActiveFolder={
-            activeImapFolder ? () => void handleSyncImapFolder(activeImapFolder) : undefined
+            activeImapFolder
+              ? () => void handleSyncImapFolder(activeImapFolder)
+              : activeSystemImapFolders.length > 0 &&
+                isUnifiedSystemKind(activeFolder) &&
+                activeFolder !== 'drafts'
+              ? () => {
+                  const labelsMap: Record<UnifiedSystemKind, string> = {
+                    sent: '已发送',
+                    drafts: '草稿箱',
+                    archive: '归档',
+                    trash: '已删除',
+                    junk: '垃圾邮件',
+                  };
+                  void handleSyncSystemKind(activeFolder, labelsMap[activeFolder], false);
+                }
+              : undefined
           }
           onLoadOlderEmails={() => void handleLoadOlderEmails()}
+          onSelectAccount={handleSelectAccount}
+          onManageAccounts={() => setActiveRoute('account')}
           onSelectFolder={(folder) => {
             setTagFilter(null);
             handleSelectFolder(folder);
           }}
-          onSelectDrafts={() => {
-            setSearchQuery('');
-            setActiveRoute('drafts');
-          }}
+          onSelectDrafts={handleSelectDraftsView}
           onSelectImapFolder={handleSelectImapFolder}
           onRefreshFolders={() => void handleRefreshImapFolders()}
           onCreateFolder={handleCreateImapFolder}
@@ -1113,32 +1424,46 @@ export default function App() {
           onToggleRead={handleToggleRead}
           onArchiveEmail={handleArchiveEmail}
           onDeleteEmail={handleDeleteEmail}
+          onRestoreEmail={handleRestoreEmail}
+          onEmptyTrash={handleEmptyTrash}
           onChangeTag={handleChangeTag}
           onSendQuickReply={handleSendQuickReply}
           onForwardEmail={(prefill) => openCompose(prefill)}
           onOpenAiSettings={() => setActiveRoute('system-settings')}
+          onFetchEmailHtml={handleFetchEmailHtml}
         />
       )}
 
       {activeRoute === 'drafts' && (
         <DraftsView
-          drafts={drafts}
+          drafts={unifiedDrafts}
+          accounts={accounts}
+          selectedAccountId={selectedAccountId}
+          totalUnreadCount={totalInboxUnreadCount}
+          unreadByAccountId={unreadByAccountId}
           searchQuery={searchQuery}
           activeFolder={activeFolder}
           inboxUnreadCount={inboxUnreadCount}
-          imapFolders={imapFolders}
+          trashCount={trashCount}
+          junkCount={junkCount}
+          imapFolders={scopedImapFolders}
           refreshingFolders={refreshingFolders}
+          canSyncDrafts={serverDraftFolders.length > 0}
+          syncingDrafts={syncingFolder}
+          onSelectAccount={handleSelectAccount}
+          onManageAccounts={() => setActiveRoute('account')}
           onSelectFolder={(folder) => {
             setTagFilter(null);
             handleSelectFolder(folder);
           }}
-          onSelectDrafts={() => setActiveRoute('drafts')}
+          onSelectDrafts={handleSelectDraftsView}
           onSelectImapFolder={handleSelectImapFolder}
           onRefreshFolders={() => void handleRefreshImapFolders()}
+          onSyncDrafts={() => void handleSyncSystemKind('drafts', '草稿箱', false)}
           onCreateFolder={handleCreateImapFolder}
           onEditDraft={(draft) =>
             openCompose({
-              draftId: draft.id,
+              draftId: draft.source === 'remote' ? undefined : draft.id,
               recipients: draft.recipients,
               cc: draft.cc,
               subject: draft.subject,
@@ -1146,7 +1471,7 @@ export default function App() {
               attachments: draft.attachments,
             })
           }
-          onDeleteDraft={(id) => void handleDeleteDraft(id)}
+          onDeleteDraft={(draft) => void handleDeleteUnifiedDraft(draft)}
           onNewCompose={() => openCompose(null)}
         />
       )}

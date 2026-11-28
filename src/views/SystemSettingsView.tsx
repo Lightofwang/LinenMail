@@ -130,8 +130,8 @@ export const SystemSettingsView: React.FC<SystemSettingsViewProps> = ({
 
   const selectableFolders = useMemo(() => {
     const custom = imapFolders.filter((f) => f.kind === 'custom');
-    const others = imapFolders.filter((f) => f.kind !== 'custom');
-    return [...custom, ...others];
+    const utility = imapFolders.filter((f) => f.kind === 'junk' || f.kind === 'trash');
+    return [...custom, ...utility];
   }, [imapFolders]);
 
   const hasMultipleAccounts = useMemo(() => {

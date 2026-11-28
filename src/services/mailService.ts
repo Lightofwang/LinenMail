@@ -530,11 +530,16 @@ export const mailService = {
     };
   },
 
-  async loadOlderEmails(batchSize = 50, folderKey?: string): Promise<LoadOlderResult> {
+  async loadOlderEmails(
+    batchSize = 50,
+    folderKey?: string,
+    accountId?: string | null
+  ): Promise<LoadOlderResult> {
     if (isTauriRuntime()) {
       return invoke<LoadOlderResult>('load_older_emails', {
         batchSize,
         folderKey: folderKey && folderKey !== 'inbox' ? folderKey : null,
+        accountId: accountId && accountId !== 'all' ? accountId : null,
       });
     }
     return {
@@ -635,9 +640,21 @@ export const mailService = {
     });
   },
 
-  async deleteEmail(emailId: string): Promise<void> {
+  async deleteEmail(emailId: string): Promise<boolean> {
+    if (!isTauriRuntime()) return false;
+    return invoke<boolean>('delete_email', { emailId });
+  },
+
+  async permanentDeleteEmail(emailId: string): Promise<void> {
     if (!isTauriRuntime()) return;
-    await invoke('delete_email', { emailId });
+    await invoke('permanent_delete_email', { emailId });
+  },
+
+  async emptyTrash(accountId?: string | null): Promise<number> {
+    if (!isTauriRuntime()) return 0;
+    return invoke<number>('empty_trash', {
+      accountId: accountId && accountId !== 'all' ? accountId : null,
+    });
   },
 
   async pickAttachmentFiles(): Promise<EmailAttachment[] | null> {
@@ -924,6 +941,11 @@ export const mailService = {
         '当前网页预览环境受跨域限制，免费通道无法直连；在 Windows 桌面安装包中将由 Rust 后端直连微软/谷歌翻译通道。'
       );
     }
+  },
+
+  async fetchEmailHtml(emailId: string): Promise<string | null> {
+    if (!isTauriRuntime()) return null;
+    return invoke<string | null>('fetch_email_html', { emailId });
   },
 
   async saveUserProfile(profile: UserProfile): Promise<void> {

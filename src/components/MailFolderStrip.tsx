@@ -1,11 +1,14 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { ImapFolderItem, MailFolder } from '../types/mail';
+import { getCustomImapFolders } from '../utils/folderMatching';
 
 interface MailFolderStripProps {
   activeFolder: MailFolder;
   isDraftsActive: boolean;
   inboxUnreadCount: number;
   draftCount: number;
+  trashCount?: number;
+  junkCount?: number;
   imapFolders: ImapFolderItem[];
   refreshingFolders?: boolean;
   onSelectFolder: (folder: MailFolder) => void;
@@ -20,6 +23,8 @@ export const MailFolderStrip: React.FC<MailFolderStripProps> = ({
   isDraftsActive,
   inboxUnreadCount,
   draftCount,
+  trashCount = 0,
+  junkCount = 0,
   imapFolders,
   refreshingFolders = false,
   onSelectFolder,
@@ -36,25 +41,17 @@ export const MailFolderStrip: React.FC<MailFolderStripProps> = ({
   const [creating, setCreating] = useState(false);
   const [createError, setCreateError] = useState<string | null>(null);
 
+  // Only show user-created custom folders after the divider; server system folders
+  // (Sent, Drafts, Archive, Trash, Junk) are seamlessly unified into the standard tabs above.
   const customFolders = useMemo(
-    () => imapFolders.filter((f) => f.kind === 'custom'),
+    () => getCustomImapFolders(imapFolders),
     [imapFolders]
-  );
-
-  const otherServerFolders = useMemo(
-    () => imapFolders.filter((f) => f.kind !== 'custom'),
-    [imapFolders]
-  );
-
-  const orderedImapFolders = useMemo(
-    () => [...customFolders, ...otherServerFolders],
-    [customFolders, otherServerFolders]
   );
 
   const hasMultipleAccounts = useMemo(() => {
-    const set = new Set(imapFolders.map((f) => f.accountId));
+    const set = new Set(customFolders.map((f) => f.accountId));
     return set.size > 1;
-  }, [imapFolders]);
+  }, [customFolders]);
 
   // Smoothly scroll active folder tab into view when changed externally
   useEffect(() => {
@@ -126,7 +123,7 @@ export const MailFolderStrip: React.FC<MailFolderStripProps> = ({
   const tabIdle =
     'border-transparent text-light-on-surface-variant hover:text-light-on-surface hover:border-light-outline-variant/60';
 
-  const isCoreActive = (key: 'inbox' | 'sent' | 'archive') =>
+  const isCoreActive = (key: 'inbox' | 'sent' | 'archive' | 'trash' | 'junk') =>
     !isDraftsActive && activeFolder === key;
 
   return (
@@ -184,14 +181,42 @@ export const MailFolderStrip: React.FC<MailFolderStripProps> = ({
             <span>归档</span>
           </button>
 
-          {orderedImapFolders.length > 0 && (
+          <button
+            type="button"
+            onClick={() => onSelectFolder('trash')}
+            aria-current={isCoreActive('trash') ? 'page' : undefined}
+            className={`${tabBase} ${isCoreActive('trash') ? tabActive : tabIdle}`}
+          >
+            <span>已删除</span>
+            {trashCount > 0 && (
+              <span className="font-mono text-mono-sm tabular-nums text-light-on-surface-variant">
+                {trashCount}
+              </span>
+            )}
+          </button>
+
+          <button
+            type="button"
+            onClick={() => onSelectFolder('junk')}
+            aria-current={isCoreActive('junk') ? 'page' : undefined}
+            className={`${tabBase} ${isCoreActive('junk') ? tabActive : tabIdle}`}
+          >
+            <span>垃圾邮件</span>
+            {junkCount > 0 && (
+              <span className="font-mono text-mono-sm tabular-nums text-light-on-surface-variant">
+                {junkCount}
+              </span>
+            )}
+          </button>
+
+          {customFolders.length > 0 && (
             <span
               className="mx-1 h-3.5 w-px bg-light-outline-variant/45 shrink-0"
               aria-hidden="true"
             />
           )}
 
-          {orderedImapFolders.map((folder) => {
+          {customFolders.map((folder) => {
             const selected = !isDraftsActive && activeFolder === folder.folderKey;
             const badgeCount =
               folder.unreadCount > 0 ? folder.unreadCount : folder.emailCount > 0 ? folder.emailCount : 0;

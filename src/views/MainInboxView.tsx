@@ -1,9 +1,11 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
+import { AccountSwitcher } from '../components/AccountSwitcher';
 import { Avatar } from '../components/Avatar';
 import { EmailBodyRenderer } from '../components/EmailBodyRenderer';
 import { MailFolderStrip } from '../components/MailFolderStrip';
 import {
   ComposePrefill,
+  ConnectedAccount,
   EmailAttachment,
   EmailItem,
   EmailTranslationRecord,
@@ -16,6 +18,7 @@ import {
   TranslationTargetLang,
   TranslationTargetPreference,
 } from '../types/mail';
+import { AccountScope, getAccountCompactLabel } from '../utils/accountScope';
 import {
   detectDefaultTargetLang,
   getCachedEmailTranslation,
@@ -24,17 +27,29 @@ import {
   translateEmailUnified,
   TranslationError,
 } from '../utils/aiClient';
+import {
+  emailBelongsToFolder,
+  getCustomImapFolders,
+  isEmailInTrash,
+} from '../utils/folderMatching';
 import { cleanMailText, isMacPlatform } from '../utils/textClean';
 
 interface MainInboxViewProps {
   emails: EmailItem[];
   labels: LabelItem[];
+  accounts: ConnectedAccount[];
+  selectedAccountId: AccountScope;
+  totalUnreadCount: number;
+  unreadByAccountId: Record<string, number>;
   activeFolder: MailFolder;
   activeImapFolder?: ImapFolderItem | null;
   inboxUnreadCount: number;
   draftCount: number;
+  trashCount?: number;
+  junkCount?: number;
   imapFolders: ImapFolderItem[];
   refreshingFolders?: boolean;
+  canSyncActiveFolder?: boolean;
   activeEmailId: string;
   searchQuery: string;
   tagFilter: string | null;
@@ -68,16 +83,28 @@ interface MainInboxViewProps {
   onToggleRead: (id: string) => void;
   onArchiveEmail: (id: string) => void;
   onDeleteEmail: (id: string) => void;
+  onRestoreEmail?: (id: string) => void;
+  onEmptyTrash?: () => Promise<void>;
+  onSelectAccount: (accountId: AccountScope) => void;
+  onManageAccounts?: () => void;
   onChangeTag: (id: string, tag: string) => void;
-  onSendQuickReply: (toEmail: string, subject: string, body: string) => void;
+  onSendQuickReply: (
+    toEmail: string,
+    subject: string,
+    body: string,
+    accountId?: string | null
+  ) => void;
   onForwardEmail: (prefill: ComposePrefill) => void;
   onOpenAiSettings?: () => void;
+  onFetchEmailHtml?: (emailId: string) => Promise<string | null>;
 }
 
 const FOLDER_TITLES: Record<string, string> = {
   inbox: '收件箱',
   sent: '已发送',
   archive: '归档',
+  trash: '已删除',
+  junk: '垃圾邮件',
 };
 
 const FORWARD_SUBJECT_RE = /^(?:转发|Fw|Fwd)\s*[:：]/i;
@@ -85,12 +112,19 @@ const FORWARD_SUBJECT_RE = /^(?:转发|Fw|Fwd)\s*[:：]/i;
 export const MainInboxView: React.FC<MainInboxViewProps> = ({
   emails,
   labels,
+  accounts,
+  selectedAccountId,
+  totalUnreadCount,
+  unreadByAccountId,
   activeFolder,
   activeImapFolder = null,
   inboxUnreadCount,
   draftCount,
+  trashCount = 0,
+  junkCount = 0,
   imapFolders,
   refreshingFolders = false,
+  canSyncActiveFolder = false,
   activeEmailId,
   searchQuery,
   tagFilter,
@@ -123,10 +157,15 @@ export const MainInboxView: React.FC<MainInboxViewProps> = ({
   onToggleRead,
   onArchiveEmail,
   onDeleteEmail,
+  onRestoreEmail,
+  onEmptyTrash,
+  onSelectAccount,
+  onManageAccounts,
   onChangeTag,
   onSendQuickReply,
   onForwardEmail,
   onOpenAiSettings,
+  onFetchEmailHtml,
 }) => {
   const [currentFilter, setCurrentFilter] = useState<InboxFilter>('all');
   const [quickReply, setQuickReply] = useState('');
@@ -154,19 +193,27 @@ export const MainInboxView: React.FC<MainInboxViewProps> = ({
   }>({ open: false, x: 0, y: 0, targetId: '' });
 
   const quickReplyRef = useRef<HTMLTextAreaElement>(null);
+  const fetchedHtmlIdsRef = useRef<Set<string>>(new Set());
+  const [loadingHtmlEmailId, setLoadingHtmlEmailId] = useState<string | null>(null);
+  const [emptyTrashConfirmOpen, setEmptyTrashConfirmOpen] = useState(false);
+  const [emptyingTrash, setEmptyingTrash] = useState(false);
 
-  // Compute emails in current folder
+  const customImapFolders = useMemo(() => getCustomImapFolders(imapFolders), [imapFolders]);
+
+  const accountById = useMemo(
+    () => new Map(accounts.map((acc) => [acc.id, acc])),
+    [accounts]
+  );
+
+  const showAccountAttribution = selectedAccountId === 'all' && accounts.length > 1;
+
+  // Compute emails in current folder (unifying local + server system folders)
   const folderEmails = useMemo(() => {
-    return emails.filter((e) => {
-      if (activeFolder === 'inbox') return e.folder === 'inbox' && !e.archived;
-      if (activeFolder === 'sent') return e.folder === 'sent' && !e.archived;
-      if (activeFolder === 'archive') return e.folder === 'archive' || !!e.archived;
-      return e.folder === activeFolder && !e.archived;
-    });
-  }, [emails, activeFolder]);
+    return emails.filter((e) => emailBelongsToFolder(e, activeFolder, imapFolders));
+  }, [emails, activeFolder, imapFolders]);
 
   const currentFolderTitle =
-    activeImapFolder?.displayName || FOLDER_TITLES[activeFolder] || '文件夹';
+    FOLDER_TITLES[activeFolder] || activeImapFolder?.displayName || '文件夹';
 
   const filteredEmails = useMemo(() => {
     return folderEmails.filter((item) => {
@@ -240,6 +287,36 @@ export const MainInboxView: React.FC<MainInboxViewProps> = ({
       cancelled = true;
     };
   }, [activeMail?.id, translationEngine, translationTargetLang]);
+
+  // Silently fetch & cache rich HTML body (with inline images) for previously synced emails
+  useEffect(() => {
+    if (
+      !activeMail ||
+      !onFetchEmailHtml ||
+      !activeMail.remoteUid ||
+      (activeMail.bodyHtml !== undefined && activeMail.bodyHtml !== null) ||
+      fetchedHtmlIdsRef.current.has(activeMail.id)
+    ) {
+      return;
+    }
+
+    const targetId = activeMail.id;
+    fetchedHtmlIdsRef.current.add(targetId);
+    let cancelled = false;
+    setLoadingHtmlEmailId(targetId);
+
+    void onFetchEmailHtml(targetId)
+      .catch(() => null)
+      .finally(() => {
+        if (!cancelled) {
+          setLoadingHtmlEmailId((prev) => (prev === targetId ? null : prev));
+        }
+      });
+
+    return () => {
+      cancelled = true;
+    };
+  }, [activeMail?.id, activeMail?.remoteUid, activeMail?.bodyHtml, onFetchEmailHtml]);
 
   // Close context menu on global click or escape
   useEffect(() => {
@@ -361,7 +438,12 @@ export const MainInboxView: React.FC<MainInboxViewProps> = ({
 
   const handleSendReply = () => {
     if (!activeMail || !quickReply.trim()) return;
-    onSendQuickReply(activeMail.email, `回复：${activeMail.subject}`, quickReply.trim());
+    onSendQuickReply(
+      activeMail.email,
+      `回复：${activeMail.subject}`,
+      quickReply.trim(),
+      activeMail.accountId
+    );
     setQuickReply('');
     setReplyToast('已发送回复');
     setTimeout(() => setReplyToast(null), 2600);
@@ -390,11 +472,22 @@ export const MainInboxView: React.FC<MainInboxViewProps> = ({
         aria-label="邮件列表"
         className="w-full lg:w-[340px] xl:w-[420px] 2xl:w-[460px] shrink-0 flex flex-col gap-3 min-h-0 h-full"
       >
+        <AccountSwitcher
+          accounts={accounts}
+          selectedAccountId={selectedAccountId}
+          totalUnreadCount={totalUnreadCount}
+          unreadByAccountId={unreadByAccountId}
+          onSelectAccount={onSelectAccount}
+          onManageAccounts={onManageAccounts}
+        />
+
         <MailFolderStrip
           activeFolder={activeFolder}
           isDraftsActive={false}
           inboxUnreadCount={inboxUnreadCount}
           draftCount={draftCount}
+          trashCount={trashCount}
+          junkCount={junkCount}
           imapFolders={imapFolders}
           refreshingFolders={refreshingFolders}
           onSelectFolder={onSelectFolder}
@@ -428,13 +521,27 @@ export const MainInboxView: React.FC<MainInboxViewProps> = ({
               )}
             </div>
             <div className="flex items-center gap-gutter-sm shrink-0">
-              {activeImapFolder && onSyncActiveFolder && (
+              {activeFolder === 'trash' && folderEmails.length > 0 && onEmptyTrash && (
+                <button
+                  type="button"
+                  disabled={emptyingTrash}
+                  onClick={() => setEmptyTrashConfirmOpen(true)}
+                  title="彻底清空已删除文件夹"
+                  className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full bg-light-error-container/75 hover:bg-light-error-container text-light-on-error-container font-label text-label-sm whitespace-nowrap transition-colors cursor-pointer disabled:opacity-60"
+                >
+                  <span className="material-symbols-outlined text-body-md" aria-hidden="true">
+                    delete_sweep
+                  </span>
+                  <span>清空已删除</span>
+                </button>
+              )}
+              {(activeImapFolder || canSyncActiveFolder) && onSyncActiveFolder && (
                 <button
                   type="button"
                   disabled={syncingFolder || syncing}
                   onClick={onSyncActiveFolder}
                   title="静默同步此文件夹的最新邮件"
-                  className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full bg-light-surface-container-low hover:bg-light-surface-container text-light-on-surface-variant hover:text-light-on-surface font-label text-label-sm transition-colors cursor-pointer disabled:opacity-60"
+                  className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full bg-light-surface-container-low hover:bg-light-surface-container text-light-on-surface-variant hover:text-light-on-surface font-label text-label-sm whitespace-nowrap transition-colors cursor-pointer disabled:opacity-60"
                 >
                   <span
                     className={`material-symbols-outlined text-body-md ${
@@ -447,8 +554,9 @@ export const MainInboxView: React.FC<MainInboxViewProps> = ({
                   <span>{syncingFolder ? '同步中' : '同步'}</span>
                 </button>
               )}
-              <span className="font-label text-label-md text-light-on-surface-variant tabular-nums">
-                共 {folderEmails.length} 封 · {unreadCount} 封未读
+              <span className="font-label text-label-md text-light-on-surface-variant tabular-nums whitespace-nowrap">
+                共 {folderEmails.length} 封
+                {unreadCount > 0 ? ` · ${unreadCount} 封未读` : ''}
               </span>
             </div>
           </div>
@@ -496,16 +604,31 @@ export const MainInboxView: React.FC<MainInboxViewProps> = ({
                 }`}
                 aria-hidden="true"
               >
-                {syncingFolder ? 'sync' : activeImapFolder ? 'folder_open' : 'done_all'}
+                {syncingFolder
+                  ? 'sync'
+                  : activeFolder === 'trash'
+                  ? 'delete_outline'
+                  : activeFolder === 'junk'
+                  ? 'report_gmailerrorred'
+                  : activeImapFolder
+                  ? 'folder_open'
+                  : 'done_all'}
               </span>
               <p className="font-body text-body-md text-light-on-surface-variant">
                 {syncingFolder
                   ? `正在静默同步「${currentFolderTitle}」中的邮件...`
-                  : activeImapFolder && currentFilter === 'all' && !searchQuery.trim() && !tagFilter
-                  ? '该文件夹暂无已同步邮件'
+                  : activeFolder === 'trash' && currentFilter === 'all' && !searchQuery.trim()
+                  ? '已删除回收站很整洁，暂无已删除邮件'
+                  : activeFolder === 'junk' && currentFilter === 'all' && !searchQuery.trim()
+                  ? '暂无垃圾邮件'
+                  : (activeImapFolder || canSyncActiveFolder) &&
+                    currentFilter === 'all' &&
+                    !searchQuery.trim() &&
+                    !tagFilter
+                  ? `「${currentFolderTitle}」暂无已同步邮件`
                   : '当前筛选下暂无邮件，享受片刻宁静'}
               </p>
-              {activeImapFolder &&
+              {(activeImapFolder || canSyncActiveFolder) &&
                 !syncingFolder &&
                 currentFilter === 'all' &&
                 !searchQuery.trim() &&
@@ -621,6 +744,19 @@ export const MainInboxView: React.FC<MainInboxViewProps> = ({
                     </p>
                     <div className="flex items-center justify-between gap-gutter-sm">
                       <p className="font-body text-body-sm text-light-on-surface-variant truncate">
+                        {showAccountAttribution && (() => {
+                          const rowAcc = item.accountId ? accountById.get(item.accountId) : null;
+                          return rowAcc ? (
+                            <>
+                              <span className="text-light-primary/90 font-medium">
+                                {getAccountCompactLabel(rowAcc)}
+                              </span>
+                              <span className="mx-1" aria-hidden="true">
+                                ·
+                              </span>
+                            </>
+                          ) : null;
+                        })()}
                         {cleanMailText(item.preview)}
                       </p>
                       {item.attachment && (
@@ -783,29 +919,46 @@ export const MainInboxView: React.FC<MainInboxViewProps> = ({
                   </span>
                 </button>
 
-                <button
-                  type="button"
-                  onClick={() => onArchiveEmail(activeMail.id)}
-                  aria-label="归档此邮件"
-                  title="归档 (E)"
-                  className="inline-flex items-center justify-center w-9 h-9 rounded-full text-light-on-surface-variant transition-colors duration-state-change ease-state-change hover:bg-light-surface-container hover:text-light-on-surface focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-light-primary cursor-pointer"
-                >
-                  <span className="material-symbols-outlined text-title-lg" aria-hidden="true">
-                    archive
-                  </span>
-                </button>
+                {(activeFolder === 'trash' || activeFolder === 'junk') && onRestoreEmail ? (
+                  <button
+                    type="button"
+                    onClick={() => onRestoreEmail(activeMail.id)}
+                    aria-label="恢复至收件箱"
+                    title="恢复至收件箱"
+                    className="inline-flex items-center gap-1 px-gutter-md py-gutter-xs rounded-full bg-light-surface-container-low hover:bg-light-surface-container text-light-primary font-label text-label-md whitespace-nowrap shrink-0 transition-colors duration-state-change cursor-pointer"
+                  >
+                    <span className="material-symbols-outlined text-title-md" aria-hidden="true">
+                      restore_from_trash
+                    </span>
+                    <span>恢复到收件箱</span>
+                  </button>
+                ) : (
+                  <button
+                    type="button"
+                    onClick={() => onArchiveEmail(activeMail.id)}
+                    aria-label="归档此邮件"
+                    title="归档 (E)"
+                    className="inline-flex items-center justify-center w-9 h-9 rounded-full text-light-on-surface-variant transition-colors duration-state-change ease-state-change hover:bg-light-surface-container hover:text-light-on-surface focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-light-primary cursor-pointer"
+                  >
+                    <span className="material-symbols-outlined text-title-lg" aria-hidden="true">
+                      archive
+                    </span>
+                  </button>
+                )}
 
-                <button
-                  type="button"
-                  onClick={() => setSnoozeOpen((o) => !o)}
-                  aria-label="稍后提醒"
-                  title="稍后提醒"
-                  className="inline-flex items-center justify-center w-9 h-9 rounded-full text-light-on-surface-variant transition-colors duration-state-change ease-state-change hover:bg-light-surface-container hover:text-light-on-surface focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-light-primary cursor-pointer"
-                >
-                  <span className="material-symbols-outlined text-title-lg" aria-hidden="true">
-                    schedule
-                  </span>
-                </button>
+                {activeFolder !== 'trash' && (
+                  <button
+                    type="button"
+                    onClick={() => setSnoozeOpen((o) => !o)}
+                    aria-label="稍后提醒"
+                    title="稍后提醒"
+                    className="inline-flex items-center justify-center w-9 h-9 rounded-full text-light-on-surface-variant transition-colors duration-state-change ease-state-change hover:bg-light-surface-container hover:text-light-on-surface focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-light-primary cursor-pointer"
+                  >
+                    <span className="material-symbols-outlined text-title-lg" aria-hidden="true">
+                      schedule
+                    </span>
+                  </button>
+                )}
 
                 {snoozeOpen && (
                   <div className="absolute right-16 top-11 w-48 bg-light-surface-container-lowest rounded-xl p-gutter-xs shadow-[0_16px_40px_-8px_rgba(35,25,20,0.16)] ring-1 ring-light-outline-variant/40 flex flex-col gap-0.5 z-30">
@@ -850,12 +1003,16 @@ export const MainInboxView: React.FC<MainInboxViewProps> = ({
                 <button
                   type="button"
                   onClick={() => onDeleteEmail(activeMail.id)}
-                  aria-label="删除邮件"
-                  title="删除"
-                  className="inline-flex items-center justify-center w-9 h-9 rounded-full text-light-on-surface-variant transition-colors duration-state-change ease-state-change hover:bg-light-error-container hover:text-light-on-error-container focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-light-primary cursor-pointer"
+                  aria-label={isEmailInTrash(activeMail, imapFolders) ? '彻底删除邮件' : '移入已删除'}
+                  title={isEmailInTrash(activeMail, imapFolders) ? '彻底删除（不可恢复）' : '移入已删除'}
+                  className={`inline-flex items-center justify-center w-9 h-9 rounded-full transition-colors duration-state-change ease-state-change hover:bg-light-error-container hover:text-light-on-error-container focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-light-primary cursor-pointer ${
+                    isEmailInTrash(activeMail, imapFolders)
+                      ? 'text-light-error'
+                      : 'text-light-on-surface-variant'
+                  }`}
                 >
                   <span className="material-symbols-outlined text-title-lg" aria-hidden="true">
-                    delete_outline
+                    {isEmailInTrash(activeMail, imapFolders) ? 'delete_forever' : 'delete_outline'}
                   </span>
                 </button>
               </div>
@@ -886,9 +1043,17 @@ export const MainInboxView: React.FC<MainInboxViewProps> = ({
                     </span>
                   </div>
                   <span className="font-body text-body-sm text-light-on-surface-variant">
-                    {minimalReading
-                      ? `发送至 我 · ${currentFolderTitle}`
-                      : `发送至 ${userName} <${userEmail}> · ${currentFolderTitle} · TLS 已加密`}
+                    {(() => {
+                      const mailAcc = activeMail.accountId
+                        ? accountById.get(activeMail.accountId)
+                        : null;
+                      const mailboxEmail = mailAcc?.email || userEmail;
+                      return minimalReading
+                        ? accounts.length > 1
+                          ? `发送至 ${mailboxEmail} · ${currentFolderTitle}`
+                          : `发送至 我 · ${currentFolderTitle}`
+                        : `发送至 ${userName} <${mailboxEmail}> · ${currentFolderTitle} · TLS 已加密`;
+                    })()}
                   </span>
                 </div>
               </div>
@@ -1058,7 +1223,7 @@ export const MainInboxView: React.FC<MainInboxViewProps> = ({
                 </div>
               )}
 
-              {/* Email Body (Original or Whole-Email Translation) */}
+              {/* Email Body (Original Rich HTML / Smart Plain Text / Whole-Email Translation) */}
               <EmailBodyRenderer
                 emailId={
                   showTranslation && translation
@@ -1069,6 +1234,9 @@ export const MainInboxView: React.FC<MainInboxViewProps> = ({
                 paragraphs={
                   showTranslation && translation ? translation.paragraphs : activeMail.paragraphs
                 }
+                bodyHtml={activeMail.bodyHtml}
+                isTranslated={showTranslation && Boolean(translation)}
+                loadingHtml={loadingHtmlEmailId === activeMail.id}
                 signoff={showTranslation && translation ? '' : activeMail.signoff}
               />
 
@@ -1348,55 +1516,70 @@ export const MainInboxView: React.FC<MainInboxViewProps> = ({
                 aria-label="选择目标文件夹"
                 className="hidden group-hover/folder-move:flex absolute left-full top-0 ml-1.5 w-52 max-h-64 overflow-y-auto linen-scroll bg-light-surface-container-lowest rounded-xl p-gutter-xs shadow-[0_16px_40px_-8px_rgba(35,25,20,0.18)] ring-1 ring-light-outline-variant/40 flex-col gap-0.5 z-50"
               >
-                <button
-                  type="button"
-                  role="menuitem"
-                  onClick={() => {
-                    onMoveEmailToFolder(ctxTargetMail.id, 'inbox', '收件箱');
-                    setCtxMenu((p) => ({ ...p, open: false }));
-                  }}
-                  className="w-full flex items-center justify-between px-gutter-sm py-gutter-xs rounded-lg text-light-on-surface hover:bg-light-surface-container-low font-body text-body-md transition-colors duration-state-change cursor-pointer"
-                >
-                  <span className="truncate">收件箱</span>
-                  {ctxTargetMail.folder === 'inbox' && !ctxTargetMail.archived && (
-                    <span
-                      className="material-symbols-outlined text-title-md text-light-secondary shrink-0"
-                      aria-hidden="true"
+                {(
+                  [
+                    { key: 'inbox', label: '收件箱' },
+                    { key: 'archive', label: '归档' },
+                    { key: 'junk', label: '垃圾邮件' },
+                    { key: 'trash', label: '已删除' },
+                  ] as const
+                ).map((sysTarget) => {
+                  const isHere = emailBelongsToFolder(ctxTargetMail, sysTarget.key, imapFolders);
+                  return (
+                    <button
+                      key={sysTarget.key}
+                      type="button"
+                      role="menuitem"
+                      onClick={() => {
+                        onMoveEmailToFolder(ctxTargetMail.id, sysTarget.key, sysTarget.label);
+                        setCtxMenu((p) => ({ ...p, open: false }));
+                      }}
+                      className="w-full flex items-center justify-between px-gutter-sm py-gutter-xs rounded-lg text-light-on-surface hover:bg-light-surface-container-low font-body text-body-md transition-colors duration-state-change cursor-pointer"
                     >
-                      check
-                    </span>
-                  )}
-                </button>
+                      <span className="truncate">{sysTarget.label}</span>
+                      {isHere && (
+                        <span
+                          className="material-symbols-outlined text-title-md text-light-secondary shrink-0"
+                          aria-hidden="true"
+                        >
+                          check
+                        </span>
+                      )}
+                    </button>
+                  );
+                })}
 
-                {imapFolders
-                  .filter((f) => f.kind === 'custom')
-                  .map((folder) => {
-                    const isHere = ctxTargetMail.folder === folder.folderKey && !ctxTargetMail.archived;
-                    return (
-                      <button
-                        key={folder.id}
-                        type="button"
-                        role="menuitem"
-                        onClick={() => {
-                          onMoveEmailToFolder(ctxTargetMail.id, folder.folderKey, folder.displayName);
-                          setCtxMenu((p) => ({ ...p, open: false }));
-                        }}
-                        className="w-full flex items-center justify-between px-gutter-sm py-gutter-xs rounded-lg text-light-on-surface hover:bg-light-surface-container-low font-body text-body-md transition-colors duration-state-change cursor-pointer"
-                      >
-                        <span className="truncate">{folder.displayName}</span>
-                        {isHere && (
-                          <span
-                            className="material-symbols-outlined text-title-md text-light-secondary shrink-0"
-                            aria-hidden="true"
-                          >
-                            check
-                          </span>
-                        )}
-                      </button>
-                    );
-                  })}
+                {customImapFolders.length > 0 && (
+                  <div className="h-px bg-light-surface-container-high my-0.5" aria-hidden="true" />
+                )}
 
-                {imapFolders.filter((f) => f.kind === 'custom').length === 0 && (
+                {customImapFolders.map((folder) => {
+                  const isHere = ctxTargetMail.folder === folder.folderKey && !ctxTargetMail.archived;
+                  return (
+                    <button
+                      key={folder.id}
+                      type="button"
+                      role="menuitem"
+                      onClick={() => {
+                        onMoveEmailToFolder(ctxTargetMail.id, folder.folderKey, folder.displayName);
+                        setCtxMenu((p) => ({ ...p, open: false }));
+                      }}
+                      className="w-full flex items-center justify-between px-gutter-sm py-gutter-xs rounded-lg text-light-on-surface hover:bg-light-surface-container-low font-body text-body-md transition-colors duration-state-change cursor-pointer"
+                    >
+                      <span className="truncate">{folder.displayName}</span>
+                      {isHere && (
+                        <span
+                          className="material-symbols-outlined text-title-md text-light-secondary shrink-0"
+                          aria-hidden="true"
+                        >
+                          check
+                        </span>
+                      )}
+                    </button>
+                  );
+                })}
+
+                {customImapFolders.length === 0 && (
                   <div className="px-gutter-sm py-gutter-xs font-body text-body-sm text-light-on-surface-variant">
                     暂无自定义文件夹，可点列表上方「+」新建
                   </div>
@@ -1482,26 +1665,45 @@ export const MainInboxView: React.FC<MainInboxViewProps> = ({
 
           <div className="h-px bg-light-surface-container-high my-1" aria-hidden="true" />
 
-          <button
-            type="button"
-            role="menuitem"
-            onClick={() => {
-              onArchiveEmail(ctxTargetMail.id);
-              setCtxMenu((p) => ({ ...p, open: false }));
-            }}
-            className="w-full flex items-center justify-between gap-gutter-sm px-gutter-sm py-gutter-xs rounded-lg text-light-on-surface hover:bg-light-surface-container-low font-body text-body-md transition-colors duration-state-change cursor-pointer"
-          >
-            <span className="flex items-center gap-gutter-sm">
-              <span
-                className="material-symbols-outlined text-title-md text-light-on-surface-variant"
-                aria-hidden="true"
-              >
-                archive
+          {isEmailInTrash(ctxTargetMail, imapFolders) && onRestoreEmail ? (
+            <button
+              type="button"
+              role="menuitem"
+              onClick={() => {
+                onRestoreEmail(ctxTargetMail.id);
+                setCtxMenu((p) => ({ ...p, open: false }));
+              }}
+              className="w-full flex items-center justify-between gap-gutter-sm px-gutter-sm py-gutter-xs rounded-lg text-light-primary hover:bg-light-surface-container-low font-body text-body-md transition-colors duration-state-change cursor-pointer"
+            >
+              <span className="flex items-center gap-gutter-sm">
+                <span className="material-symbols-outlined text-title-md" aria-hidden="true">
+                  restore_from_trash
+                </span>
+                <span>恢复到收件箱</span>
               </span>
-              <span>归档</span>
-            </span>
-            <kbd className="font-mono text-mono-sm text-light-on-surface-variant">E</kbd>
-          </button>
+            </button>
+          ) : (
+            <button
+              type="button"
+              role="menuitem"
+              onClick={() => {
+                onArchiveEmail(ctxTargetMail.id);
+                setCtxMenu((p) => ({ ...p, open: false }));
+              }}
+              className="w-full flex items-center justify-between gap-gutter-sm px-gutter-sm py-gutter-xs rounded-lg text-light-on-surface hover:bg-light-surface-container-low font-body text-body-md transition-colors duration-state-change cursor-pointer"
+            >
+              <span className="flex items-center gap-gutter-sm">
+                <span
+                  className="material-symbols-outlined text-title-md text-light-on-surface-variant"
+                  aria-hidden="true"
+                >
+                  archive
+                </span>
+                <span>归档</span>
+              </span>
+              <kbd className="font-mono text-mono-sm text-light-on-surface-variant">E</kbd>
+            </button>
+          )}
 
           <button
             type="button"
@@ -1514,11 +1716,86 @@ export const MainInboxView: React.FC<MainInboxViewProps> = ({
           >
             <span className="flex items-center gap-gutter-sm">
               <span className="material-symbols-outlined text-title-md" aria-hidden="true">
-                delete_outline
+                {isEmailInTrash(ctxTargetMail, imapFolders) ? 'delete_forever' : 'delete_outline'}
               </span>
-              <span>删除邮件</span>
+              <span>
+                {isEmailInTrash(ctxTargetMail, imapFolders) ? '彻底删除' : '移入已删除'}
+              </span>
             </span>
           </button>
+        </div>
+      )}
+
+      {/* Empty Trash Confirmation Modal */}
+      {emptyTrashConfirmOpen && onEmptyTrash && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-light-scrim/35 p-gutter-lg"
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="empty-trash-title"
+          onClick={() => {
+            if (!emptyingTrash) setEmptyTrashConfirmOpen(false);
+          }}
+        >
+          <div
+            onClick={(e) => e.stopPropagation()}
+            className="w-full max-w-md bg-light-surface-container-lowest rounded-xl p-gutter-xl shadow-[0_24px_60px_-12px_rgba(35,25,20,0.2)] flex flex-col gap-gutter-md"
+          >
+            <div className="flex items-start gap-gutter-md">
+              <span className="inline-flex items-center justify-center w-10 h-10 rounded-full bg-light-error-container text-light-on-error-container shrink-0">
+                <span className="material-symbols-outlined text-title-lg" aria-hidden="true">
+                  delete_forever
+                </span>
+              </span>
+              <div className="flex flex-col gap-1">
+                <h2
+                  id="empty-trash-title"
+                  className="font-headline text-headline-md text-light-on-surface"
+                >
+                  确认清空「已删除」？
+                </h2>
+                <p className="font-body text-body-sm text-light-on-surface-variant leading-relaxed">
+                  将彻底清除当前回收站中的{' '}
+                  <span className="font-mono tabular-nums font-medium text-light-on-surface">
+                    {folderEmails.length}
+                  </span>{' '}
+                  封邮件，并同步清理服务器已删除目录，此操作不可恢复。
+                </p>
+              </div>
+            </div>
+
+            <div className="flex items-center justify-end gap-gutter-sm pt-1">
+              <button
+                type="button"
+                disabled={emptyingTrash}
+                onClick={() => setEmptyTrashConfirmOpen(false)}
+                className="px-gutter-md py-gutter-sm rounded-full bg-light-surface-container-low text-light-on-surface hover:bg-light-surface-container font-label text-label-md transition-colors cursor-pointer disabled:opacity-50"
+              >
+                取消
+              </button>
+              <button
+                type="button"
+                disabled={emptyingTrash}
+                onClick={async () => {
+                  setEmptyingTrash(true);
+                  try {
+                    await onEmptyTrash();
+                    setEmptyTrashConfirmOpen(false);
+                  } finally {
+                    setEmptyingTrash(false);
+                  }
+                }}
+                className="inline-flex items-center gap-gutter-xs px-gutter-lg py-gutter-sm rounded-full bg-light-error text-light-on-error hover:opacity-90 font-label text-label-md transition-opacity cursor-pointer disabled:opacity-60"
+              >
+                {emptyingTrash && (
+                  <span className="material-symbols-outlined text-body-md animate-spin" aria-hidden="true">
+                    progress_activity
+                  </span>
+                )}
+                <span>{emptyingTrash ? '正在清空...' : '确认彻底清空'}</span>
+              </button>
+            </div>
+          </div>
         </div>
       )}
     </main>

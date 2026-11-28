@@ -110,6 +110,7 @@ impl Database {
                     folder TEXT NOT NULL DEFAULT 'inbox',
                     tag TEXT NOT NULL DEFAULT '',
                     paragraphs_json TEXT NOT NULL,
+                    body_html TEXT,
                     signoff TEXT NOT NULL DEFAULT ''
                 );
 
@@ -251,6 +252,9 @@ impl Database {
         let _ = self
             .conn
             .execute("ALTER TABLE filter_rules ADD COLUMN action_folder_name TEXT", []);
+        let _ = self
+            .conn
+            .execute("ALTER TABLE emails ADD COLUMN body_html TEXT", []);
         Ok(())
     }
 
@@ -915,14 +919,62 @@ impl Database {
         false
     }
 
+    /// If a locally-recorded sent email (created right after SMTP send with remote_uid = NULL)
+    /// matches an incoming server Sent folder message (same account & subject within 3 minutes),
+    /// bind it to the server's folder_key & remote_uid instead of inserting a duplicate row.
+    pub fn link_local_sent_if_matching(
+        &self,
+        account_id: &str,
+        folder_key: &str,
+        uid: u32,
+        msg_id: Option<&str>,
+        subject: &str,
+        ts_ms: i64,
+    ) -> bool {
+        let is_sent_folder = self
+            .conn
+            .query_row(
+                "SELECT 1 FROM imap_folders WHERE folder_key = ?1 AND kind = 'sent' LIMIT 1",
+                params![folder_key],
+                |_| Ok(true),
+            )
+            .unwrap_or(false);
+        if !is_sent_folder {
+            return false;
+        }
+
+        let matched_id: Option<String> = self
+            .conn
+            .query_row(
+                "SELECT id FROM emails
+                 WHERE deleted = 0 AND account_id = ?1 AND folder = 'sent' AND remote_uid IS NULL
+                   AND subject = ?2 AND ABS(timestamp_ms - ?3) <= 180000
+                 ORDER BY ABS(timestamp_ms - ?3) ASC LIMIT 1",
+                params![account_id, subject, ts_ms],
+                |row| row.get(0),
+            )
+            .optional()
+            .ok()
+            .flatten();
+
+        if let Some(local_id) = matched_id {
+            let _ = self.conn.execute(
+                "UPDATE emails SET folder = ?1, remote_uid = ?2, message_id = COALESCE(message_id, ?3) WHERE id = ?4",
+                params![folder_key, uid as i64, msg_id, local_id],
+            );
+            return true;
+        }
+        false
+    }
+
     pub fn insert_email(&self, email: &EmailItem, message_id: Option<&str>) -> Result<(), String> {
         let paragraphs_json =
             serde_json::to_string(&email.paragraphs).unwrap_or_else(|_| "[]".into());
         self.conn
             .execute(
                 "INSERT OR REPLACE INTO emails
-                 (id, account_id, remote_uid, message_id, sender, email, recipient, cc, avatar_img, initials, subject, preview, time_label, full_time, timestamp_ms, unread, starred, archived, deleted, folder, tag, paragraphs_json, signoff)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, 0, ?19, ?20, ?21, ?22)",
+                 (id, account_id, remote_uid, message_id, sender, email, recipient, cc, avatar_img, initials, subject, preview, time_label, full_time, timestamp_ms, unread, starred, archived, deleted, folder, tag, paragraphs_json, body_html, signoff)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, 0, ?19, ?20, ?21, ?22, ?23)",
                 params![
                     email.id,
                     email.account_id,
@@ -945,6 +997,7 @@ impl Database {
                     email.folder,
                     email.tag,
                     paragraphs_json,
+                    email.body_html,
                     email.signoff,
                 ],
             )
@@ -981,7 +1034,7 @@ impl Database {
         let mut stmt = self
             .conn
             .prepare(
-                "SELECT id, account_id, remote_uid, sender, email, recipient, cc, avatar_img, initials, subject, preview, time_label, full_time, timestamp_ms, unread, starred, archived, folder, tag, paragraphs_json, signoff
+                "SELECT id, account_id, remote_uid, sender, email, recipient, cc, avatar_img, initials, subject, preview, time_label, full_time, timestamp_ms, unread, starred, archived, folder, tag, paragraphs_json, body_html, signoff
                  FROM emails WHERE deleted = 0 ORDER BY timestamp_ms DESC",
             )
             .map_err(|e| format!("查询邮件列表失败: {}", e))?;
@@ -1014,7 +1067,8 @@ impl Database {
                     attachment: None,
                     attachments: vec![],
                     paragraphs,
-                    signoff: row.get(20)?,
+                    body_html: row.get(20)?,
+                    signoff: row.get(21)?,
                 })
             })
             .map_err(|e| format!("读取邮件行失败: {}", e))?;
@@ -1149,10 +1203,95 @@ impl Database {
         Ok(())
     }
 
+    pub fn get_email_folder_and_account(
+        &self,
+        email_id: &str,
+    ) -> Result<Option<(Option<String>, String)>, String> {
+        self.conn
+            .query_row(
+                "SELECT account_id, folder FROM emails WHERE id = ?1",
+                params![email_id],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .optional()
+            .map_err(|e| format!("查询邮件所在文件夹失败: {}", e))
+    }
+
+    pub fn is_trash_folder_key(&self, folder_key: &str) -> bool {
+        if folder_key == "trash" {
+            return true;
+        }
+        self.conn
+            .query_row(
+                "SELECT 1 FROM imap_folders WHERE folder_key = ?1 AND kind = 'trash' LIMIT 1",
+                params![folder_key],
+                |_| Ok(true),
+            )
+            .unwrap_or(false)
+    }
+
     pub fn delete_email(&self, email_id: &str) -> Result<(), String> {
         self.conn
             .execute("UPDATE emails SET deleted = 1 WHERE id = ?1", params![email_id])
             .map_err(|e| format!("删除邮件失败: {}", e))?;
+        Ok(())
+    }
+
+    pub fn list_trash_emails_for_empty(
+        &self,
+        account_id: Option<&str>,
+    ) -> Result<Vec<(String, Option<(String, u32, String)>)>, String> {
+        let mut stmt = self
+            .conn
+            .prepare(
+                "SELECT id, account_id, remote_uid, folder FROM emails
+                 WHERE deleted = 0 AND (
+                     folder = 'trash' OR folder IN (
+                         SELECT folder_key FROM imap_folders WHERE kind = 'trash'
+                     )
+                 )",
+            )
+            .map_err(|e| format!("查询已删除邮件列表失败: {}", e))?;
+
+        let rows = stmt
+            .query_map([], |row| {
+                let id: String = row.get(0)?;
+                let aid: Option<String> = row.get(1)?;
+                let uid: Option<i64> = row.get(2)?;
+                let folder: String = row.get(3)?;
+                let remote = match (&aid, uid) {
+                    (Some(a), Some(u)) => {
+                        let prefix = format!("imap:{}:", a);
+                        let mailbox = folder
+                            .strip_prefix(&prefix)
+                            .map(|s| s.to_string())
+                            .unwrap_or_else(|| "INBOX".to_string());
+                        Some((a.clone(), u as u32, mailbox))
+                    }
+                    _ => None,
+                };
+                Ok((id, aid, remote))
+            })
+            .map_err(|e| format!("读取已删除邮件行失败: {}", e))?;
+
+        let filtered = rows
+            .flatten()
+            .filter(|(_, aid, _)| match account_id {
+                Some(target) => aid.as_deref() == Some(target),
+                None => true,
+            })
+            .map(|(id, _, remote)| (id, remote))
+            .collect();
+
+        Ok(filtered)
+    }
+
+    pub fn mark_emails_permanently_deleted(&self, ids: &[String]) -> Result<(), String> {
+        for id in ids {
+            self.conn
+                .execute("UPDATE emails SET deleted = 1 WHERE id = ?1", params![id])
+                .map_err(|e| format!("彻底删除邮件失败: {}", e))?;
+        }
         Ok(())
     }
 
@@ -2107,6 +2246,29 @@ impl Database {
         Ok(())
     }
 
+    pub fn get_email_html(&self, email_id: &str) -> Result<Option<String>, String> {
+        let res = self
+            .conn
+            .query_row(
+                "SELECT body_html FROM emails WHERE id = ?1",
+                params![email_id],
+                |row| row.get::<_, Option<String>>(0),
+            )
+            .optional()
+            .map_err(|e| format!("查询邮件 HTML 正文失败: {}", e))?;
+        Ok(res.flatten())
+    }
+
+    pub fn update_email_html(&self, email_id: &str, body_html: &str) -> Result<(), String> {
+        self.conn
+            .execute(
+                "UPDATE emails SET body_html = ?1 WHERE id = ?2",
+                params![body_html, email_id],
+            )
+            .map_err(|e| format!("缓存邮件 HTML 正文失败: {}", e))?;
+        Ok(())
+    }
+
     pub fn replace_account_imap_folders(
         &self,
         account_id: &str,
@@ -2275,6 +2437,22 @@ impl Database {
         Ok(all
             .into_iter()
             .find(|f| f.id == id_or_key || f.folder_key == id_or_key))
+    }
+
+    pub fn get_imap_folder_by_kind(
+        &self,
+        account_id: &str,
+        kind: &str,
+    ) -> Result<Option<ImapFolderItem>, String> {
+        let all = self.list_imap_folders()?;
+        Ok(all
+            .into_iter()
+            .find(|f| f.account_id == account_id && f.kind == kind))
+    }
+
+    pub fn list_imap_folders_by_kind(&self, kind: &str) -> Result<Vec<ImapFolderItem>, String> {
+        let all = self.list_imap_folders()?;
+        Ok(all.into_iter().filter(|f| f.kind == kind).collect())
     }
 
     pub fn get_workspace_snapshot(&self) -> Result<WorkspaceSnapshot, String> {

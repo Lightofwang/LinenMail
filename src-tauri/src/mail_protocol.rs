@@ -610,11 +610,15 @@ fn repair_stored_replacement_emails<T: std::io::Read + std::io::Write>(
                 .take(80)
                 .collect();
 
+            let body_html = extract_clean_body_html(&parsed);
             if let Ok(db) = db_mutex.lock() {
                 if db
                     .update_email_repaired_content(email_id, &subject, &preview, &paragraphs)
                     .is_ok()
                 {
+                    if let Some(html) = body_html.as_deref() {
+                        let _ = db.update_email_html(email_id, html);
+                    }
                     repaired_count += 1;
                 }
             }
@@ -843,6 +847,7 @@ fn fetch_and_store_uids<T: std::io::Read + std::io::Write>(
             .unwrap_or_else(|| Local::now().timestamp_millis());
 
         let plain_body = extract_clean_body_text(&parsed);
+        let body_html = extract_clean_body_html(&parsed);
 
         let mut paragraphs: Vec<String> = plain_body
             .lines()
@@ -877,6 +882,18 @@ fn fetch_and_store_uids<T: std::io::Read + std::io::Write>(
 
         let db = db_mutex.lock().map_err(|_| "数据库锁异常".to_string())?;
         if db.has_email_by_uid_or_msgid(&rec.account.id, folder_key, uid, msg_id.as_deref()) {
+            continue;
+        }
+        if folder_key != "inbox"
+            && db.link_local_sent_if_matching(
+                &rec.account.id,
+                folder_key,
+                uid,
+                msg_id.as_deref(),
+                &subject,
+                ts_ms,
+            )
+        {
             continue;
         }
 
@@ -935,6 +952,7 @@ fn fetch_and_store_uids<T: std::io::Read + std::io::Write>(
             attachment: first_att,
             attachments: att_list,
             paragraphs,
+            body_html: Some(body_html.unwrap_or_default()),
             signoff: String::new(),
         };
 
@@ -1004,6 +1022,69 @@ pub fn sync_flag_to_imap_blocking(
     Ok(())
 }
 
+/// Permanently deletes a single message on IMAP (`+FLAGS.SILENT (\Deleted)` + `EXPUNGE`).
+pub fn expunge_email_from_imap_blocking(
+    rec: &AccountSecretRecord,
+    mailbox_name: &str,
+    remote_uid: u32,
+) -> Result<(), String> {
+    let host = rec.account.imap_host.as_deref().unwrap_or("").trim();
+    let port = rec.account.imap_port.unwrap_or(993);
+    if host.is_empty() || rec.auth_code.is_empty() {
+        return Ok(());
+    }
+    let tls = TlsConnector::builder().build().map_err(|e| e.to_string())?;
+    let client = imap::connect((host, port), host, &tls).map_err(|e| e.to_string())?;
+    let mut session = client
+        .login(&rec.account.email, &rec.auth_code)
+        .map_err(|(e, _)| e.to_string())?;
+    session.select(mailbox_name).map_err(|e| e.to_string())?;
+    let _ = session.uid_store(remote_uid.to_string(), "+FLAGS.SILENT (\\Deleted)");
+    let _ = session.expunge();
+    let _ = session.logout();
+    Ok(())
+}
+
+/// Permanently expunges multiple messages grouped by source mailbox in a single IMAP TLS session.
+pub fn expunge_emails_batch_blocking(
+    rec: &AccountSecretRecord,
+    items: &[(u32, String)],
+) -> Result<(), String> {
+    if items.is_empty() {
+        return Ok(());
+    }
+    let host = rec.account.imap_host.as_deref().unwrap_or("").trim();
+    let port = rec.account.imap_port.unwrap_or(993);
+    if host.is_empty() || rec.auth_code.is_empty() {
+        return Ok(());
+    }
+    let mut by_mailbox: std::collections::HashMap<&str, Vec<u32>> = std::collections::HashMap::new();
+    for (uid, mbx) in items {
+        by_mailbox.entry(mbx.as_str()).or_default().push(*uid);
+    }
+    let tls = TlsConnector::builder().build().map_err(|e| e.to_string())?;
+    let client = imap::connect((host, port), host, &tls).map_err(|e| e.to_string())?;
+    let mut session = client
+        .login(&rec.account.email, &rec.auth_code)
+        .map_err(|(e, _)| e.to_string())?;
+    for (mbx, uids) in by_mailbox {
+        if session.select(mbx).is_err() {
+            continue;
+        }
+        for chunk in uids.chunks(50) {
+            let uid_set = chunk
+                .iter()
+                .map(|u| u.to_string())
+                .collect::<Vec<_>>()
+                .join(",");
+            let _ = session.uid_store(&uid_set, "+FLAGS.SILENT (\\Deleted)");
+        }
+        let _ = session.expunge();
+    }
+    let _ = session.logout();
+    Ok(())
+}
+
 pub fn refetch_attachment_blocking(
     rec: &AccountSecretRecord,
     mailbox_name: &str,
@@ -1041,6 +1122,44 @@ pub fn refetch_attachment_blocking(
     let bytes = part.contents().to_vec();
     let _ = session.logout();
     Ok(bytes)
+}
+
+pub fn fetch_email_html_blocking(
+    rec: &AccountSecretRecord,
+    mailbox_name: &str,
+    remote_uid: u32,
+) -> Result<String, String> {
+    let host = rec.account.imap_host.as_deref().unwrap_or("").trim();
+    let port = rec.account.imap_port.unwrap_or(993);
+    if host.is_empty() || rec.auth_code.is_empty() {
+        return Err("账户缺少 IMAP 凭证，无法拉取富文本正文".into());
+    }
+    let tls = TlsConnector::builder().build().map_err(|e| e.to_string())?;
+    let client = imap::connect((host, port), host, &tls)
+        .map_err(|e| format!("连接 IMAP 失败: {}", e))?;
+    let mut session = client
+        .login(&rec.account.email, &rec.auth_code)
+        .map_err(|(e, _)| format!("IMAP 认证失败: {}", e))?;
+    session
+        .select(mailbox_name)
+        .map_err(|e| format!("打开文件夹失败: {}", e))?;
+
+    let fetches = session
+        .uid_fetch(remote_uid.to_string(), "BODY.PEEK[]")
+        .map_err(|e| format!("拉取原邮件失败: {}", e))?;
+    let raw = fetches
+        .iter()
+        .next()
+        .and_then(|f| f.body())
+        .ok_or_else(|| "服务器上已找不到该邮件".to_string())?;
+    let repaired_raw = repair_raw_mime_cesu8(raw);
+    let parsed = MessageParser::default()
+        .parse(&*repaired_raw)
+        .ok_or_else(|| "解析邮件 MIME 失败".to_string())?;
+
+    let html = extract_clean_body_html(&parsed).unwrap_or_default();
+    let _ = session.logout();
+    Ok(html)
 }
 
 pub fn send_email_blocking(
@@ -1225,6 +1344,7 @@ pub fn send_email_blocking(
         } else {
             lines
         },
+        body_html: None,
         signoff: format!("祝好，{}", profile.name),
     };
 
@@ -1367,13 +1487,13 @@ fn classify_imap_folder(raw_name: &str, decoded: &str) -> (String, String) {
         "sent" | "sent messages" | "sent items" | "sent mail" | "[gmail]/sent mail" | "已发送"
     ) || raw_lower == "&xfjt0zab-"
     {
-        return ("sent".into(), "已发送（服务器）".into());
+        return ("sent".into(), "已发送".into());
     }
     if matches!(
         lower.as_str(),
         "drafts" | "draft" | "[gmail]/drafts" | "草稿箱" | "草稿"
     ) {
-        return ("drafts".into(), "草稿箱（服务器）".into());
+        return ("drafts".into(), "草稿箱".into());
     }
     if matches!(
         lower.as_str(),
@@ -1391,7 +1511,7 @@ fn classify_imap_folder(raw_name: &str, decoded: &str) -> (String, String) {
         lower.as_str(),
         "archive" | "all mail" | "[gmail]/all mail" | "归档"
     ) {
-        return ("archive".into(), "归档（服务器）".into());
+        return ("archive".into(), "归档".into());
     }
 
     // User-created custom folder! Strip noisy QQ/Exmail root wrapper like "其他文件夹/" if present
@@ -1440,6 +1560,132 @@ fn extract_clean_body_text(parsed: &mail_parser::Message<'_>) -> String {
         (None, Some(html)) => html,
         (None, None) => String::new(),
     }
+}
+
+/// Extracts the HTML body part (if present) and resolves safe inline `cid:` raster images
+/// (`png`, `jpeg`, `gif`, `webp`) into `data:image/...;base64,...` URLs so embedded images
+/// render reliably offline without leaking external requests.
+fn extract_clean_body_html(parsed: &mail_parser::Message<'_>) -> Option<String> {
+    let raw_html = parsed.body_html(0)?;
+    let trimmed = raw_html.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+
+    // Collect safe inline raster image parts keyed by normalized Content-ID
+    let mut cid_map: std::collections::HashMap<String, String> = std::collections::HashMap::new();
+    let mut total_inline_bytes: usize = 0;
+    const MAX_SINGLE_INLINE_BYTES: usize = 2 * 1024 * 1024;
+    const MAX_TOTAL_INLINE_BYTES: usize = 6 * 1024 * 1024;
+
+    for part in &parsed.parts {
+        let Some(raw_cid) = part.content_id() else {
+            continue;
+        };
+        let norm_cid = raw_cid
+            .trim()
+            .trim_start_matches('<')
+            .trim_end_matches('>')
+            .trim()
+            .to_lowercase();
+        if norm_cid.is_empty() {
+            continue;
+        }
+
+        let Some(ct) = part.content_type() else {
+            continue;
+        };
+        if !ct.ctype().eq_ignore_ascii_case("image") {
+            continue;
+        }
+        let subtype = ct.subtype().unwrap_or("").to_lowercase();
+        let safe_mime = match subtype.as_str() {
+            "png" => "image/png",
+            "jpeg" | "jpg" => "image/jpeg",
+            "gif" => "image/gif",
+            "webp" => "image/webp",
+            _ => continue,
+        };
+
+        let bytes = part.contents();
+        if bytes.is_empty()
+            || bytes.len() > MAX_SINGLE_INLINE_BYTES
+            || total_inline_bytes + bytes.len() > MAX_TOTAL_INLINE_BYTES
+        {
+            continue;
+        }
+        total_inline_bytes += bytes.len();
+        let data_url = format!("data:{};base64,{}", safe_mime, B64.encode(bytes));
+        cid_map.insert(norm_cid, data_url);
+    }
+
+    let resolved = if cid_map.is_empty() {
+        trimmed.to_string()
+    } else {
+        resolve_cid_references(trimmed, &cid_map)
+    };
+
+    // Guard against pathologically huge HTML payloads
+    const MAX_HTML_BYTES: usize = 8 * 1024 * 1024;
+    if resolved.len() > MAX_HTML_BYTES {
+        return None;
+    }
+    Some(resolved)
+}
+
+fn resolve_cid_references(
+    html: &str,
+    cid_map: &std::collections::HashMap<String, String>,
+) -> String {
+    let bytes = html.as_bytes();
+    let len = bytes.len();
+    let mut out = String::with_capacity(len);
+    let mut i = 0usize;
+
+    while i < len {
+        if i + 4 <= len
+            && bytes[i].eq_ignore_ascii_case(&b'c')
+            && bytes[i + 1].eq_ignore_ascii_case(&b'i')
+            && bytes[i + 2].eq_ignore_ascii_case(&b'd')
+            && bytes[i + 3] == b':'
+        {
+            let mut end = i + 4;
+            while end < len {
+                let b = bytes[end];
+                if b == b'"'
+                    || b == b'\''
+                    || b == b' '
+                    || b == b'\t'
+                    || b == b'\r'
+                    || b == b'\n'
+                    || b == b'>'
+                    || b == b'<'
+                    || b == b')'
+                {
+                    break;
+                }
+                end += 1;
+            }
+            let raw_key = &html[i + 4..end];
+            let norm_key = raw_key
+                .replace("%40", "@")
+                .replace("%2B", "+")
+                .replace("%2b", "+")
+                .trim_start_matches('<')
+                .trim_end_matches('>')
+                .to_lowercase();
+            if let Some(data_url) = cid_map.get(&norm_key) {
+                out.push_str(data_url);
+                i = end;
+                continue;
+            }
+        }
+
+        let ch = html[i..].chars().next().unwrap();
+        out.push(ch);
+        i += ch.len_utf8();
+    }
+    out
 }
 
 /// Repairs CESU-8 / UTF-16 surrogate-pair UTF-8 sequences (e.g. `ED A0 BC ED BE 89` for 🎉)

@@ -7,7 +7,7 @@ export type AppRoute =
   | 'system-settings'
   | 'onboarding';
 
-export type MailFolder = 'inbox' | 'sent' | 'archive' | (string & {});
+export type MailFolder = 'inbox' | 'sent' | 'archive' | 'trash' | 'junk' | (string & {});
 
 export type InboxFilter = 'all' | 'unread' | 'starred' | 'attachment';
 
@@ -45,6 +45,7 @@ export interface EmailItem {
   attachment: EmailAttachment | null;
   attachments?: EmailAttachment[];
   paragraphs: string[];
+  bodyHtml?: string | null;
   signoff: string;
 }
 
@@ -288,6 +289,9 @@ export interface DraftItem {
   body: string;
   attachments: EmailAttachment[];
   updatedAt: string;
+  source?: 'local' | 'remote';
+  remoteEmailId?: string;
+  accountEmail?: string;
 }
 
 export interface SyncSummary {

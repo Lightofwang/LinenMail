@@ -20,6 +20,7 @@ export const AVATAR_SU =
 export const INITIAL_EMAILS: EmailItem[] = [
   {
     id: 'mail-1',
+    accountId: 'acc-1',
     sender: '林晨曦',
     email: 'lin.chenxi@atelier.cn',
     avatarImg: AVATAR_LIN,
@@ -43,6 +44,7 @@ export const INITIAL_EMAILS: EmailItem[] = [
   },
   {
     id: 'mail-2',
+    accountId: 'acc-2',
     sender: '陈思远',
     email: 'siyuan.chen@nexuslab.io',
     avatarImg: AVATAR_CHEN,
@@ -65,6 +67,7 @@ export const INITIAL_EMAILS: EmailItem[] = [
   },
   {
     id: 'mail-3',
+    accountId: 'acc-2',
     sender: '苏婉清',
     email: 'wanqing.su@monocle-studio.cn',
     avatarImg: AVATAR_SU,
@@ -87,6 +90,7 @@ export const INITIAL_EMAILS: EmailItem[] = [
   },
   {
     id: 'mail-4',
+    accountId: 'acc-1',
     sender: '知白周刊',
     email: 'digest@zhibai.press',
     avatarImg: null,
@@ -109,6 +113,7 @@ export const INITIAL_EMAILS: EmailItem[] = [
   },
   {
     id: 'mail-5',
+    accountId: 'acc-1',
     sender: '飞书日历',
     email: 'calendar@feishu-notice.cn',
     avatarImg: null,
@@ -132,6 +137,7 @@ export const INITIAL_EMAILS: EmailItem[] = [
   },
   {
     id: 'mail-6',
+    accountId: 'acc-1',
     sender: '云栖账单',
     email: 'billing@cloud-nest.cn',
     avatarImg: null,
@@ -154,6 +160,7 @@ export const INITIAL_EMAILS: EmailItem[] = [
   },
   {
     id: 'mail-sent-1',
+    accountId: 'acc-1',
     sender: '我 → 林晨曦',
     email: 'lin.chenxi@atelier.cn',
     recipient: 'lin.chenxi@atelier.cn',
@@ -177,6 +184,7 @@ export const INITIAL_EMAILS: EmailItem[] = [
   },
   {
     id: 'mail-archive-1',
+    accountId: 'acc-2',
     sender: '周子昂',
     email: 'ziang.zhou@junhe-law.cn',
     avatarImg: null,

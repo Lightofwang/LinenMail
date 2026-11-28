@@ -51,6 +51,8 @@ pub struct EmailItem {
     #[serde(default)]
     pub attachments: Vec<EmailAttachment>,
     pub paragraphs: Vec<String>,
+    #[serde(default)]
+    pub body_html: Option<String>,
     pub signoff: String,
 }
 

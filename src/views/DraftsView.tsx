@@ -1,35 +1,59 @@
 import React, { useMemo, useState } from 'react';
+import { AccountSwitcher } from '../components/AccountSwitcher';
 import { MailFolderStrip } from '../components/MailFolderStrip';
-import { DraftItem, ImapFolderItem, MailFolder } from '../types/mail';
+import { ConnectedAccount, DraftItem, ImapFolderItem, MailFolder } from '../types/mail';
+import { AccountScope } from '../utils/accountScope';
 
 interface DraftsViewProps {
   drafts: DraftItem[];
+  accounts: ConnectedAccount[];
+  selectedAccountId: AccountScope;
+  totalUnreadCount: number;
+  unreadByAccountId: Record<string, number>;
   searchQuery: string;
   activeFolder: MailFolder;
   inboxUnreadCount: number;
+  trashCount?: number;
+  junkCount?: number;
   imapFolders: ImapFolderItem[];
   refreshingFolders?: boolean;
+  canSyncDrafts?: boolean;
+  syncingDrafts?: boolean;
+  onSelectAccount: (accountId: AccountScope) => void;
+  onManageAccounts?: () => void;
   onSelectFolder: (folder: MailFolder) => void;
   onSelectDrafts: () => void;
   onSelectImapFolder: (folder: ImapFolderItem) => void;
   onRefreshFolders?: () => void;
+  onSyncDrafts?: () => void;
   onCreateFolder?: (folderName: string) => Promise<void>;
   onEditDraft: (draft: DraftItem) => void;
-  onDeleteDraft: (id: string) => void;
+  onDeleteDraft: (draft: DraftItem) => void;
   onNewCompose: () => void;
 }
 
 export const DraftsView: React.FC<DraftsViewProps> = ({
   drafts,
+  accounts,
+  selectedAccountId,
+  totalUnreadCount,
+  unreadByAccountId,
   searchQuery,
   activeFolder,
   inboxUnreadCount,
+  trashCount = 0,
+  junkCount = 0,
   imapFolders,
   refreshingFolders = false,
+  canSyncDrafts = false,
+  syncingDrafts = false,
+  onSelectAccount,
+  onManageAccounts,
   onSelectFolder,
   onSelectDrafts,
   onSelectImapFolder,
   onRefreshFolders,
+  onSyncDrafts,
   onCreateFolder,
   onEditDraft,
   onDeleteDraft,
@@ -64,11 +88,22 @@ export const DraftsView: React.FC<DraftsViewProps> = ({
         aria-label="草稿列表"
         className="w-full lg:w-[340px] xl:w-[420px] 2xl:w-[460px] shrink-0 flex flex-col gap-3 min-h-0 h-full"
       >
+        <AccountSwitcher
+          accounts={accounts}
+          selectedAccountId={selectedAccountId}
+          totalUnreadCount={totalUnreadCount}
+          unreadByAccountId={unreadByAccountId}
+          onSelectAccount={onSelectAccount}
+          onManageAccounts={onManageAccounts}
+        />
+
         <MailFolderStrip
           activeFolder={activeFolder}
           isDraftsActive={true}
           inboxUnreadCount={inboxUnreadCount}
           draftCount={drafts.length}
+          trashCount={trashCount}
+          junkCount={junkCount}
           imapFolders={imapFolders}
           refreshingFolders={refreshingFolders}
           onSelectFolder={onSelectFolder}
@@ -78,11 +113,32 @@ export const DraftsView: React.FC<DraftsViewProps> = ({
           onCreateFolder={onCreateFolder}
         />
 
-        <div className="shrink-0 flex items-center justify-between px-1">
+        <div className="shrink-0 flex items-center justify-between gap-gutter-sm px-1">
           <h1 className="font-headline text-headline-lg text-light-on-surface">草稿箱</h1>
-          <span className="font-label text-label-md text-light-on-surface-variant tabular-nums">
-            共 {drafts.length} 封草稿
-          </span>
+          <div className="flex items-center gap-gutter-sm">
+            {canSyncDrafts && onSyncDrafts && (
+              <button
+                type="button"
+                disabled={syncingDrafts}
+                onClick={onSyncDrafts}
+                title="静默同步服务器草稿箱"
+                className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full bg-light-surface-container-low hover:bg-light-surface-container text-light-on-surface-variant hover:text-light-on-surface font-label text-label-sm whitespace-nowrap transition-colors cursor-pointer disabled:opacity-60"
+              >
+                <span
+                  className={`material-symbols-outlined text-body-md ${
+                    syncingDrafts ? 'animate-spin' : ''
+                  }`}
+                  aria-hidden="true"
+                >
+                  sync
+                </span>
+                <span>{syncingDrafts ? '同步中' : '同步云端'}</span>
+              </button>
+            )}
+            <span className="font-label text-label-md text-light-on-surface-variant tabular-nums whitespace-nowrap">
+              共 {drafts.length} 封草稿
+            </span>
+          </div>
         </div>
 
         <ul
@@ -177,7 +233,7 @@ export const DraftsView: React.FC<DraftsViewProps> = ({
                             title="删除草稿"
                             onClick={(e) => {
                               e.stopPropagation();
-                              onDeleteDraft(draft.id);
+                              onDeleteDraft(draft);
                             }}
                             className="w-6 h-6 rounded-full inline-flex items-center justify-center text-light-on-surface-variant hover:bg-light-error-container hover:text-light-on-error-container cursor-pointer"
                           >
@@ -195,6 +251,7 @@ export const DraftsView: React.FC<DraftsViewProps> = ({
 
                     <div className="flex items-center justify-between gap-gutter-sm">
                       <p className="font-body text-body-sm text-light-on-surface-variant truncate">
+                        {draft.source === 'remote' ? '云端草稿 · ' : ''}
                         {previewText}
                       </p>
                       {draft.attachments.length > 0 && (
@@ -233,14 +290,18 @@ export const DraftsView: React.FC<DraftsViewProps> = ({
             {/* Pinned Draft Header */}
             <div className="shrink-0 px-7 pt-6 pb-4 flex flex-col gap-4 border-b border-light-surface-container-high">
               <div className="flex items-center justify-between gap-gutter-md">
-                <div className="flex items-center gap-gutter-sm">
-                  <span className="inline-flex items-center gap-1 px-gutter-md py-gutter-xs rounded-full bg-light-secondary-container text-light-on-secondary-container font-label text-label-md">
-                    <span className="material-symbols-outlined text-body-md" aria-hidden="true">
-                      edit_note
-                    </span>
-                    <span>草稿</span>
+                <div className="flex items-center gap-gutter-sm font-label text-label-md text-light-on-surface-variant">
+                  <span className="font-medium text-light-primary">
+                    {activeDraft.source === 'remote' ? '云端草稿' : '本地草稿'}
                   </span>
-                  <span className="font-mono text-mono-sm text-light-on-surface-variant tabular-nums">
+                  {activeDraft.source === 'remote' && activeDraft.accountEmail && (
+                    <>
+                      <span aria-hidden="true">·</span>
+                      <span className="truncate max-w-[200px]">{activeDraft.accountEmail}</span>
+                    </>
+                  )}
+                  <span aria-hidden="true">·</span>
+                  <span className="font-mono text-mono-sm tabular-nums">
                     保存于 {activeDraft.updatedAt}
                   </span>
                 </div>
@@ -249,7 +310,7 @@ export const DraftsView: React.FC<DraftsViewProps> = ({
                   <button
                     type="button"
                     onClick={() => onEditDraft(activeDraft)}
-                    className="inline-flex items-center gap-gutter-xs px-gutter-lg py-gutter-xs rounded-full bg-light-primary text-light-on-primary hover:bg-light-primary-container font-label text-label-md transition-colors duration-state-change cursor-pointer"
+                    className="inline-flex items-center gap-gutter-xs px-gutter-lg py-gutter-xs rounded-full bg-light-primary text-light-on-primary hover:bg-light-primary-container font-label text-label-md whitespace-nowrap transition-colors duration-state-change cursor-pointer"
                   >
                     <span className="material-symbols-outlined text-title-md" aria-hidden="true">
                       edit
@@ -259,7 +320,7 @@ export const DraftsView: React.FC<DraftsViewProps> = ({
 
                   <button
                     type="button"
-                    onClick={() => onDeleteDraft(activeDraft.id)}
+                    onClick={() => onDeleteDraft(activeDraft)}
                     aria-label="删除此草稿"
                     title="删除草稿"
                     className="inline-flex items-center justify-center w-9 h-9 rounded-full text-light-on-surface-variant hover:bg-light-error-container hover:text-light-on-error-container transition-colors duration-state-change cursor-pointer"

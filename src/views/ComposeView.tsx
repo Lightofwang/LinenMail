@@ -3,6 +3,7 @@ import { RecipientAutocompleteInput } from '../components/RecipientAutocompleteI
 import { formatBytes, mailService } from '../services/mailService';
 import {
   ComposePrefill,
+  ConnectedAccount,
   ContactItem,
   DraftItem,
   EmailAttachment,
@@ -51,11 +52,14 @@ function appendAttachmentTitlesToSubject(
 interface ComposeViewProps {
   profile: UserProfile;
   senderEmail: string;
+  accounts?: ConnectedAccount[];
+  initialAccountId?: string;
   activeLlm: LlmProfile;
   contacts: ContactItem[];
   prefill: ComposePrefill | null;
   onBackToInbox: () => void;
   onSendEmail: (payload: {
+    accountId?: string;
     recipients: string[];
     cc: string;
     subject: string;
@@ -70,6 +74,8 @@ interface ComposeViewProps {
 export const ComposeView: React.FC<ComposeViewProps> = ({
   profile,
   senderEmail,
+  accounts = [],
+  initialAccountId,
   activeLlm,
   contacts,
   prefill,
@@ -79,6 +85,12 @@ export const ComposeView: React.FC<ComposeViewProps> = ({
   onSaveDraft,
   onDeleteDraft,
 }) => {
+  const [selectedSenderAccountId, setSelectedSenderAccountId] = useState<string>(
+    () =>
+      initialAccountId ||
+      (accounts.find((a) => a.isDefault) || accounts[0])?.id ||
+      ''
+  );
   const [draftId] = useState<string>(prefill?.draftId || `draft-${Date.now()}`);
   const [recipients, setRecipients] = useState<string[]>(prefill?.recipients ?? []);
   const [recipientInput, setRecipientInput] = useState('');
@@ -122,6 +134,7 @@ export const ComposeView: React.FC<ComposeViewProps> = ({
   const pendingSendTimerRef = useRef<number | null>(null);
   const pendingCountdownRef = useRef<number | null>(null);
   const pendingPayloadRef = useRef<{
+    accountId?: string;
     recipients: string[];
     cc: string;
     subject: string;
@@ -381,6 +394,7 @@ export const ComposeView: React.FC<ComposeViewProps> = ({
   };
 
   const dispatchRealSend = async (payload: {
+    accountId?: string;
     recipients: string[];
     cc: string;
     subject: string;
@@ -417,6 +431,7 @@ export const ComposeView: React.FC<ComposeViewProps> = ({
     if (pendingCountdownRef.current) window.clearInterval(pendingCountdownRef.current);
 
     const payload = {
+      accountId: selectedSenderAccountId || undefined,
       recipients: finalRecipients,
       cc: resolveFinalCcString(),
       subject: subject.trim() || '（无主题）',
@@ -507,6 +522,7 @@ export const ComposeView: React.FC<ComposeViewProps> = ({
     const timeStr = targetDate.toLocaleTimeString('zh-CN', { hour: '2-digit', minute: '2-digit' });
     await onScheduleEmail({
       id: `sched-${Date.now()}`,
+      accountId: selectedSenderAccountId || null,
       recipients: finalRecipients,
       cc: resolveFinalCcString(),
       subject: subject.trim() || '（无主题）',
@@ -717,12 +733,31 @@ export const ComposeView: React.FC<ComposeViewProps> = ({
 
             {/* From Row */}
             <div className="flex items-center gap-gutter-md py-gutter-xs">
-              <span className="font-label text-label-md text-light-on-surface-variant w-12 shrink-0">
+              <label
+                htmlFor="compose-from-account"
+                className="font-label text-label-md text-light-on-surface-variant w-12 shrink-0"
+              >
                 发件人
-              </span>
-              <span className="font-body text-body-md text-light-on-surface">
-                {profile.name} &lt;{senderEmail}&gt;
-              </span>
+              </label>
+              {accounts.length > 1 ? (
+                <select
+                  id="compose-from-account"
+                  aria-label="选择发件邮箱"
+                  value={selectedSenderAccountId}
+                  onChange={(e) => setSelectedSenderAccountId(e.target.value)}
+                  className="bg-light-surface-container-low hover:bg-light-surface-container rounded-lg px-2.5 py-1 font-body text-body-md text-light-on-surface border-0 focus:ring-1 focus:ring-light-primary focus:outline-none cursor-pointer"
+                >
+                  {accounts.map((acc) => (
+                    <option key={acc.id} value={acc.id}>
+                      {profile.name} &lt;{acc.email}&gt;
+                    </option>
+                  ))}
+                </select>
+              ) : (
+                <span className="font-body text-body-md text-light-on-surface">
+                  {profile.name} &lt;{senderEmail}&gt;
+                </span>
+              )}
             </div>
           </div>
 
