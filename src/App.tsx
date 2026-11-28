@@ -1326,12 +1326,6 @@ export default function App() {
         userInitial={profile.initial}
         userName={profile.name}
         userEmail={activeScopeAccount?.email || defaultAccount?.email || profile.primaryEmail}
-        accounts={accounts}
-        selectedAccountId={selectedAccountId}
-        totalUnreadCount={totalInboxUnreadCount}
-        unreadByAccountId={unreadByAccountId}
-        onSelectAccount={handleSelectAccount}
-        onManageAccounts={() => setActiveRoute('account')}
         syncing={syncing}
         lastSyncText={lastSyncText}
         onSyncNow={() => void handleSyncNow()}
