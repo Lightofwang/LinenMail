@@ -10,13 +10,126 @@ use mail_parser::{MessageParser, MimeHeaders};
 use rustls::pki_types::ServerName;
 use rustls::{ClientConfig, ClientConnection, RootCertStore, StreamOwned};
 use std::fs;
+use std::io::{self, Read, Write};
 use std::net::{TcpStream, ToSocketAddrs};
 use std::path::Path;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 use uuid::Uuid;
 
-type ImapTlsStream = StreamOwned<ClientConnection, TcpStream>;
+/// Wraps a rustls TLS stream to strip untagged `* ID (...)` lines during the post-login
+/// RFC 2971 `ID` command. `imap` 2.4's `imap-proto` parser does not recognize `* ID (...)`
+/// and aborts parsing before reading the tagged `a2 OK` line, leaving `a2` in the stream
+/// buffer and causing the next command (`a3`) to panic with `left: b"a2", right: b"a3"`.
+struct ImapIdFilteringStream {
+    inner: StreamOwned<ClientConnection, TcpStream>,
+    filter_id_response: Arc<AtomicBool>,
+    pending: Vec<u8>,
+    pending_pos: usize,
+}
+
+fn is_untagged_id_line(line: &[u8]) -> bool {
+    let mut i = 0;
+    while i < line.len() && (line[i] == b' ' || line[i] == b'\t') {
+        i += 1;
+    }
+    if i >= line.len() || line[i] != b'*' {
+        return false;
+    }
+    i += 1;
+    while i < line.len() && (line[i] == b' ' || line[i] == b'\t') {
+        i += 1;
+    }
+    if i + 2 > line.len() {
+        return false;
+    }
+    let is_id = line[i].eq_ignore_ascii_case(&b'i') && line[i + 1].eq_ignore_ascii_case(&b'd');
+    if !is_id {
+        return false;
+    }
+    matches!(
+        line.get(i + 2),
+        None | Some(b' ') | Some(b'\t') | Some(b'(') | Some(b'\r') | Some(b'\n')
+    )
+}
+
+impl Read for ImapIdFilteringStream {
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        if buf.is_empty() {
+            return Ok(0);
+        }
+        if self.pending_pos < self.pending.len() {
+            let avail = self.pending.len() - self.pending_pos;
+            let n = avail.min(buf.len());
+            buf[..n].copy_from_slice(&self.pending[self.pending_pos..self.pending_pos + n]);
+            self.pending_pos += n;
+            if self.pending_pos >= self.pending.len() {
+                self.pending.clear();
+                self.pending_pos = 0;
+            }
+            return Ok(n);
+        }
+
+        if !self.filter_id_response.load(Ordering::SeqCst) {
+            return self.inner.read(buf);
+        }
+
+        loop {
+            let mut line = Vec::with_capacity(128);
+            let mut byte = [0u8; 1];
+            loop {
+                match self.inner.read(&mut byte) {
+                    Ok(0) => break,
+                    Ok(_) => {
+                        line.push(byte[0]);
+                        if byte[0] == b'\n' || line.len() >= 65_536 {
+                            break;
+                        }
+                    }
+                    Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
+                    Err(e) => {
+                        self.filter_id_response.store(false, Ordering::SeqCst);
+                        return Err(e);
+                    }
+                }
+            }
+
+            if line.is_empty() {
+                self.filter_id_response.store(false, Ordering::SeqCst);
+                return Ok(0);
+            }
+
+            if is_untagged_id_line(&line) {
+                continue;
+            }
+
+            if !line.starts_with(b"*") {
+                self.filter_id_response.store(false, Ordering::SeqCst);
+            }
+
+            let n = line.len().min(buf.len());
+            buf[..n].copy_from_slice(&line[..n]);
+            if n < line.len() {
+                self.pending = line;
+                self.pending_pos = n;
+            }
+            return Ok(n);
+        }
+    }
+}
+
+impl Write for ImapIdFilteringStream {
+    fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+        self.inner.write(buf)
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        self.inner.flush()
+    }
+}
+
+type ImapTlsStream = ImapIdFilteringStream;
 
 fn imap_tls_config() -> Arc<ClientConfig> {
     static CONFIG: OnceLock<Arc<ClientConfig>> = OnceLock::new();
@@ -30,7 +143,10 @@ fn imap_tls_config() -> Arc<ClientConfig> {
     }))
 }
 
-fn connect_imap_tls(host: &str, port: u16) -> Result<imap::Client<ImapTlsStream>, String> {
+fn connect_imap_tls(
+    host: &str,
+    port: u16,
+) -> Result<(imap::Client<ImapTlsStream>, Arc<AtomicBool>), String> {
     let addrs: Vec<_> = (host, port)
         .to_socket_addrs()
         .map_err(|e| format!("解析服务器 {} 失败: {}", host, e))?
@@ -68,12 +184,18 @@ fn connect_imap_tls(host: &str, port: u16) -> Result<imap::Client<ImapTlsStream>
         .map_err(|_| format!("无效的 IMAP 服务器主机名: {}", host))?;
     let conn = ClientConnection::new(imap_tls_config(), server_name)
         .map_err(|e| format!("TLS 初始化失败: {}", e))?;
-    let tls_stream = StreamOwned::new(conn, tcp);
+    let filter_id_response = Arc::new(AtomicBool::new(false));
+    let tls_stream = ImapIdFilteringStream {
+        inner: StreamOwned::new(conn, tcp),
+        filter_id_response: Arc::clone(&filter_id_response),
+        pending: Vec::new(),
+        pending_pos: 0,
+    };
     let mut client = imap::Client::new(tls_stream);
     client
         .read_greeting()
         .map_err(|e| format!("无法连接 IMAP {}:{} ({})", host, port, e))?;
-    Ok(client)
+    Ok((client, filter_id_response))
 }
 
 /// Connects via TLS, authenticates with IMAP LOGIN, and sends RFC 2971 IMAP ID.
@@ -86,13 +208,15 @@ fn login_imap_session(
     email: &str,
     auth_code: &str,
 ) -> Result<imap::Session<ImapTlsStream>, String> {
-    let client = connect_imap_tls(host, port)?;
+    let (client, filter_id_response) = connect_imap_tls(host, port)?;
     let mut session = client
         .login(email, auth_code)
         .map_err(|(e, _)| format!("账户 {} IMAP 登录失败: {}", email, e))?;
+    filter_id_response.store(true, Ordering::SeqCst);
     let _ = session.run_command_and_read_response(
         r#"ID ("name" "LinenMail" "version" "1.0.1" "vendor" "LinenMail" "support-email" "support@linenmail.cn")"#,
     );
+    filter_id_response.store(false, Ordering::SeqCst);
     Ok(session)
 }
 
