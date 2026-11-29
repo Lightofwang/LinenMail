@@ -65,7 +65,7 @@ impl Database {
              PRAGMA synchronous = NORMAL;",
         );
 
-        let db = Self {
+        let mut db = Self {
             conn,
             cipher,
             data_dir,
@@ -89,8 +89,53 @@ impl Database {
                 }
             }
         }
+
         if let Some(err) = last_mig_err {
-            return Err(err);
+            let err_lower = err.to_lowercase();
+            let looks_corrupt = err_lower.contains("malformed")
+                || err_lower.contains("corrupt")
+                || err_lower.contains("not a database")
+                || err_lower.contains("disk i/o error");
+            if looks_corrupt {
+                let data_dir_ref = db.data_dir.clone();
+                let db_path_ref = db.db_path.clone();
+                let attachments_dir_ref = db.attachments_dir.clone();
+                let portable_flag = db.portable_mode;
+                append_startup_warning(
+                    &data_dir_ref,
+                    &format!("Detected corrupted SQLite DB ({}); backing up and recreating", err),
+                );
+                drop(db);
+
+                let stamp = Local::now().format("%Y%m%d_%H%M%S").to_string();
+                let _ = fs::rename(
+                    &db_path_ref,
+                    data_dir_ref.join(format!("linenmail.db.corrupt-{}", stamp)),
+                );
+                let _ = fs::remove_file(data_dir_ref.join("linenmail.db-wal"));
+                let _ = fs::remove_file(data_dir_ref.join("linenmail.db-shm"));
+
+                let fresh_cipher = LocalCipher::load_or_create(&data_dir_ref)?;
+                let fresh_conn = Connection::open(&db_path_ref)
+                    .map_err(|e| format!("重建本地 SQLite 数据库失败: {}", e))?;
+                let _ = fresh_conn.busy_timeout(std::time::Duration::from_secs(8));
+                let _ = fresh_conn.execute_batch("PRAGMA foreign_keys = ON;");
+                let _ = fresh_conn.execute_batch(
+                    "PRAGMA journal_mode = WAL;
+                     PRAGMA synchronous = NORMAL;",
+                );
+                db = Self {
+                    conn: fresh_conn,
+                    cipher: fresh_cipher,
+                    data_dir: data_dir_ref,
+                    attachments_dir: attachments_dir_ref,
+                    db_path: db_path_ref,
+                    portable_mode: portable_flag,
+                };
+                db.run_migrations()?;
+            } else {
+                return Err(err);
+            }
         }
 
         // Startup defaults & one-time cleanup migrations should never brick app launch

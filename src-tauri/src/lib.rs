@@ -287,7 +287,7 @@ pub fn run() {
         }
     });
 
-    builder
+    if let Err(err) = builder
         .invoke_handler(tauri::generate_handler![
             commands::get_workspace,
             commands::search_emails,
@@ -341,5 +341,11 @@ pub fn run() {
             commands::fetch_email_html,
         ])
         .run(tauri::generate_context!())
-        .expect("error while running LinenMail application");
+    {
+        write_startup_log(
+            None,
+            "FATAL_RUN",
+            &format!("Tauri application failed to run: {:?}", err),
+        );
+    }
 }

@@ -37,7 +37,7 @@ tauri-plugin-dialog = "~2.8.4"
 directories = "5"
 
 [profile.release]
-panic = "abort"
+panic = "unwind"
 codegen-units = 1
 lto = true
 opt-level = "s"
