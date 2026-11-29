@@ -142,34 +142,37 @@ export const AccountSettingsView: React.FC<AccountSettingsViewProps> = ({
   };
 
   return (
-    <div className="min-h-screen w-full bg-light-surface flex flex-col px-6 py-4 gap-6 max-w-[1720px] mx-auto">
+    <div className="min-h-[100dvh] w-full overflow-x-clip bg-light-surface flex flex-col px-3 pt-3 pb-24 md:px-6 md:py-4 gap-4 md:gap-6 max-w-[1720px] mx-auto pt-safe">
       {/* Contextual Header */}
-      <header className="bg-light-surface-container-lowest rounded-xl px-gutter-lg py-gutter-md shadow-[0_8px_28px_-6px_rgba(35,25,20,0.06)] flex items-center justify-between gap-gutter-lg sticky top-4 z-20">
-        <div className="flex items-center gap-gutter-md">
+      <header className="w-full min-w-0 bg-light-surface-container-lowest rounded-xl px-3 py-2.5 md:px-gutter-lg md:py-gutter-md shadow-[0_8px_28px_-6px_rgba(35,25,20,0.06)] flex items-center justify-between gap-2 md:gap-gutter-lg sticky top-2 md:top-4 z-20">
+        <div className="flex items-center gap-2 md:gap-gutter-md min-w-0">
           <button
             type="button"
             onClick={onBackToInbox}
-            className="inline-flex items-center gap-gutter-xs px-gutter-md py-gutter-xs rounded-full bg-light-surface-container-low text-light-on-surface hover:bg-light-surface-container font-label text-label-md transition-colors duration-state-change focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-light-primary cursor-pointer"
+            className="inline-flex items-center gap-gutter-xs min-h-[40px] px-3 md:px-gutter-md py-gutter-xs rounded-full bg-light-surface-container-low text-light-on-surface hover:bg-light-surface-container font-label text-label-md transition-colors duration-state-change focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-light-primary shrink-0 whitespace-nowrap cursor-pointer"
           >
             <span className="material-symbols-outlined text-title-md" aria-hidden="true">
               arrow_back
             </span>
-            <span>返回收件箱</span>
+            <span className="hidden sm:inline">返回收件箱</span>
+            <span className="sm:hidden">返回</span>
           </button>
 
-          <span className="h-5 w-px bg-light-outline-variant/50" aria-hidden="true" />
+          <span className="h-5 w-px bg-light-outline-variant/50 shrink-0" aria-hidden="true" />
 
-          <h1 className="font-headline text-title-lg text-light-on-surface">用户与账户管理</h1>
+          <h1 className="font-headline text-title-md md:text-title-lg text-light-on-surface truncate">
+            用户与账户管理
+          </h1>
         </div>
 
-        <div className="flex items-center gap-gutter-md">
+        <div className="flex items-center gap-2 md:gap-gutter-md shrink-0">
           {saveToast && (
-            <span className="font-label text-label-md text-light-secondary">{saveToast}</span>
+            <span className="hidden sm:inline font-label text-label-md text-light-secondary">{saveToast}</span>
           )}
           <button
             type="button"
             onClick={() => onNavigate('system-settings')}
-            className="inline-flex items-center gap-gutter-xs px-gutter-md py-gutter-sm rounded-full bg-light-surface-container-low text-light-on-surface hover:bg-light-surface-container font-label text-label-md transition-colors duration-state-change cursor-pointer"
+            className="hidden md:inline-flex items-center gap-gutter-xs px-gutter-md py-gutter-sm rounded-full bg-light-surface-container-low text-light-on-surface hover:bg-light-surface-container font-label text-label-md transition-colors duration-state-change whitespace-nowrap cursor-pointer"
           >
             <span className="material-symbols-outlined text-title-md" aria-hidden="true">
               tune
@@ -179,24 +182,24 @@ export const AccountSettingsView: React.FC<AccountSettingsViewProps> = ({
           <button
             type="button"
             onClick={handleSaveSettings}
-            className="inline-flex items-center justify-center gap-gutter-xs px-gutter-lg py-gutter-sm rounded-full bg-light-primary text-light-on-primary transition-colors duration-state-change hover:bg-light-primary-container focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-light-primary focus-visible:ring-offset-2 cursor-pointer"
+            className="inline-flex items-center justify-center gap-gutter-xs min-h-[40px] px-3.5 md:px-gutter-lg py-gutter-sm rounded-full bg-light-primary text-light-on-primary transition-colors duration-state-change hover:bg-light-primary-container focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-light-primary focus-visible:ring-offset-2 whitespace-nowrap cursor-pointer"
           >
             <span className="material-symbols-outlined text-title-md" aria-hidden="true">
               check
             </span>
-            <span className="font-label text-label-lg">保存更改</span>
+            <span className="font-label text-label-md md:text-label-lg">保存更改</span>
           </button>
         </div>
       </header>
 
       {/* Main 2-Column Account & Preferences Layout */}
-      <main className="w-full grid grid-cols-12 gap-gutter-xl items-start flex-1">
+      <main className="w-full min-w-0 grid grid-cols-12 gap-4 md:gap-gutter-xl items-start flex-1">
         {/* Left Column: Identity Block & Section Anchor Nav */}
-        <aside className="col-span-12 lg:col-span-4 flex flex-col gap-gutter-lg">
+        <aside className="col-span-12 lg:col-span-4 min-w-0 flex flex-col gap-4 md:gap-gutter-lg">
           {/* Identity Card */}
           <section
             aria-label="个人资料卡片"
-            className="bg-light-surface-container-lowest rounded-xl p-gutter-xl shadow-[0_12px_36px_-8px_rgba(35,25,20,0.07)] flex flex-col items-center text-center gap-gutter-md"
+            className="bg-light-surface-container-lowest rounded-xl p-5 sm:p-gutter-xl shadow-[0_12px_36px_-8px_rgba(35,25,20,0.07)] flex flex-col items-center text-center gap-gutter-md min-w-0"
           >
             <div className="w-20 h-20 rounded-full bg-light-primary-container text-light-on-primary-container flex items-center justify-center">
               <span className="font-headline text-display-lg-mobile">{profile.initial}</span>
@@ -277,14 +280,14 @@ export const AccountSettingsView: React.FC<AccountSettingsViewProps> = ({
         </aside>
 
         {/* Right Column: Grouped Settings Sections */}
-        <div className="col-span-12 lg:col-span-8 flex flex-col gap-gutter-lg">
+        <div className="col-span-12 lg:col-span-8 min-w-0 flex flex-col gap-4 md:gap-gutter-lg">
           {/* Section 1: Connected Email Accounts */}
           <section
             id="accounts-section"
-            className="bg-light-surface-container-lowest rounded-xl p-gutter-xl shadow-[0_12px_36px_-8px_rgba(35,25,20,0.07)] flex flex-col gap-gutter-md"
+            className="bg-light-surface-container-lowest rounded-xl p-4 sm:p-gutter-xl shadow-[0_12px_36px_-8px_rgba(35,25,20,0.07)] flex flex-col gap-gutter-md min-w-0"
           >
-            <div className="flex items-center justify-between gap-gutter-md">
-              <div className="flex flex-col gap-gutter-xs">
+            <div className="flex flex-wrap items-center justify-between gap-3">
+              <div className="flex flex-col gap-gutter-xs min-w-0 flex-1">
                 <h2 className="font-headline text-headline-md text-light-on-surface">
                   关联邮箱账户
                 </h2>
@@ -295,24 +298,24 @@ export const AccountSettingsView: React.FC<AccountSettingsViewProps> = ({
               <button
                 type="button"
                 onClick={() => setAccountModalOpen(true)}
-                className="inline-flex items-center justify-center gap-gutter-xs px-gutter-md py-gutter-sm rounded-full bg-light-surface-container-low text-light-on-surface hover:bg-light-surface-container transition-colors duration-state-change shrink-0 cursor-pointer"
+                className="inline-flex items-center justify-center gap-gutter-xs min-h-[40px] px-4 py-gutter-sm rounded-full bg-light-surface-container-low text-light-on-surface hover:bg-light-surface-container transition-colors duration-state-change shrink-0 whitespace-nowrap cursor-pointer"
               >
                 <span className="material-symbols-outlined text-title-md" aria-hidden="true">
                   add
                 </span>
-                <span className="font-label text-label-lg">添加关联邮箱</span>
+                <span className="font-label text-label-md sm:text-label-lg">添加关联邮箱</span>
               </button>
             </div>
 
-            <ul className="flex flex-col gap-gutter-sm">
+            <ul className="flex flex-col gap-gutter-sm min-w-0">
               {accounts.map((acc) => (
                 <li
                   key={acc.id}
-                  className="flex items-center justify-between gap-gutter-md p-gutter-md rounded-lg bg-light-surface-container-low"
+                  className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3 p-3.5 sm:p-gutter-md rounded-lg bg-light-surface-container-low min-w-0"
                 >
-                  <div className="flex items-center gap-gutter-md">
+                  <div className="flex items-center gap-3 sm:gap-gutter-md min-w-0 flex-1">
                     <span
-                      className={`w-10 h-10 rounded-full flex items-center justify-center font-label text-label-md ${
+                      className={`w-10 h-10 rounded-full flex items-center justify-center font-label text-label-md shrink-0 ${
                         acc.isDefault
                           ? 'bg-light-primary text-light-on-primary'
                           : 'bg-light-surface-container-highest text-light-on-surface'
@@ -320,11 +323,11 @@ export const AccountSettingsView: React.FC<AccountSettingsViewProps> = ({
                     >
                       {acc.badgeChar}
                     </span>
-                    <div className="flex flex-col">
-                      <span className="font-title text-title-md text-light-on-surface">
+                    <div className="flex flex-col min-w-0 flex-1">
+                      <span className="font-title text-title-md text-light-on-surface truncate">
                         {acc.email}
                       </span>
-                      <span className="font-body text-body-sm text-light-on-surface-variant">
+                      <span className="font-body text-body-sm text-light-on-surface-variant break-words">
                         {acc.description}
                         {acc.imapHost ? ` · ${acc.imapHost}:${acc.imapPort || 993}` : ''}
                         {acc.lastSyncAt ? ` · 上次同步 ${acc.lastSyncAt}` : ''}
@@ -332,9 +335,9 @@ export const AccountSettingsView: React.FC<AccountSettingsViewProps> = ({
                     </div>
                   </div>
 
-                  <div className="flex items-center gap-gutter-xs shrink-0">
+                  <div className="flex items-center justify-end gap-gutter-xs shrink-0 self-end sm:self-auto">
                     {acc.isDefault ? (
-                      <span className="px-gutter-md py-gutter-xs rounded-full bg-light-secondary-container text-light-on-secondary-container font-label text-label-md">
+                      <span className="px-3 py-1 rounded-full bg-light-secondary-container text-light-on-secondary-container font-label text-label-md whitespace-nowrap">
                         默认发信
                       </span>
                     ) : (
@@ -342,7 +345,7 @@ export const AccountSettingsView: React.FC<AccountSettingsViewProps> = ({
                         <button
                           type="button"
                           onClick={() => onSetDefaultAccount(acc.id)}
-                          className="font-label text-label-md text-light-on-surface-variant hover:text-light-on-surface px-gutter-sm py-gutter-xs rounded-full hover:bg-light-surface-container transition-colors duration-state-change cursor-pointer"
+                          className="font-label text-label-md text-light-on-surface-variant hover:text-light-on-surface px-3 py-1.5 rounded-full bg-light-surface-container-lowest/80 sm:bg-transparent hover:bg-light-surface-container transition-colors duration-state-change whitespace-nowrap cursor-pointer"
                         >
                           设为默认
                         </button>
@@ -350,7 +353,7 @@ export const AccountSettingsView: React.FC<AccountSettingsViewProps> = ({
                           type="button"
                           aria-label={`移除账户 ${acc.email}`}
                           onClick={() => void onDeleteAccount(acc.id)}
-                          className="w-8 h-8 rounded-full inline-flex items-center justify-center text-light-on-surface-variant hover:bg-light-error-container hover:text-light-on-error-container transition-colors cursor-pointer"
+                          className="w-9 h-9 rounded-full inline-flex items-center justify-center text-light-on-surface-variant hover:bg-light-error-container hover:text-light-on-error-container transition-colors cursor-pointer shrink-0"
                         >
                           <span className="material-symbols-outlined text-title-md" aria-hidden="true">
                             delete_outline
@@ -367,7 +370,7 @@ export const AccountSettingsView: React.FC<AccountSettingsViewProps> = ({
           {/* Section 2: Signature & Undo Send */}
           <section
             id="signature-section"
-            className="bg-light-surface-container-lowest rounded-xl p-gutter-xl shadow-[0_12px_36px_-8px_rgba(35,25,20,0.07)] flex flex-col gap-gutter-md"
+            className="bg-light-surface-container-lowest rounded-xl p-4 sm:p-gutter-xl shadow-[0_12px_36px_-8px_rgba(35,25,20,0.07)] flex flex-col gap-gutter-md min-w-0"
           >
             <div className="flex flex-col gap-gutter-xs">
               <h2 className="font-headline text-headline-md text-light-on-surface">
@@ -390,8 +393,8 @@ export const AccountSettingsView: React.FC<AccountSettingsViewProps> = ({
               />
             </label>
 
-            <div className="flex items-center justify-between gap-gutter-md pt-gutter-xs">
-              <div className="flex flex-col">
+            <div className="flex flex-wrap items-center justify-between gap-3 pt-gutter-xs">
+              <div className="flex flex-col min-w-0">
                 <span className="font-title text-title-md text-light-on-surface">
                   发信撤回缓冲时间
                 </span>
@@ -401,7 +404,7 @@ export const AccountSettingsView: React.FC<AccountSettingsViewProps> = ({
               </div>
 
               <div
-                className="flex items-center gap-gutter-xs bg-light-surface-container-low p-gutter-xs rounded-full"
+                className="flex items-center gap-gutter-xs bg-light-surface-container-low p-1 rounded-full max-w-full shrink-0"
                 role="group"
                 aria-label="撤回缓冲时间"
               >
@@ -412,7 +415,7 @@ export const AccountSettingsView: React.FC<AccountSettingsViewProps> = ({
                       key={sec}
                       type="button"
                       onClick={() => onUpdateProfile({ undoSeconds: sec })}
-                      className={`px-gutter-md py-gutter-xs rounded-full font-mono text-mono-sm tabular-nums transition-colors duration-state-change cursor-pointer ${
+                      className={`px-3 sm:px-gutter-md py-1.5 rounded-full font-mono text-mono-sm tabular-nums whitespace-nowrap transition-colors duration-state-change cursor-pointer ${
                         active
                           ? 'bg-light-surface-container-lowest text-light-on-surface shadow-sm'
                           : 'text-light-on-surface-variant hover:text-light-on-surface'
@@ -429,31 +432,33 @@ export const AccountSettingsView: React.FC<AccountSettingsViewProps> = ({
           {/* Section 3: Reading & Keyboard Preferences */}
           <section
             id="preferences-section"
-            className="bg-light-surface-container-lowest rounded-xl p-gutter-xl shadow-[0_12px_36px_-8px_rgba(35,25,20,0.07)] flex flex-col gap-gutter-md"
+            className="bg-light-surface-container-lowest rounded-xl p-4 sm:p-gutter-xl shadow-[0_12px_36px_-8px_rgba(35,25,20,0.07)] flex flex-col gap-gutter-md min-w-0"
           >
             <h2 className="font-headline text-headline-md text-light-on-surface">
               阅读与快捷键偏好
             </h2>
 
             <div className="flex flex-col gap-gutter-md">
-              <div className="flex items-center justify-between gap-gutter-md">
-                <div className="flex flex-col">
+              <div className="flex items-center justify-between gap-3">
+                <div className="flex flex-col min-w-0 flex-1">
                   <span className="font-title text-title-md text-light-on-surface">极简阅读模式</span>
                   <span className="font-body text-body-sm text-light-on-surface-variant">
                     自动折叠冗余的抄送头信息，保持阅读卡片清爽
                   </span>
                 </div>
-                <SwitchToggle
-                  checked={profile.minimalReading}
-                  onChange={(next) => onUpdateProfile({ minimalReading: next })}
-                  ariaLabel="切换极简阅读模式"
-                />
+                <div className="shrink-0">
+                  <SwitchToggle
+                    checked={profile.minimalReading}
+                    onChange={(next) => onUpdateProfile({ minimalReading: next })}
+                    ariaLabel="切换极简阅读模式"
+                  />
+                </div>
               </div>
 
               <div className="h-px bg-light-surface-container-high" aria-hidden="true" />
 
-              <div className="flex items-center justify-between gap-gutter-md">
-                <div className="flex flex-col">
+              <div className="flex items-center justify-between gap-3">
+                <div className="flex flex-col min-w-0 flex-1">
                   <span className="font-title text-title-md text-light-on-surface">
                     启用单键快捷键
                   </span>
@@ -461,29 +466,33 @@ export const AccountSettingsView: React.FC<AccountSettingsViewProps> = ({
                     使用 J/K 切换邮件、E 快速归档、R 立即回复
                   </span>
                 </div>
-                <SwitchToggle
-                  checked={profile.enableShortcuts}
-                  onChange={(next) => onUpdateProfile({ enableShortcuts: next })}
-                  ariaLabel="切换单键快捷键"
-                />
+                <div className="shrink-0">
+                  <SwitchToggle
+                    checked={profile.enableShortcuts}
+                    onChange={(next) => onUpdateProfile({ enableShortcuts: next })}
+                    ariaLabel="切换单键快捷键"
+                  />
+                </div>
               </div>
 
               <div className="h-px bg-light-surface-container-high" aria-hidden="true" />
 
-              <div className="flex items-center justify-between gap-gutter-md">
-                <div className="flex flex-col">
+              <div className="flex items-center justify-between gap-3">
+                <div className="flex flex-col min-w-0 flex-1">
                   <span className="font-title text-title-md text-light-on-surface">
                     夜间静默免打扰
                   </span>
                   <span className="font-body text-body-sm text-light-on-surface-variant">
-                    每日 21:00 至次日 08:00 暂停新邮件桌面弹窗提醒
+                    每日 21:00 至次日 08:00 暂停新邮件提醒
                   </span>
                 </div>
-                <SwitchToggle
-                  checked={profile.quietNightMode}
-                  onChange={(next) => onUpdateProfile({ quietNightMode: next })}
-                  ariaLabel="切换夜间静默免打扰"
-                />
+                <div className="shrink-0">
+                  <SwitchToggle
+                    checked={profile.quietNightMode}
+                    onChange={(next) => onUpdateProfile({ quietNightMode: next })}
+                    ariaLabel="切换夜间静默免打扰"
+                  />
+                </div>
               </div>
             </div>
           </section>
@@ -491,17 +500,17 @@ export const AccountSettingsView: React.FC<AccountSettingsViewProps> = ({
           {/* Section 4: Security & Isolated Destructive Actions */}
           <section
             id="security-section"
-            className="bg-light-surface-container-lowest rounded-xl p-gutter-xl shadow-[0_12px_36px_-8px_rgba(35,25,20,0.07)] flex flex-col gap-gutter-md"
+            className="bg-light-surface-container-lowest rounded-xl p-4 sm:p-gutter-xl shadow-[0_12px_36px_-8px_rgba(35,25,20,0.07)] flex flex-col gap-gutter-md min-w-0"
           >
-            <div className="flex items-center justify-between gap-gutter-md">
-              <div className="flex flex-col gap-gutter-xs">
+            <div className="flex flex-wrap items-center justify-between gap-gutter-md">
+              <div className="flex flex-col gap-gutter-xs min-w-0 flex-1">
                 <h2 className="font-headline text-headline-md text-light-on-surface">
                   安全与设备管理
                 </h2>
-                <p className="font-body text-body-sm text-light-on-surface-variant">
+                <p className="font-body text-body-sm text-light-on-surface-variant break-all">
                   {mailService.isDesktop()
-                    ? `运行环境：素笺 Windows 桌面端（Tauri v2 + SQLite${portableMode ? ' 便携模式' : ''}）${dataDir ? ` · 数据目录：${dataDir}` : ''}`
-                    : '运行环境：网页预览模式（打包为 Windows .exe 后自动启用本地 SQLite 与加密存储）'}
+                    ? `运行环境：素笺本地客户端（Tauri v2 + SQLite${portableMode ? ' 便携模式' : ''}）${dataDir ? ` · 数据目录：${dataDir}` : ''}`
+                    : '运行环境：网页预览模式（安装桌面端或移动端客户端后自动启用本地 SQLite 与加密存储）'}
                 </p>
               </div>
               {securityNotice && (
@@ -513,18 +522,18 @@ export const AccountSettingsView: React.FC<AccountSettingsViewProps> = ({
 
             <div className="h-px bg-light-surface-container-high" aria-hidden="true" />
 
-            <div className="flex flex-wrap items-center justify-between gap-gutter-md pt-gutter-xs">
-              <span className="font-body text-body-sm text-light-on-surface-variant">
+            <div className="flex flex-wrap items-center justify-between gap-3 pt-gutter-xs">
+              <span className="font-body text-body-sm text-light-on-surface-variant min-w-0">
                 危险操作：退出其他设备登录或永久注销当前邮箱账户
               </span>
-              <div className="flex items-center gap-gutter-sm shrink-0">
+              <div className="flex flex-wrap items-center gap-gutter-sm shrink-0">
                 <button
                   type="button"
                   onClick={() => {
                     setSecurityNotice('已退出其他 2 台设备的会话授权');
                     setTimeout(() => setSecurityNotice(null), 3000);
                   }}
-                  className="px-gutter-md py-gutter-xs rounded-full bg-light-surface-container-low text-light-on-surface hover:bg-light-surface-container font-label text-label-md transition-colors duration-state-change cursor-pointer"
+                  className="px-gutter-md py-gutter-xs rounded-full bg-light-surface-container-low text-light-on-surface hover:bg-light-surface-container font-label text-label-md transition-colors duration-state-change whitespace-nowrap cursor-pointer"
                 >
                   退出其他设备
                 </button>
@@ -534,7 +543,7 @@ export const AccountSettingsView: React.FC<AccountSettingsViewProps> = ({
                     setSecurityNotice('为保护本地邮件数据，请在设置中先导出归档后再确认注销');
                     setTimeout(() => setSecurityNotice(null), 3500);
                   }}
-                  className="px-gutter-md py-gutter-xs rounded-full bg-light-error-container text-light-on-error-container hover:opacity-90 font-label text-label-md transition-opacity duration-state-change cursor-pointer"
+                  className="px-gutter-md py-gutter-xs rounded-full bg-light-error-container text-light-on-error-container hover:opacity-90 font-label text-label-md transition-opacity duration-state-change whitespace-nowrap cursor-pointer"
                 >
                   注销账户
                 </button>
@@ -789,28 +798,28 @@ export const AccountSettingsView: React.FC<AccountSettingsViewProps> = ({
               )}
             </div>
 
-            <div className="flex items-center justify-between gap-gutter-sm pt-gutter-sm">
+            <div className="flex flex-wrap items-center justify-between gap-gutter-sm pt-gutter-sm">
               <button
                 type="button"
                 disabled={testingConn}
                 onClick={() => void handleTestAccountModal()}
-                className="px-gutter-md py-gutter-sm rounded-full bg-light-surface-container-low text-light-on-surface hover:bg-light-surface-container font-label text-label-md transition-colors duration-state-change cursor-pointer disabled:opacity-60"
+                className="px-gutter-md py-gutter-sm rounded-full bg-light-surface-container-low text-light-on-surface hover:bg-light-surface-container font-label text-label-md transition-colors duration-state-change whitespace-nowrap cursor-pointer disabled:opacity-60"
               >
                 {testingConn ? '正在测试连接...' : '测试 IMAP/SMTP 连接'}
               </button>
 
-              <div className="flex items-center gap-gutter-sm">
+              <div className="flex items-center gap-gutter-sm ml-auto">
                 <button
                   type="button"
                   onClick={() => setAccountModalOpen(false)}
-                  className="px-gutter-md py-gutter-sm rounded-full bg-light-surface-container-low text-light-on-surface hover:bg-light-surface-container font-label text-label-lg transition-colors duration-state-change cursor-pointer"
+                  className="px-gutter-md py-gutter-sm rounded-full bg-light-surface-container-low text-light-on-surface hover:bg-light-surface-container font-label text-label-lg transition-colors duration-state-change whitespace-nowrap cursor-pointer"
                 >
                   取消
                 </button>
                 <button
                   type="button"
                   onClick={() => void handleSaveAccountModal()}
-                  className="px-gutter-lg py-gutter-sm rounded-full bg-light-primary text-light-on-primary hover:bg-light-primary-container font-label text-label-lg transition-colors duration-state-change cursor-pointer"
+                  className="px-gutter-lg py-gutter-sm rounded-full bg-light-primary text-light-on-primary hover:bg-light-primary-container font-label text-label-lg transition-colors duration-state-change whitespace-nowrap cursor-pointer"
                 >
                   加密保存并关联
                 </button>

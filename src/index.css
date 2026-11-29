@@ -155,12 +155,25 @@ html,
 body,
 #root {
   height: 100%;
+  height: 100dvh;
+  overflow-x: clip;
   background-color: #FFF8F6;
+  -webkit-tap-highlight-color: transparent;
+  overscroll-behavior-y: none;
+}
+
+.pt-safe {
+  padding-top: env(safe-area-inset-top, 0px);
+}
+
+.pb-safe {
+  padding-bottom: env(safe-area-inset-bottom, 0px);
 }
 
 .linen-scroll {
   scrollbar-width: thin;
   scrollbar-color: rgba(137, 114, 103, 0.28) transparent;
+  -webkit-overflow-scrolling: touch;
 }
 
 .linen-scroll::-webkit-scrollbar {
@@ -183,6 +196,7 @@ body,
 
 .linen-scroll-x {
   scrollbar-width: none;
+  -webkit-overflow-scrolling: touch;
 }
 
 .linen-scroll-x::-webkit-scrollbar {
@@ -190,4 +204,19 @@ body,
   display: none;
 }
 
+.linen-search-hit {
+  background-color: #FDE2B8;
+  color: #231914;
+  border-radius: 4px;
+  padding: 0 2px;
+  font-weight: 600;
+  box-decoration-break: clone;
+  -webkit-box-decoration-break: clone;
+  transition: background-color 140ms ease, color 140ms ease, box-shadow 140ms ease;
+}
 
+.linen-search-hit[data-search-hit-active="true"] {
+  background-color: #C96A1E;
+  color: #FFFFFF;
+  box-shadow: 0 0 0 2px rgba(144, 63, 0, 0.25);
+}

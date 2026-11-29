@@ -445,36 +445,37 @@ export const SystemSettingsView: React.FC<SystemSettingsViewProps> = ({
   const modelPreview = llmModel.trim() || 'gpt-4o-mini';
 
   return (
-    <div className="min-h-screen w-full bg-light-surface flex flex-col px-6 py-4 gap-6 max-w-[1720px] mx-auto">
+    <div className="min-h-[100dvh] w-full overflow-x-clip bg-light-surface flex flex-col px-3 pt-3 pb-24 md:px-6 md:py-4 gap-4 md:gap-6 max-w-[1720px] mx-auto pt-safe">
       {/* Contextual Header */}
-      <header className="bg-light-surface-container-lowest rounded-xl px-gutter-lg py-gutter-md shadow-[0_8px_28px_-6px_rgba(35,25,20,0.06)] flex items-center justify-between gap-gutter-lg sticky top-4 z-20">
-        <div className="flex items-center gap-gutter-md">
+      <header className="w-full min-w-0 bg-light-surface-container-lowest rounded-xl px-3 py-2.5 md:px-gutter-lg md:py-gutter-md shadow-[0_8px_28px_-6px_rgba(35,25,20,0.06)] flex items-center justify-between gap-2 md:gap-gutter-lg sticky top-2 md:top-4 z-20">
+        <div className="flex items-center gap-2 md:gap-gutter-md min-w-0">
           <button
             type="button"
             onClick={onBackToInbox}
-            className="inline-flex items-center gap-gutter-xs px-gutter-md py-gutter-xs rounded-full bg-light-surface-container-low text-light-on-surface hover:bg-light-surface-container font-label text-label-md transition-colors duration-state-change focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-light-primary cursor-pointer"
+            className="inline-flex items-center gap-gutter-xs min-h-[40px] px-3 md:px-gutter-md py-gutter-xs rounded-full bg-light-surface-container-low text-light-on-surface hover:bg-light-surface-container font-label text-label-md transition-colors duration-state-change focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-light-primary shrink-0 whitespace-nowrap cursor-pointer"
           >
             <span className="material-symbols-outlined text-title-md" aria-hidden="true">
               arrow_back
             </span>
-            <span>返回收件箱</span>
+            <span className="hidden sm:inline">返回收件箱</span>
+            <span className="sm:hidden">返回</span>
           </button>
 
-          <span className="h-5 w-px bg-light-outline-variant/50" aria-hidden="true" />
+          <span className="h-5 w-px bg-light-outline-variant/50 shrink-0" aria-hidden="true" />
 
-          <h1 className="font-headline text-title-lg text-light-on-surface">
+          <h1 className="font-headline text-title-md md:text-title-lg text-light-on-surface truncate">
             系统设置
           </h1>
         </div>
 
-        <div className="flex items-center gap-gutter-md">
+        <div className="flex items-center gap-2 md:gap-gutter-md shrink-0">
           {savedToast && (
-            <span className="font-label text-label-md text-light-secondary">设置已保存</span>
+            <span className="hidden sm:inline font-label text-label-md text-light-secondary">设置已保存</span>
           )}
           <button
             type="button"
             onClick={() => onNavigate('account')}
-            className="inline-flex items-center gap-gutter-xs px-gutter-md py-gutter-sm rounded-full bg-light-surface-container-low text-light-on-surface hover:bg-light-surface-container font-label text-label-md transition-colors duration-state-change cursor-pointer"
+            className="hidden md:inline-flex items-center gap-gutter-xs px-gutter-md py-gutter-sm rounded-full bg-light-surface-container-low text-light-on-surface hover:bg-light-surface-container font-label text-label-md transition-colors duration-state-change whitespace-nowrap cursor-pointer"
           >
             <span className="material-symbols-outlined text-title-md" aria-hidden="true">
               person
@@ -484,20 +485,20 @@ export const SystemSettingsView: React.FC<SystemSettingsViewProps> = ({
           <button
             type="button"
             onClick={handleSaveAll}
-            className="inline-flex items-center justify-center gap-gutter-xs px-gutter-lg py-gutter-sm rounded-full bg-light-primary text-light-on-primary transition-colors duration-state-change hover:bg-light-primary-container focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-light-primary focus-visible:ring-offset-2 cursor-pointer"
+            className="inline-flex items-center justify-center gap-gutter-xs min-h-[40px] px-3.5 md:px-gutter-lg py-gutter-sm rounded-full bg-light-primary text-light-on-primary transition-colors duration-state-change hover:bg-light-primary-container focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-light-primary focus-visible:ring-offset-2 whitespace-nowrap cursor-pointer"
           >
             <span className="material-symbols-outlined text-title-md" aria-hidden="true">
               check
             </span>
-            <span className="font-label text-label-lg">保存设置</span>
+            <span className="font-label text-label-md md:text-label-lg">保存设置</span>
           </button>
         </div>
       </header>
 
       {/* Main 2-Column Settings Layout */}
-      <main className="w-full grid grid-cols-12 gap-gutter-xl items-start flex-1">
+      <main className="w-full min-w-0 grid grid-cols-12 gap-4 md:gap-gutter-xl items-start flex-1">
         {/* Left Navigation Rail */}
-        <aside className="col-span-12 lg:col-span-3 flex flex-col gap-gutter-md lg:sticky lg:top-24">
+        <aside className="col-span-12 lg:col-span-3 min-w-0 flex flex-col gap-gutter-md lg:sticky lg:top-24">
           <nav
             aria-label="系统设置分类"
             className="bg-light-surface-container-lowest/80 rounded-xl p-gutter-md flex flex-col gap-gutter-xs"
@@ -545,11 +546,11 @@ export const SystemSettingsView: React.FC<SystemSettingsViewProps> = ({
         </aside>
 
         {/* Right Settings Panels */}
-        <div className="col-span-12 lg:col-span-9 flex flex-col gap-gutter-lg">
+        <div className="col-span-12 lg:col-span-9 min-w-0 flex flex-col gap-4 md:gap-gutter-lg">
           {/* Section 1: Auto-Filter Rules */}
           <section
             id="filters-section"
-            className="bg-light-surface-container-lowest rounded-xl p-gutter-xl shadow-[0_12px_36px_-8px_rgba(35,25,20,0.07)] flex flex-col gap-gutter-md scroll-mt-24"
+            className="bg-light-surface-container-lowest rounded-xl p-4 sm:p-gutter-xl shadow-[0_12px_36px_-8px_rgba(35,25,20,0.07)] flex flex-col gap-gutter-md scroll-mt-24 min-w-0"
           >
             <div className="flex flex-wrap items-center justify-between gap-gutter-md">
               <div className="flex flex-col gap-gutter-xs">
@@ -625,18 +626,18 @@ export const SystemSettingsView: React.FC<SystemSettingsViewProps> = ({
                 </button>
               </div>
             ) : (
-              <ul className="flex flex-col gap-gutter-sm">
+              <ul className="flex flex-col gap-gutter-sm min-w-0">
                 {filters.map((rule) => (
                   <li
                     key={rule.id}
-                    className="group flex items-start justify-between gap-gutter-md p-gutter-md rounded-xl bg-light-surface-container-low/70 hover:bg-light-surface-container-low transition-colors"
+                    className="group flex flex-col sm:flex-row sm:items-start sm:justify-between gap-3 p-3.5 sm:p-gutter-md rounded-xl bg-light-surface-container-low/70 hover:bg-light-surface-container-low transition-colors min-w-0"
                   >
-                    <div className="flex flex-col gap-gutter-xs min-w-0">
+                    <div className="flex flex-col gap-gutter-xs min-w-0 flex-1">
                       <div className="flex flex-wrap items-center gap-gutter-sm">
-                        <span className="font-title text-title-md text-light-on-surface">
+                        <span className="font-title text-title-md text-light-on-surface break-words">
                           {rule.name}
                         </span>
-                        <span className="font-mono text-mono-sm tabular-nums text-light-secondary">
+                        <span className="font-mono text-mono-sm tabular-nums text-light-secondary whitespace-nowrap">
                           已命中 {rule.hits} 封
                         </span>
                         {rule.actionFolder && (
@@ -677,21 +678,21 @@ export const SystemSettingsView: React.FC<SystemSettingsViewProps> = ({
                           </button>
                         )}
                       </div>
-                      <p className="font-body text-body-sm text-light-on-surface-variant">
+                      <p className="font-body text-body-sm text-light-on-surface-variant break-words">
                         条件：{rule.condition}
                       </p>
-                      <p className="font-body text-body-sm text-light-on-surface">
+                      <p className="font-body text-body-sm text-light-on-surface break-words">
                         动作：{rule.action}
                       </p>
                     </div>
 
-                    <div className="flex items-center gap-gutter-xs shrink-0">
+                    <div className="flex flex-wrap items-center justify-end gap-gutter-xs shrink-0 self-end sm:self-auto">
                       <button
                         type="button"
                         disabled={runningRuleId !== null}
                         onClick={() => void handleRunRuleNow(rule)}
                         title="立即对所有现有邮件执行此规则"
-                        className="inline-flex items-center gap-1 px-gutter-sm py-1 rounded-full bg-light-surface-container-lowest text-light-primary hover:bg-light-surface-container font-label text-label-sm transition-colors cursor-pointer disabled:opacity-60"
+                        className="inline-flex items-center gap-1 px-gutter-sm py-1 rounded-full bg-light-surface-container-lowest text-light-primary hover:bg-light-surface-container font-label text-label-sm transition-colors whitespace-nowrap cursor-pointer disabled:opacity-60"
                       >
                         <span
                           className={`material-symbols-outlined text-body-md ${
@@ -740,7 +741,7 @@ export const SystemSettingsView: React.FC<SystemSettingsViewProps> = ({
           {/* Section 2: Personal Labels */}
           <section
             id="labels-section"
-            className="bg-light-surface-container-lowest rounded-xl p-gutter-xl shadow-[0_12px_36px_-8px_rgba(35,25,20,0.07)] flex flex-col gap-gutter-md scroll-mt-24"
+            className="bg-light-surface-container-lowest rounded-xl p-4 sm:p-gutter-xl shadow-[0_12px_36px_-8px_rgba(35,25,20,0.07)] flex flex-col gap-gutter-md scroll-mt-24 min-w-0"
           >
             <div className="flex flex-wrap items-center justify-between gap-gutter-md">
               <div className="flex flex-col gap-gutter-xs">
@@ -786,11 +787,11 @@ export const SystemSettingsView: React.FC<SystemSettingsViewProps> = ({
                 </p>
               </div>
             ) : (
-              <ul className="divide-y divide-light-outline-variant/25">
+              <ul className="divide-y divide-light-outline-variant/25 min-w-0">
                 {labels.map((lbl) => (
                   <li
                     key={lbl.id}
-                    className="group flex items-center justify-between gap-gutter-md py-3 px-2 rounded-lg hover:bg-light-surface-container-low/70 transition-colors"
+                    className="group flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2.5 py-3 px-2 rounded-lg hover:bg-light-surface-container-low/70 transition-colors min-w-0"
                   >
                     <button
                       type="button"
@@ -804,16 +805,16 @@ export const SystemSettingsView: React.FC<SystemSettingsViewProps> = ({
                       <span className="font-title text-title-md text-light-on-surface truncate hover:text-light-primary transition-colors">
                         {lbl.name}
                       </span>
-                      <span className="font-mono text-mono-sm text-light-on-surface-variant tabular-nums">
+                      <span className="font-mono text-mono-sm text-light-on-surface-variant tabular-nums shrink-0">
                         · {lbl.count} 封邮件
                       </span>
                     </button>
 
-                    <div className="flex items-center gap-gutter-xs shrink-0">
+                    <div className="flex flex-wrap items-center justify-end gap-gutter-xs shrink-0 self-end sm:self-auto">
                       <button
                         type="button"
                         onClick={() => onViewTagInInbox(lbl.name)}
-                        className="px-gutter-sm py-1 rounded-full text-light-on-surface-variant hover:bg-light-surface-container hover:text-light-on-surface font-label text-label-sm transition-colors cursor-pointer"
+                        className="px-gutter-sm py-1 rounded-full text-light-on-surface-variant hover:bg-light-surface-container hover:text-light-on-surface font-label text-label-sm transition-colors whitespace-nowrap cursor-pointer"
                       >
                         查看邮件
                       </button>
@@ -821,7 +822,7 @@ export const SystemSettingsView: React.FC<SystemSettingsViewProps> = ({
                         type="button"
                         onClick={() => openNewRuleModal(lbl.name)}
                         title="为此标签创建自动过滤规则"
-                        className="inline-flex items-center gap-1 px-gutter-sm py-1 rounded-full text-light-primary hover:bg-light-surface-container font-label text-label-sm transition-colors cursor-pointer"
+                        className="inline-flex items-center gap-1 px-gutter-sm py-1 rounded-full text-light-primary hover:bg-light-surface-container font-label text-label-sm transition-colors whitespace-nowrap cursor-pointer"
                       >
                         <span className="material-symbols-outlined text-body-md" aria-hidden="true">
                           filter_alt
@@ -864,11 +865,11 @@ export const SystemSettingsView: React.FC<SystemSettingsViewProps> = ({
           {/* Section 3: AI LLM Configuration (OpenAI Compatible) */}
           <section
             id="llm-section"
-            className="bg-light-surface-container-lowest rounded-xl p-gutter-xl shadow-[0_12px_36px_-8px_rgba(35,25,20,0.07)] flex flex-col gap-gutter-md scroll-mt-24"
+            className="bg-light-surface-container-lowest rounded-xl p-4 sm:p-gutter-xl shadow-[0_12px_36px_-8px_rgba(35,25,20,0.07)] flex flex-col gap-gutter-md scroll-mt-24 min-w-0"
           >
             <div className="flex flex-wrap items-center justify-between gap-gutter-md">
-              <div className="flex flex-col gap-gutter-xs">
-                <div className="flex items-center gap-gutter-sm">
+              <div className="flex flex-col gap-gutter-xs min-w-0">
+                <div className="flex flex-wrap items-center gap-gutter-sm">
                   <h2 className="font-headline text-headline-md text-light-on-surface">
                     邮件翻译与 AI 大模型配置
                   </h2>
@@ -884,7 +885,7 @@ export const SystemSettingsView: React.FC<SystemSettingsViewProps> = ({
               <button
                 type="button"
                 onClick={() => setLlmModalOpen(true)}
-                className="inline-flex items-center justify-center gap-gutter-xs px-gutter-md py-gutter-sm rounded-full bg-light-primary text-light-on-primary hover:bg-light-primary-container transition-colors duration-state-change shrink-0 cursor-pointer"
+                className="inline-flex items-center justify-center gap-gutter-xs px-gutter-md py-gutter-sm rounded-full bg-light-primary text-light-on-primary hover:bg-light-primary-container transition-colors duration-state-change shrink-0 whitespace-nowrap cursor-pointer"
               >
                 <span className="material-symbols-outlined text-title-md" aria-hidden="true">
                   add
@@ -894,9 +895,9 @@ export const SystemSettingsView: React.FC<SystemSettingsViewProps> = ({
             </div>
 
             {/* Translation Target Language Default */}
-            <div className="flex flex-col gap-gutter-sm py-gutter-sm border-y border-light-outline-variant/25">
-              <div className="flex flex-wrap items-center justify-between gap-gutter-md">
-                <div className="flex flex-col">
+            <div className="flex flex-col gap-gutter-sm py-gutter-sm border-y border-light-outline-variant/25 min-w-0">
+              <div className="flex flex-wrap items-center justify-between gap-3">
+                <div className="flex flex-col min-w-0">
                   <span className="font-title text-title-md text-light-on-surface">
                     默认翻译目标语言
                   </span>
@@ -905,7 +906,7 @@ export const SystemSettingsView: React.FC<SystemSettingsViewProps> = ({
                   </span>
                 </div>
                 <div
-                  className="flex flex-wrap items-center gap-gutter-xs bg-light-surface-container-low p-gutter-xs rounded-full"
+                  className="flex flex-wrap items-center gap-1 bg-light-surface-container-low p-1 rounded-2xl sm:rounded-full max-w-full"
                   role="group"
                   aria-label="默认翻译目标语言"
                 >
@@ -924,7 +925,7 @@ export const SystemSettingsView: React.FC<SystemSettingsViewProps> = ({
                         key={opt.id}
                         type="button"
                         onClick={() => onUpdateSystemSettings({ translationTargetLang: opt.id })}
-                        className={`px-gutter-md py-gutter-xs rounded-full font-label text-label-md whitespace-nowrap shrink-0 transition-colors duration-state-change cursor-pointer ${
+                        className={`px-3 sm:px-gutter-md py-1.5 rounded-full font-label text-label-md whitespace-nowrap shrink-0 transition-colors duration-state-change cursor-pointer ${
                           active
                             ? 'bg-light-surface-container-lowest text-light-on-surface shadow-sm'
                             : 'text-light-on-surface-variant hover:text-light-on-surface'
@@ -938,22 +939,22 @@ export const SystemSettingsView: React.FC<SystemSettingsViewProps> = ({
               </div>
             </div>
 
-            <ul className="flex flex-col gap-gutter-sm">
+            <ul className="flex flex-col gap-gutter-sm min-w-0">
               {llmProfiles.map((p) => (
                 <li
                   key={p.id}
-                  className="flex items-center justify-between gap-gutter-md p-gutter-md rounded-lg bg-light-surface-container-low/70"
+                  className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2.5 p-3.5 sm:p-gutter-md rounded-lg bg-light-surface-container-low/70 min-w-0"
                 >
-                  <div className="flex flex-col gap-gutter-xs min-w-0">
+                  <div className="flex flex-col gap-gutter-xs min-w-0 flex-1">
                     <div className="flex flex-wrap items-center gap-gutter-sm">
                       <span className="font-title text-title-md text-light-on-surface">
                         {p.name}
                       </span>
-                      <span className="font-mono text-mono-sm text-light-on-surface-variant">
+                      <span className="font-mono text-mono-sm text-light-on-surface-variant break-all">
                         · {p.model}
                       </span>
                       {p.active && (
-                        <span className="font-label text-label-sm text-light-secondary">
+                        <span className="font-label text-label-sm text-light-secondary whitespace-nowrap">
                           · 当前启用
                         </span>
                       )}
@@ -962,12 +963,12 @@ export const SystemSettingsView: React.FC<SystemSettingsViewProps> = ({
                       {p.baseUrl} · Temperature {p.temperature}
                     </p>
                   </div>
-                  <div className="flex items-center gap-gutter-xs shrink-0">
+                  <div className="flex items-center gap-gutter-xs shrink-0 self-end sm:self-auto">
                     {!p.active && (
                       <button
                         type="button"
                         onClick={() => onActivateLlm(p.id)}
-                        className="px-gutter-md py-gutter-xs rounded-full bg-light-surface-container-lowest text-light-on-surface hover:bg-light-surface-container font-label text-label-md transition-colors duration-state-change cursor-pointer"
+                        className="px-gutter-md py-gutter-xs rounded-full bg-light-surface-container-lowest text-light-on-surface hover:bg-light-surface-container font-label text-label-md transition-colors duration-state-change whitespace-nowrap cursor-pointer"
                       >
                         设为默认
                       </button>
@@ -981,15 +982,15 @@ export const SystemSettingsView: React.FC<SystemSettingsViewProps> = ({
           {/* Section 4: Auto-Forwarding & Vacation Responder */}
           <section
             id="forwarding-section"
-            className="bg-light-surface-container-lowest rounded-xl p-gutter-xl shadow-[0_12px_36px_-8px_rgba(35,25,20,0.07)] flex flex-col gap-gutter-md scroll-mt-24"
+            className="bg-light-surface-container-lowest rounded-xl p-4 sm:p-gutter-xl shadow-[0_12px_36px_-8px_rgba(35,25,20,0.07)] flex flex-col gap-gutter-md scroll-mt-24 min-w-0"
           >
             <h2 className="font-headline text-headline-md text-light-on-surface">
               自动转发与休假回复
             </h2>
 
             <div className="flex flex-col gap-gutter-md">
-              <div className="flex items-center justify-between gap-gutter-md">
-                <div className="flex flex-col">
+              <div className="flex items-center justify-between gap-3">
+                <div className="flex flex-col min-w-0 flex-1">
                   <span className="font-title text-title-md text-light-on-surface">
                     开启休假自动回复
                   </span>
@@ -997,29 +998,33 @@ export const SystemSettingsView: React.FC<SystemSettingsViewProps> = ({
                     不在工作状态时自动向发件人发送礼貌的回执说明
                   </span>
                 </div>
-                <SwitchToggle
-                  checked={systemSettings.vacationResponder}
-                  onChange={(next) => onUpdateSystemSettings({ vacationResponder: next })}
-                  ariaLabel="切换休假自动回复"
-                />
+                <div className="shrink-0">
+                  <SwitchToggle
+                    checked={systemSettings.vacationResponder}
+                    onChange={(next) => onUpdateSystemSettings({ vacationResponder: next })}
+                    ariaLabel="切换休假自动回复"
+                  />
+                </div>
               </div>
 
               <div className="h-px bg-light-surface-container-high" aria-hidden="true" />
 
-              <div className="flex items-center justify-between gap-gutter-md">
-                <div className="flex flex-col">
+              <div className="flex items-center justify-between gap-3">
+                <div className="flex flex-col min-w-0 flex-1">
                   <span className="font-title text-title-md text-light-on-surface">
                     自动转发邮件副本
                   </span>
-                  <span className="font-body text-body-sm text-light-on-surface-variant">
+                  <span className="font-body text-body-sm text-light-on-surface-variant break-words">
                     将收件箱新邮件静默转发至备用归档邮箱 backup@atelier.cn
                   </span>
                 </div>
-                <SwitchToggle
-                  checked={systemSettings.autoForward}
-                  onChange={(next) => onUpdateSystemSettings({ autoForward: next })}
-                  ariaLabel="切换自动转发邮件副本"
-                />
+                <div className="shrink-0">
+                  <SwitchToggle
+                    checked={systemSettings.autoForward}
+                    onChange={(next) => onUpdateSystemSettings({ autoForward: next })}
+                    ariaLabel="切换自动转发邮件副本"
+                  />
+                </div>
               </div>
             </div>
           </section>
@@ -1027,14 +1032,14 @@ export const SystemSettingsView: React.FC<SystemSettingsViewProps> = ({
           {/* Section 5: Sender Blocklist */}
           <section
             id="blocklist-section"
-            className="bg-light-surface-container-lowest rounded-xl p-gutter-xl shadow-[0_12px_36px_-8px_rgba(35,25,20,0.07)] flex flex-col gap-gutter-md scroll-mt-24"
+            className="bg-light-surface-container-lowest rounded-xl p-4 sm:p-gutter-xl shadow-[0_12px_36px_-8px_rgba(35,25,20,0.07)] flex flex-col gap-gutter-md scroll-mt-24 min-w-0"
           >
             <div className="flex flex-col gap-gutter-xs">
               <h2 className="font-headline text-headline-md text-light-on-surface">
                 发件人黑名单
               </h2>
               <p className="font-body text-body-sm text-light-on-surface-variant">
-                来自以下邮箱或域名的信件将直接移入废纸篓，不触发任何桌面提醒。
+                来自以下邮箱或域名的信件将直接移入废纸篓，不触发任何通知提醒。
               </p>
             </div>
 
@@ -1042,9 +1047,9 @@ export const SystemSettingsView: React.FC<SystemSettingsViewProps> = ({
               {systemSettings.blocklist.map((entry) => (
                 <span
                   key={entry}
-                  className="inline-flex items-center gap-gutter-xs pl-gutter-md pr-gutter-xs py-gutter-xs rounded-full bg-light-surface-container-low text-light-on-surface"
+                  className="inline-flex items-center gap-gutter-xs pl-gutter-md pr-gutter-xs py-gutter-xs rounded-full bg-light-surface-container-low text-light-on-surface max-w-full"
                 >
-                  <span className="font-mono text-mono-sm">{entry}</span>
+                  <span className="font-mono text-mono-sm truncate">{entry}</span>
                   <button
                     type="button"
                     aria-label={`移除拦截 ${entry}`}
@@ -1053,7 +1058,7 @@ export const SystemSettingsView: React.FC<SystemSettingsViewProps> = ({
                         blocklist: systemSettings.blocklist.filter((b) => b !== entry),
                       })
                     }
-                    className="w-5 h-5 rounded-full inline-flex items-center justify-center hover:bg-light-surface-container cursor-pointer"
+                    className="w-5 h-5 rounded-full inline-flex items-center justify-center hover:bg-light-surface-container shrink-0 cursor-pointer"
                   >
                     <span className="material-symbols-outlined text-body-sm" aria-hidden="true">
                       close
@@ -1063,7 +1068,7 @@ export const SystemSettingsView: React.FC<SystemSettingsViewProps> = ({
               ))}
             </div>
 
-            <div className="flex items-center gap-gutter-sm">
+            <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-gutter-sm min-w-0">
               <input
                 type="text"
                 value={blockInput}
@@ -1075,12 +1080,12 @@ export const SystemSettingsView: React.FC<SystemSettingsViewProps> = ({
                   }
                 }}
                 placeholder="输入要拦截的邮箱地址或 @域名..."
-                className="flex-1 px-gutter-md py-gutter-sm rounded-lg bg-light-surface-container-low border-0 font-body text-body-md text-light-on-surface placeholder:text-light-on-surface-variant focus:ring-1 focus:ring-light-primary focus:outline-none"
+                className="min-w-0 flex-1 px-gutter-md py-gutter-sm rounded-lg bg-light-surface-container-low border-0 font-body text-body-md text-light-on-surface placeholder:text-light-on-surface-variant focus:ring-1 focus:ring-light-primary focus:outline-none"
               />
               <button
                 type="button"
                 onClick={handleAddBlock}
-                className="px-gutter-md py-gutter-sm rounded-full bg-light-surface-container-low text-light-on-surface hover:bg-light-surface-container font-label text-label-lg transition-colors duration-state-change cursor-pointer"
+                className="px-gutter-md py-gutter-sm rounded-full bg-light-surface-container-low text-light-on-surface hover:bg-light-surface-container font-label text-label-lg transition-colors duration-state-change whitespace-nowrap shrink-0 cursor-pointer"
               >
                 加入黑名单
               </button>
@@ -1090,24 +1095,24 @@ export const SystemSettingsView: React.FC<SystemSettingsViewProps> = ({
           {/* Section 6: Sync Frequency & Local Cache */}
           <section
             id="sync-section"
-            className="bg-light-surface-container-lowest rounded-xl p-gutter-xl shadow-[0_12px_36px_-8px_rgba(35,25,20,0.07)] flex flex-col gap-gutter-md scroll-mt-24"
+            className="bg-light-surface-container-lowest rounded-xl p-4 sm:p-gutter-xl shadow-[0_12px_36px_-8px_rgba(35,25,20,0.07)] flex flex-col gap-gutter-md scroll-mt-24 min-w-0"
           >
             <h2 className="font-headline text-headline-md text-light-on-surface">
               同步频率与本地缓存
             </h2>
 
-            <div className="flex flex-wrap items-center justify-between gap-gutter-md">
-              <div className="flex flex-col">
+            <div className="flex flex-wrap items-center justify-between gap-3">
+              <div className="flex flex-col min-w-0">
                 <span className="font-title text-title-md text-light-on-surface">
                   收件同步频率
                 </span>
                 <span className="font-body text-body-sm text-light-on-surface-variant">
-                  选择桌面端后台拉取新邮件的时间间隔
+                  选择后台拉取新邮件的时间间隔（移动端打开或切回前台时也会自动增量同步）
                 </span>
               </div>
 
               <div
-                className="flex items-center gap-gutter-xs bg-light-surface-container-low p-gutter-xs rounded-full"
+                className="flex flex-wrap items-center gap-1 bg-light-surface-container-low p-1 rounded-2xl sm:rounded-full max-w-full"
                 role="group"
                 aria-label="同步频率"
               >
@@ -1118,7 +1123,7 @@ export const SystemSettingsView: React.FC<SystemSettingsViewProps> = ({
                       key={freq}
                       type="button"
                       onClick={() => onUpdateSystemSettings({ syncFrequency: freq })}
-                      className={`px-gutter-md py-gutter-xs rounded-full font-label text-label-md transition-colors duration-state-change cursor-pointer ${
+                      className={`px-3 sm:px-gutter-md py-1.5 rounded-full font-label text-label-md whitespace-nowrap shrink-0 transition-colors duration-state-change cursor-pointer ${
                         active
                           ? 'bg-light-surface-container-lowest text-light-on-surface shadow-sm'
                           : 'text-light-on-surface-variant hover:text-light-on-surface'
@@ -1133,34 +1138,36 @@ export const SystemSettingsView: React.FC<SystemSettingsViewProps> = ({
 
             <div className="h-px bg-light-surface-container-high" aria-hidden="true" />
 
-            <div className="flex items-center justify-between gap-gutter-md">
-              <div className="flex flex-col">
+            <div className="flex items-center justify-between gap-3">
+              <div className="flex flex-col min-w-0 flex-1">
                 <span className="font-title text-title-md text-light-on-surface">
-                  关闭窗口时最小化到 Windows 系统托盘
+                  关闭窗口时最小化到系统托盘
                 </span>
                 <span className="font-body text-body-sm text-light-on-surface-variant">
-                  应用在后台静默保持 IMAP 轮询与定时发送任务运行
+                  桌面端在后台静默保持 IMAP 轮询与定时发送任务运行
                 </span>
               </div>
-              <SwitchToggle
-                checked={systemSettings.minimizeToTray ?? true}
-                onChange={(next) => onUpdateSystemSettings({ minimizeToTray: next })}
-                ariaLabel="切换关闭窗口最小化到托盘"
-              />
+              <div className="shrink-0">
+                <SwitchToggle
+                  checked={systemSettings.minimizeToTray ?? true}
+                  onChange={(next) => onUpdateSystemSettings({ minimizeToTray: next })}
+                  ariaLabel="切换关闭窗口最小化到托盘"
+                />
+              </div>
             </div>
 
             <div className="h-px bg-light-surface-container-high" aria-hidden="true" />
 
-            <div className="flex flex-wrap items-center justify-between gap-gutter-md">
-              <div className="flex flex-col">
+            <div className="flex flex-wrap items-center justify-between gap-3">
+              <div className="flex flex-col min-w-0 flex-1">
                 <span className="font-title text-title-md text-light-on-surface">
-                  新邮件 Windows 原生桌面通知
+                  新邮件原生系统通知
                 </span>
                 <span className="font-body text-body-sm text-light-on-surface-variant">
                   {notifyToast || '后台同步到未读新邮件时自动推送系统通知'}
                 </span>
               </div>
-              <div className="flex items-center gap-gutter-sm">
+              <div className="flex items-center gap-gutter-sm shrink-0">
                 <button
                   type="button"
                   onClick={async () => {
@@ -1168,7 +1175,7 @@ export const SystemSettingsView: React.FC<SystemSettingsViewProps> = ({
                     setNotifyToast(res.message);
                     setTimeout(() => setNotifyToast(null), 3200);
                   }}
-                  className="px-gutter-md py-gutter-xs rounded-full bg-light-surface-container-low text-light-on-surface hover:bg-light-surface-container font-label text-label-md transition-colors duration-state-change cursor-pointer"
+                  className="px-gutter-md py-gutter-xs rounded-full bg-light-surface-container-low text-light-on-surface hover:bg-light-surface-container font-label text-label-md transition-colors duration-state-change whitespace-nowrap cursor-pointer"
                 >
                   测试通知
                 </button>
@@ -1182,8 +1189,8 @@ export const SystemSettingsView: React.FC<SystemSettingsViewProps> = ({
 
             <div className="h-px bg-light-surface-container-high" aria-hidden="true" />
 
-            <div className="flex items-center justify-between gap-gutter-md">
-              <div className="flex flex-col">
+            <div className="flex flex-wrap items-center justify-between gap-3">
+              <div className="flex flex-col min-w-0 flex-1">
                 <span className="font-title text-title-md text-light-on-surface">
                   本地附件离线缓存与 SQLite 数据库
                 </span>
@@ -1200,7 +1207,7 @@ export const SystemSettingsView: React.FC<SystemSettingsViewProps> = ({
                   await onClearCache();
                   setClearingCache(false);
                 }}
-                className="px-gutter-md py-gutter-sm rounded-full bg-light-surface-container-low text-light-on-surface hover:bg-light-surface-container font-label text-label-md transition-colors duration-state-change cursor-pointer disabled:opacity-60"
+                className="px-gutter-md py-gutter-sm rounded-full bg-light-surface-container-low text-light-on-surface hover:bg-light-surface-container font-label text-label-md transition-colors duration-state-change whitespace-nowrap shrink-0 cursor-pointer disabled:opacity-60"
               >
                 {clearingCache ? '正在清理...' : '清理本地缓存'}
               </button>
@@ -1258,12 +1265,12 @@ export const SystemSettingsView: React.FC<SystemSettingsViewProps> = ({
 
             {/* Conditions */}
             <div className="flex flex-col gap-gutter-sm">
-              <div className="flex items-center justify-between gap-gutter-md">
+              <div className="flex flex-wrap items-center justify-between gap-2">
                 <span className="font-title text-title-md text-light-on-surface">
                   1. 当邮件满足以下条件时
                 </span>
                 <div
-                  className="flex items-center gap-gutter-xs bg-light-surface-container-low p-gutter-xs rounded-full"
+                  className="flex flex-wrap items-center gap-gutter-xs bg-light-surface-container-low p-gutter-xs rounded-full"
                   role="group"
                   aria-label="条件逻辑关系"
                 >
@@ -1277,7 +1284,7 @@ export const SystemSettingsView: React.FC<SystemSettingsViewProps> = ({
                       key={mode.id}
                       type="button"
                       onClick={() => setLogicMode(mode.id)}
-                      className={`px-gutter-md py-gutter-xs rounded-full font-label text-label-md transition-colors duration-state-change cursor-pointer ${
+                      className={`px-3 sm:px-gutter-md py-gutter-xs rounded-full font-label text-label-sm sm:text-label-md whitespace-nowrap transition-colors duration-state-change cursor-pointer ${
                         logicMode === mode.id
                           ? 'bg-light-surface-container-lowest text-light-on-surface shadow-sm'
                           : 'text-light-on-surface-variant hover:text-light-on-surface'
@@ -1293,7 +1300,7 @@ export const SystemSettingsView: React.FC<SystemSettingsViewProps> = ({
                 {conditions.map((c, idx) => (
                   <div
                     key={idx}
-                    className="flex items-center gap-gutter-sm bg-light-surface-container-low/70 p-gutter-xs rounded-xl"
+                    className="flex flex-wrap sm:flex-nowrap items-center gap-2 bg-light-surface-container-low/70 p-2 rounded-xl"
                   >
                     <select
                       value={c.field}
@@ -1303,7 +1310,7 @@ export const SystemSettingsView: React.FC<SystemSettingsViewProps> = ({
                           prev.map((item, i) => (i === idx ? { ...item, field: val } : item))
                         );
                       }}
-                      className="px-gutter-md py-gutter-xs rounded-lg bg-light-surface-container-lowest border-0 font-label text-label-md text-light-on-surface focus:ring-1 focus:ring-light-primary focus:outline-none"
+                      className="px-gutter-sm sm:px-gutter-md py-gutter-xs rounded-lg bg-light-surface-container-lowest border-0 font-label text-label-md text-light-on-surface focus:ring-1 focus:ring-light-primary focus:outline-none"
                     >
                       <option value="发件人">发件人</option>
                       <option value="收件人">收件人</option>
@@ -1319,7 +1326,7 @@ export const SystemSettingsView: React.FC<SystemSettingsViewProps> = ({
                           prev.map((item, i) => (i === idx ? { ...item, op: val } : item))
                         );
                       }}
-                      className="px-gutter-md py-gutter-xs rounded-lg bg-light-surface-container-lowest border-0 font-label text-label-md text-light-on-surface focus:ring-1 focus:ring-light-primary focus:outline-none"
+                      className="px-gutter-sm sm:px-gutter-md py-gutter-xs rounded-lg bg-light-surface-container-lowest border-0 font-label text-label-md text-light-on-surface focus:ring-1 focus:ring-light-primary focus:outline-none"
                     >
                       <option value="包含">包含</option>
                       <option value="不包含">不包含</option>
@@ -1336,7 +1343,7 @@ export const SystemSettingsView: React.FC<SystemSettingsViewProps> = ({
                         );
                       }}
                       placeholder="输入匹配关键词或邮箱..."
-                      className="flex-1 px-gutter-md py-gutter-xs rounded-lg bg-light-surface-container-lowest border-0 font-body text-body-md text-light-on-surface focus:ring-1 focus:ring-light-primary focus:outline-none"
+                      className="min-w-[140px] flex-1 px-gutter-md py-gutter-xs rounded-lg bg-light-surface-container-lowest border-0 font-body text-body-md text-light-on-surface focus:ring-1 focus:ring-light-primary focus:outline-none"
                     />
 
                     <button
@@ -1347,7 +1354,7 @@ export const SystemSettingsView: React.FC<SystemSettingsViewProps> = ({
                           setConditions((prev) => prev.filter((_, i) => i !== idx));
                         }
                       }}
-                      className="w-8 h-8 rounded-full inline-flex items-center justify-center text-light-on-surface-variant hover:bg-light-surface-container hover:text-light-on-surface transition-colors duration-state-change cursor-pointer"
+                      className="w-8 h-8 rounded-full inline-flex items-center justify-center text-light-on-surface-variant hover:bg-light-surface-container hover:text-light-on-surface transition-colors duration-state-change shrink-0 cursor-pointer"
                     >
                       <span className="material-symbols-outlined text-title-md" aria-hidden="true">
                         close
@@ -1433,7 +1440,7 @@ export const SystemSettingsView: React.FC<SystemSettingsViewProps> = ({
                           setActionArchiveCheck(false);
                         }
                       }}
-                      className="min-w-[180px] max-w-[260px] px-gutter-md py-gutter-xs rounded-lg bg-light-surface-container-lowest border-0 font-label text-label-md text-light-on-surface focus:ring-1 focus:ring-light-primary focus:outline-none cursor-pointer"
+                      className="w-full sm:w-auto sm:min-w-[180px] sm:max-w-[260px] px-gutter-md py-gutter-xs rounded-lg bg-light-surface-container-lowest border-0 font-label text-label-md text-light-on-surface focus:ring-1 focus:ring-light-primary focus:outline-none cursor-pointer"
                     >
                       {actionFolderKey &&
                         !selectableFolders.some((f) => f.folderKey === actionFolderKey) && (

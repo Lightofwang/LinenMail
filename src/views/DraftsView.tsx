@@ -30,6 +30,9 @@ interface DraftsViewProps {
   onEditDraft: (draft: DraftItem) => void;
   onDeleteDraft: (draft: DraftItem) => void;
   onNewCompose: () => void;
+  mobileDetailOpen?: boolean;
+  onOpenMobileDetail?: () => void;
+  onCloseMobileDetail?: () => void;
 }
 
 export const DraftsView: React.FC<DraftsViewProps> = ({
@@ -58,6 +61,9 @@ export const DraftsView: React.FC<DraftsViewProps> = ({
   onEditDraft,
   onDeleteDraft,
   onNewCompose,
+  mobileDetailOpen = false,
+  onOpenMobileDetail,
+  onCloseMobileDetail,
 }) => {
   const [activeDraftId, setActiveDraftId] = useState<string>(drafts[0]?.id || '');
 
@@ -82,11 +88,13 @@ export const DraftsView: React.FC<DraftsViewProps> = ({
   }, [filteredDrafts, activeDraftId]);
 
   return (
-    <main className="flex-1 min-h-0 flex flex-col lg:flex-row gap-5 overflow-hidden">
+    <main className="flex-1 min-h-0 flex flex-col md:flex-row gap-4 lg:gap-5 overflow-hidden">
       {/* Left Column: Unified Folder Strip + Drafts List */}
       <section
         aria-label="草稿列表"
-        className="w-full lg:w-[340px] xl:w-[420px] 2xl:w-[460px] shrink-0 flex flex-col gap-3 min-h-0 h-full"
+        className={`${
+          mobileDetailOpen ? 'hidden md:flex' : 'flex'
+        } w-full md:w-[310px] lg:w-[340px] xl:w-[420px] 2xl:w-[460px] shrink-0 flex-col gap-2.5 md:gap-3 min-h-0 h-full`}
       >
         <AccountSwitcher
           accounts={accounts}
@@ -142,7 +150,7 @@ export const DraftsView: React.FC<DraftsViewProps> = ({
         </div>
 
         <ul
-          className="flex-1 min-h-0 overflow-y-auto pr-1.5 linen-scroll flex flex-col gap-1.5"
+          className="flex-1 min-h-0 overflow-y-auto pr-0.5 md:pr-1.5 pb-16 md:pb-0 linen-scroll flex flex-col gap-1.5"
           role="listbox"
           aria-label="草稿列表"
         >
@@ -189,7 +197,10 @@ export const DraftsView: React.FC<DraftsViewProps> = ({
                   key={draft.id}
                   role="option"
                   aria-selected={isActive}
-                  onClick={() => setActiveDraftId(draft.id)}
+                  onClick={() => {
+                    setActiveDraftId(draft.id);
+                    onOpenMobileDetail?.();
+                  }}
                   onDoubleClick={() => onEditDraft(draft)}
                   className={`group relative flex items-start gap-gutter-md p-gutter-md rounded-lg cursor-pointer transition-colors duration-state-change ${
                     isActive
@@ -274,7 +285,9 @@ export const DraftsView: React.FC<DraftsViewProps> = ({
       {/* Right Column: Draft Preview & Action Sheet */}
       <article
         aria-label="草稿详情预览"
-        className="flex-1 min-w-0 h-full min-h-0 bg-light-surface-container-lowest rounded-xl shadow-[0_12px_36px_-8px_rgba(35,25,20,0.07)] flex flex-col overflow-hidden"
+        className={`${
+          mobileDetailOpen ? 'flex' : 'hidden md:flex'
+        } flex-1 min-w-0 h-full min-h-0 bg-light-surface-container-lowest rounded-none md:rounded-xl shadow-[0_12px_36px_-8px_rgba(35,25,20,0.07)] flex-col overflow-hidden`}
       >
         {!activeDraft ? (
           <div className="flex-1 flex flex-col items-center justify-center gap-gutter-sm text-center p-8">
@@ -287,9 +300,49 @@ export const DraftsView: React.FC<DraftsViewProps> = ({
           </div>
         ) : (
           <>
+            {/* Mobile Sticky Back Bar (< md) */}
+            <div className="flex md:hidden shrink-0 items-center justify-between gap-2 px-2 py-1.5 border-b border-light-surface-container-high pt-safe">
+              <button
+                type="button"
+                onClick={() => onCloseMobileDetail?.()}
+                aria-label="返回草稿列表"
+                className="inline-flex items-center gap-1 min-h-[44px] px-2.5 rounded-full text-light-on-surface active:bg-light-surface-container-low font-label text-label-lg cursor-pointer"
+              >
+                <span className="material-symbols-outlined text-title-lg" aria-hidden="true">
+                  arrow_back
+                </span>
+                <span>返回</span>
+              </button>
+              <div className="flex items-center gap-1">
+                <button
+                  type="button"
+                  onClick={() => onEditDraft(activeDraft)}
+                  className="inline-flex items-center gap-1 min-h-[40px] px-3.5 rounded-full bg-light-primary text-light-on-primary font-label text-label-md cursor-pointer"
+                >
+                  <span className="material-symbols-outlined text-title-md" aria-hidden="true">
+                    edit
+                  </span>
+                  <span>继续编辑</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    onDeleteDraft(activeDraft);
+                    onCloseMobileDetail?.();
+                  }}
+                  aria-label="删除此草稿"
+                  className="inline-flex items-center justify-center w-11 h-11 rounded-full text-light-on-surface-variant active:bg-light-error-container cursor-pointer"
+                >
+                  <span className="material-symbols-outlined text-title-lg" aria-hidden="true">
+                    delete_outline
+                  </span>
+                </button>
+              </div>
+            </div>
+
             {/* Pinned Draft Header */}
-            <div className="shrink-0 px-7 pt-6 pb-4 flex flex-col gap-4 border-b border-light-surface-container-high">
-              <div className="flex items-center justify-between gap-gutter-md">
+            <div className="shrink-0 px-4 pt-4 pb-3.5 md:px-7 md:pt-6 md:pb-4 flex flex-col gap-3 md:gap-4 border-b border-light-surface-container-high">
+              <div className="hidden md:flex items-center justify-between gap-gutter-md">
                 <div className="flex items-center gap-gutter-sm font-label text-label-md text-light-on-surface-variant">
                   <span className="font-medium text-light-primary">
                     {activeDraft.source === 'remote' ? '云端草稿' : '本地草稿'}

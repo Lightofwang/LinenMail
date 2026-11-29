@@ -312,7 +312,7 @@ export const ComposeView: React.FC<ComposeViewProps> = ({
   );
 
   const handleAddAttachmentClick = async () => {
-    if (mailService.isDesktop()) {
+    if (mailService.isDesktop() && !mailService.isMobileNative()) {
       try {
         const picked = await mailService.pickAttachmentFiles();
         if (picked && picked.length > 0) {
@@ -559,7 +559,7 @@ export const ComposeView: React.FC<ComposeViewProps> = ({
       onDragOver={handleHtmlDragOver}
       onDragLeave={handleHtmlDragLeave}
       onDrop={handleHtmlDrop}
-      className="relative h-screen w-full overflow-hidden bg-light-surface flex flex-col px-4 py-3 sm:px-6 sm:py-4 gap-3 sm:gap-4"
+      className="relative h-[100dvh] w-full overflow-hidden bg-light-surface flex flex-col px-3 py-2.5 sm:px-6 sm:py-4 gap-2.5 sm:gap-4 pt-safe pb-safe"
     >
       {/* Full-View External File Drag-and-Drop Overlay */}
       {isDraggingFiles && (
@@ -580,24 +580,25 @@ export const ComposeView: React.FC<ComposeViewProps> = ({
         </div>
       )}
       {/* Contextual Task Flow Header */}
-      <header className="shrink-0 w-full bg-light-surface-container-lowest rounded-xl px-4 sm:px-6 py-2.5 sm:py-3 shadow-[0_8px_28px_-6px_rgba(35,25,20,0.06)] flex items-center justify-between gap-4 z-20">
-        <div className="flex items-center gap-gutter-md">
+      <header className="shrink-0 w-full bg-light-surface-container-lowest rounded-xl px-3 sm:px-6 py-2 sm:py-3 shadow-[0_8px_28px_-6px_rgba(35,25,20,0.06)] flex items-center justify-between gap-2 sm:gap-4 z-20">
+        <div className="flex items-center gap-2 sm:gap-gutter-md min-w-0">
           <button
             type="button"
             onClick={onBackToInbox}
-            className="inline-flex items-center gap-gutter-xs px-gutter-md py-gutter-xs rounded-full bg-light-surface-container-low text-light-on-surface hover:bg-light-surface-container font-label text-label-md transition-colors duration-state-change focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-light-primary cursor-pointer"
+            className="inline-flex items-center gap-gutter-xs min-h-[40px] px-3 sm:px-gutter-md py-gutter-xs rounded-full bg-light-surface-container-low text-light-on-surface hover:bg-light-surface-container font-label text-label-md transition-colors duration-state-change focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-light-primary shrink-0 whitespace-nowrap cursor-pointer"
           >
             <span className="material-symbols-outlined text-title-md" aria-hidden="true">
               arrow_back
             </span>
-            <span>返回收件箱</span>
+            <span className="hidden sm:inline">返回收件箱</span>
+            <span className="sm:hidden">返回</span>
           </button>
 
-          <span className="h-5 w-px bg-light-outline-variant/50" aria-hidden="true" />
+          <span className="h-5 w-px bg-light-outline-variant/50 shrink-0" aria-hidden="true" />
 
-          <div className="flex items-center gap-gutter-sm">
-            <span className="w-2 h-2 rounded-full bg-light-secondary" aria-hidden="true" />
-            <span className="font-label text-label-md text-light-on-surface-variant">
+          <div className="flex items-center gap-gutter-sm min-w-0">
+            <span className="w-2 h-2 rounded-full bg-light-secondary shrink-0" aria-hidden="true" />
+            <span className="font-label text-label-md text-light-on-surface-variant truncate">
               {saveStatus}
             </span>
           </div>
@@ -952,12 +953,12 @@ export const ComposeView: React.FC<ComposeViewProps> = ({
           <div className="shrink-0 h-px bg-light-surface-container-high" aria-hidden="true" />
 
           {/* Bottom Action & Schedule Bar */}
-          <div className="shrink-0 flex flex-wrap items-center justify-between gap-gutter-md">
-            <div className="flex items-center gap-gutter-sm min-w-0">
+          <div className="shrink-0 flex flex-wrap items-center justify-between gap-2 sm:gap-gutter-md">
+            <div className="hidden sm:flex items-center gap-gutter-sm min-w-0">
               <button
                 type="button"
                 onClick={handleAddAttachmentClick}
-                className="inline-flex items-center justify-center gap-gutter-xs px-gutter-md py-gutter-sm rounded-full bg-light-surface-container-low text-light-on-surface hover:bg-light-surface-container transition-colors duration-state-change focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-light-primary cursor-pointer shrink-0"
+                className="inline-flex items-center justify-center gap-gutter-xs px-gutter-md py-gutter-sm rounded-full bg-light-surface-container-low text-light-on-surface hover:bg-light-surface-container transition-colors duration-state-change focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-light-primary cursor-pointer shrink-0 whitespace-nowrap"
               >
                 <span className="material-symbols-outlined text-title-md text-light-primary" aria-hidden="true">
                   attach_file
@@ -966,41 +967,43 @@ export const ComposeView: React.FC<ComposeViewProps> = ({
                   {attachments.length > 0 ? `添加附件 (${attachments.length})` : '添加附件'}
                 </span>
               </button>
-              <span className="hidden sm:inline font-label text-label-sm text-light-on-surface-variant truncate">
+              <span className="hidden md:inline font-label text-label-sm text-light-on-surface-variant truncate">
                 支持从外部直接拖入文件，自动添加文件名到主题
               </span>
             </div>
 
-            <div className="relative flex items-center gap-gutter-sm">
+            <div className="relative flex items-center justify-end gap-2 sm:gap-gutter-sm w-full sm:w-auto">
               <button
                 type="button"
                 onClick={handleManualSaveDraft}
-                className="inline-flex items-center justify-center px-gutter-md py-gutter-sm rounded-full bg-light-surface-container-low text-light-on-surface transition-colors duration-state-change hover:bg-light-surface-container focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-light-primary cursor-pointer"
+                className="inline-flex items-center justify-center min-h-[42px] px-3.5 sm:px-gutter-md py-2 sm:py-gutter-sm rounded-full bg-light-surface-container-low text-light-on-surface transition-colors duration-state-change hover:bg-light-surface-container focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-light-primary cursor-pointer whitespace-nowrap shrink-0"
               >
-                <span className="font-label text-label-lg">存为草稿</span>
+                <span className="font-label text-label-md sm:text-label-lg sm:hidden">存草稿</span>
+                <span className="font-label text-label-lg hidden sm:inline">存为草稿</span>
               </button>
 
               <button
                 type="button"
                 onClick={() => setScheduleOpen((o) => !o)}
-                className="inline-flex items-center justify-center gap-gutter-xs px-gutter-md py-gutter-sm rounded-full bg-light-surface-container-low text-light-on-surface transition-colors duration-state-change hover:bg-light-surface-container focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-light-primary cursor-pointer"
+                className="inline-flex items-center justify-center gap-1 sm:gap-gutter-xs min-h-[42px] px-3.5 sm:px-gutter-md py-2 sm:py-gutter-sm rounded-full bg-light-surface-container-low text-light-on-surface transition-colors duration-state-change hover:bg-light-surface-container focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-light-primary cursor-pointer whitespace-nowrap shrink-0"
               >
                 <span className="material-symbols-outlined text-title-md" aria-hidden="true">
                   schedule_send
                 </span>
-                <span className="font-label text-label-lg">定时发送</span>
+                <span className="font-label text-label-md sm:text-label-lg sm:hidden">定时</span>
+                <span className="font-label text-label-lg hidden sm:inline">定时发送</span>
               </button>
 
               <button
                 type="button"
                 disabled={sendingNow}
                 onClick={handleSend}
-                className="inline-flex items-center justify-center gap-gutter-sm px-gutter-lg py-gutter-sm rounded-full bg-light-primary text-light-on-primary transition-colors duration-state-change hover:bg-light-primary-container focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-light-primary focus-visible:ring-offset-2 cursor-pointer disabled:opacity-60"
+                className="inline-flex items-center justify-center gap-1.5 sm:gap-gutter-sm min-h-[42px] px-4 sm:px-gutter-lg py-2 sm:py-gutter-sm rounded-full bg-light-primary text-light-on-primary transition-colors duration-state-change hover:bg-light-primary-container focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-light-primary focus-visible:ring-offset-2 cursor-pointer disabled:opacity-60 whitespace-nowrap shrink-0"
               >
                 <span className="material-symbols-outlined text-title-md" aria-hidden="true">
                   send
                 </span>
-                <span className="font-label text-label-lg">
+                <span className="font-label text-label-md sm:text-label-lg">
                   {sendingNow ? '发送中...' : '发送邮件'}
                 </span>
               </button>

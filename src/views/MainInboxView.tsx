@@ -1,13 +1,17 @@
-import React, { useEffect, useMemo, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { AccountSwitcher } from '../components/AccountSwitcher';
 import { Avatar } from '../components/Avatar';
 import { EmailBodyRenderer } from '../components/EmailBodyRenderer';
+import { HighlightText } from '../components/HighlightText';
 import { MailFolderStrip } from '../components/MailFolderStrip';
+import { mailService } from '../services/mailService';
 import {
   ComposePrefill,
   ConnectedAccount,
   EmailAttachment,
   EmailItem,
+  EmailSearchMatch,
+  EmailSearchResult,
   EmailTranslationRecord,
   ImapFolderItem,
   InboxFilter,
@@ -31,6 +35,10 @@ import {
   getCustomImapFolders,
   isEmailInTrash,
 } from '../utils/folderMatching';
+import {
+  evaluateEmailSearchMatch,
+  tokenizeSearchQuery,
+} from '../utils/searchHighlight';
 import { cleanMailText, isMacPlatform } from '../utils/textClean';
 
 interface MainInboxViewProps {
@@ -51,6 +59,7 @@ interface MainInboxViewProps {
   canSyncActiveFolder?: boolean;
   activeEmailId: string;
   searchQuery: string;
+  onClearSearch?: () => void;
   tagFilter: string | null;
   activeLlm: LlmProfile;
   translationTargetLang?: TranslationTargetPreference;
@@ -95,6 +104,9 @@ interface MainInboxViewProps {
   onForwardEmail: (prefill: ComposePrefill) => void;
   onOpenAiSettings?: () => void;
   onFetchEmailHtml?: (emailId: string) => Promise<string | null>;
+  mobileDetailOpen?: boolean;
+  onOpenMobileDetail?: () => void;
+  onCloseMobileDetail?: () => void;
 }
 
 const FOLDER_TITLES: Record<string, string> = {
@@ -125,6 +137,7 @@ export const MainInboxView: React.FC<MainInboxViewProps> = ({
   canSyncActiveFolder = false,
   activeEmailId,
   searchQuery,
+  onClearSearch,
   tagFilter,
   activeLlm,
   translationTargetLang = 'auto',
@@ -163,6 +176,9 @@ export const MainInboxView: React.FC<MainInboxViewProps> = ({
   onForwardEmail,
   onOpenAiSettings,
   onFetchEmailHtml,
+  mobileDetailOpen = false,
+  onOpenMobileDetail,
+  onCloseMobileDetail,
 }) => {
   const [currentFilter, setCurrentFilter] = useState<InboxFilter>('all');
   const [quickReply, setQuickReply] = useState('');
@@ -188,11 +204,29 @@ export const MainInboxView: React.FC<MainInboxViewProps> = ({
     targetId: string;
   }>({ open: false, x: 0, y: 0, targetId: '' });
 
+  const [mobileSheetId, setMobileSheetId] = useState<string | null>(null);
+  const [mobileSheetView, setMobileSheetView] = useState<'main' | 'move' | 'label'>('main');
+  const longPressTimerRef = useRef<number | null>(null);
+  const longPressTriggeredRef = useRef(false);
+
   const quickReplyRef = useRef<HTMLTextAreaElement>(null);
+  const readerBodyRef = useRef<HTMLDivElement>(null);
   const fetchedHtmlIdsRef = useRef<Set<string>>(new Set());
   const [loadingHtmlEmailId, setLoadingHtmlEmailId] = useState<string | null>(null);
   const [emptyTrashConfirmOpen, setEmptyTrashConfirmOpen] = useState(false);
   const [emptyingTrash, setEmptyingTrash] = useState(false);
+
+  // Local full-text search state powered by mailService.searchEmails
+  const [searchScope, setSearchScope] = useState<'all' | 'folder'>('all');
+  const [serviceSearchResult, setServiceSearchResult] = useState<EmailSearchResult | null>(null);
+  const [searchingFullText, setSearchingFullText] = useState(false);
+  const [readerHitCount, setReaderHitCount] = useState(0);
+  const [activeHitIndex, setActiveHitIndex] = useState(0);
+
+  const trimmedQuery = searchQuery.trim();
+  const isSearching = trimmedQuery.length > 0;
+  const searchTerms = useMemo(() => tokenizeSearchQuery(trimmedQuery), [trimmedQuery]);
+  const searchTermsKey = searchTerms.join('\u0001');
 
   const customImapFolders = useMemo(() => getCustomImapFolders(imapFolders), [imapFolders]);
 
@@ -211,26 +245,125 @@ export const MainInboxView: React.FC<MainInboxViewProps> = ({
   const currentFolderTitle =
     FOLDER_TITLES[activeFolder] || activeImapFolder?.displayName || '文件夹';
 
+  const getEmailFolderBadgeLabel = useCallback(
+    (mail: EmailItem): string | null => {
+      if (mail.archived) return '归档';
+      if (FOLDER_TITLES[mail.folder]) return FOLDER_TITLES[mail.folder];
+      const matchedImap = imapFolders.find((f) => f.folderKey === mail.folder);
+      if (matchedImap) {
+        if (matchedImap.kind && FOLDER_TITLES[matchedImap.kind]) {
+          return FOLDER_TITLES[matchedImap.kind];
+        }
+        return matchedImap.displayName;
+      }
+      return null;
+    },
+    [imapFolders]
+  );
+
+  // Instant in-memory full-text search for zero-latency responsiveness while SQLite query resolves
+  const instantSearchMatches = useMemo(() => {
+    if (!isSearching) {
+      return { emails: [] as EmailItem[], matchesById: {} as Record<string, EmailSearchMatch> };
+    }
+    const matchesById: Record<string, EmailSearchMatch> = {};
+    const matched: EmailItem[] = [];
+    for (const item of emails) {
+      const m = evaluateEmailSearchMatch(item, trimmedQuery);
+      if (m) {
+        matchesById[item.id] = m;
+        matched.push(item);
+      }
+    }
+    return { emails: matched, matchesById };
+  }, [isSearching, emails, trimmedQuery]);
+
+  // Invoke mailService.searchEmails (SQLite local full-text search on desktop/Android, memory fallback on web)
+  useEffect(() => {
+    if (!isSearching) {
+      setServiceSearchResult(null);
+      setSearchingFullText(false);
+      return;
+    }
+
+    let cancelled = false;
+    setSearchingFullText(true);
+    const timer = window.setTimeout(() => {
+      void mailService
+        .searchEmails(trimmedQuery, {
+          accountId: selectedAccountId === 'all' ? null : selectedAccountId,
+          fallbackEmails: emails,
+          limit: 200,
+        })
+        .then((res) => {
+          if (!cancelled) {
+            setServiceSearchResult(res);
+          }
+        })
+        .catch(() => {
+          // Keep instant local matches as resilient fallback
+        })
+        .finally(() => {
+          if (!cancelled) {
+            setSearchingFullText(false);
+          }
+        });
+    }, 80);
+
+    return () => {
+      cancelled = true;
+      window.clearTimeout(timer);
+    };
+  }, [isSearching, trimmedQuery, selectedAccountId, emails]);
+
+  const activeSearchMatchesById = useMemo(() => {
+    if (!isSearching) return {} as Record<string, EmailSearchMatch>;
+    if (serviceSearchResult && serviceSearchResult.query === trimmedQuery) {
+      return { ...instantSearchMatches.matchesById, ...serviceSearchResult.matchesById };
+    }
+    return instantSearchMatches.matchesById;
+  }, [isSearching, serviceSearchResult, trimmedQuery, instantSearchMatches.matchesById]);
+
   const filteredEmails = useMemo(() => {
-    return folderEmails.filter((item) => {
+    const basePool = isSearching
+      ? serviceSearchResult && serviceSearchResult.query === trimmedQuery
+        ? serviceSearchResult.emails
+        : instantSearchMatches.emails
+      : folderEmails;
+
+    return basePool.filter((item) => {
+      if (isSearching && searchScope === 'folder' && !emailBelongsToFolder(item, activeFolder, imapFolders)) {
+        return false;
+      }
       if (tagFilter && item.tag !== tagFilter) return false;
       if (currentFilter === 'unread' && !item.unread) return false;
       if (currentFilter === 'starred' && !item.starred) return false;
-      if (currentFilter === 'attachment' && !item.attachment) return false;
-      if (searchQuery.trim()) {
-        const q = searchQuery.trim().toLowerCase();
-        return (
-          item.sender.toLowerCase().includes(q) ||
-          item.subject.toLowerCase().includes(q) ||
-          item.preview.toLowerCase().includes(q) ||
-          item.email.toLowerCase().includes(q)
-        );
+      if (currentFilter === 'attachment' && !item.attachment && !(item.attachments && item.attachments.length > 0)) {
+        return false;
       }
       return true;
     });
-  }, [folderEmails, tagFilter, currentFilter, searchQuery]);
+  }, [
+    isSearching,
+    serviceSearchResult,
+    trimmedQuery,
+    instantSearchMatches.emails,
+    folderEmails,
+    searchScope,
+    activeFolder,
+    imapFolders,
+    tagFilter,
+    currentFilter,
+  ]);
 
   const activeMail = useMemo(() => {
+    if (isSearching) {
+      return (
+        filteredEmails.find((e) => e.id === activeEmailId) ||
+        filteredEmails[0] ||
+        null
+      );
+    }
     return (
       filteredEmails.find((e) => e.id === activeEmailId) ||
       folderEmails.find((e) => e.id === activeEmailId) ||
@@ -238,11 +371,73 @@ export const MainInboxView: React.FC<MainInboxViewProps> = ({
       folderEmails[0] ||
       null
     );
-  }, [filteredEmails, folderEmails, activeEmailId]);
+  }, [isSearching, filteredEmails, folderEmails, activeEmailId]);
 
   const unreadCount = useMemo(
     () => folderEmails.filter((e) => e.unread).length,
     [folderEmails]
+  );
+
+  // Track rendered <mark data-search-hit="true"> elements in reading pane and manage active hit highlight
+  const applyActiveHitMarker = useCallback((index: number, shouldScroll: boolean) => {
+    const container = readerBodyRef.current;
+    if (!container) return;
+    const marks = Array.from(
+      container.querySelectorAll<HTMLElement>('[data-search-hit="true"]')
+    );
+    marks.forEach((m, i) => {
+      if (i === index) {
+        m.setAttribute('data-search-hit-active', 'true');
+      } else {
+        m.removeAttribute('data-search-hit-active');
+      }
+    });
+    if (shouldScroll && marks[index]) {
+      marks[index].scrollIntoView({ behavior: 'smooth', block: 'center' });
+    }
+  }, []);
+
+  useEffect(() => {
+    if (!isSearching || !activeMail) {
+      setReaderHitCount(0);
+      setActiveHitIndex(0);
+      return;
+    }
+
+    const frameId = window.requestAnimationFrame(() => {
+      const container = readerBodyRef.current;
+      if (!container) {
+        setReaderHitCount(0);
+        setActiveHitIndex(0);
+        return;
+      }
+      const marks = container.querySelectorAll<HTMLElement>('[data-search-hit="true"]');
+      const count = marks.length;
+      setReaderHitCount(count);
+      setActiveHitIndex(0);
+      if (count > 0) {
+        applyActiveHitMarker(0, true);
+      }
+    });
+
+    return () => window.cancelAnimationFrame(frameId);
+  }, [
+    isSearching,
+    searchTermsKey,
+    activeMail?.id,
+    activeMail?.bodyHtml,
+    showTranslation,
+    applyActiveHitMarker,
+  ]);
+
+  const handleJumpSearchHit = useCallback(
+    (delta: number) => {
+      if (readerHitCount <= 0) return;
+      const nextIdx = (activeHitIndex + delta + readerHitCount) % readerHitCount;
+      setActiveHitIndex(nextIdx);
+      applyActiveHitMarker(nextIdx, true);
+    },
+    [readerHitCount, activeHitIndex, applyActiveHitMarker]
   );
 
   // Reset translation & silently check local SQLite cache when switching email
@@ -320,6 +515,8 @@ export const MainInboxView: React.FC<MainInboxViewProps> = ({
       if (e.key === 'Escape') {
         setCtxMenu((prev) => (prev.open ? { ...prev, open: false } : prev));
         setSnoozeOpen(false);
+        setMobileSheetId(null);
+        setMobileSheetView('main');
       }
     };
     window.addEventListener('click', handleGlobalClick);
@@ -453,14 +650,34 @@ export const MainInboxView: React.FC<MainInboxViewProps> = ({
   };
 
   const ctxTargetMail = emails.find((e) => e.id === ctxMenu.targetId);
+  const mobileSheetMail = mobileSheetId ? emails.find((e) => e.id === mobileSheetId) || null : null;
   const isMac = isMacPlatform();
 
+  const openMobileSheet = (id: string) => {
+    setMobileSheetView('main');
+    setMobileSheetId(id);
+  };
+
+  const closeMobileSheet = () => {
+    setMobileSheetId(null);
+    setMobileSheetView('main');
+  };
+
+  const clearLongPress = () => {
+    if (longPressTimerRef.current !== null) {
+      window.clearTimeout(longPressTimerRef.current);
+      longPressTimerRef.current = null;
+    }
+  };
+
   return (
-    <main className="flex-1 min-h-0 flex flex-col lg:flex-row gap-5 overflow-hidden">
+    <main className="flex-1 min-h-0 flex flex-col md:flex-row gap-4 lg:gap-5 overflow-hidden">
       {/* Left Column: Unified Folder Strip + Single-List Triage */}
       <section
         aria-label="邮件列表"
-        className="w-full lg:w-[340px] xl:w-[420px] 2xl:w-[460px] shrink-0 flex flex-col gap-3 min-h-0 h-full"
+        className={`${
+          mobileDetailOpen ? 'hidden md:flex' : 'flex'
+        } w-full md:w-[310px] lg:w-[340px] xl:w-[420px] 2xl:w-[460px] shrink-0 flex-col gap-2.5 md:gap-3 min-h-0 h-full`}
       >
         <AccountSwitcher
           accounts={accounts}
@@ -545,11 +762,83 @@ export const MainInboxView: React.FC<MainInboxViewProps> = ({
                 </button>
               )}
               <span className="font-label text-label-md text-light-on-surface-variant tabular-nums whitespace-nowrap">
-                共 {folderEmails.length} 封
-                {unreadCount > 0 ? ` · ${unreadCount} 封未读` : ''}
+                {isSearching ? (
+                  <>找到 {filteredEmails.length} 封</>
+                ) : (
+                  <>
+                    共 {folderEmails.length} 封
+                    {unreadCount > 0 ? ` · ${unreadCount} 封未读` : ''}
+                  </>
+                )}
               </span>
             </div>
           </div>
+
+          {isSearching && (
+            <div
+              role="status"
+              className="flex flex-wrap items-center justify-between gap-2 px-2.5 py-2 rounded-lg bg-light-surface-container-low/90 border border-light-outline-variant/25"
+            >
+              <div className="flex items-center gap-1.5 min-w-0 font-label text-label-sm text-light-on-surface-variant">
+                <span
+                  className={`material-symbols-outlined text-body-md text-light-primary shrink-0 ${
+                    searchingFullText ? 'animate-spin' : ''
+                  }`}
+                  aria-hidden="true"
+                >
+                  {searchingFullText ? 'progress_activity' : 'manage_search'}
+                </span>
+                <span className="truncate">
+                  {searchingFullText
+                    ? '正在检索本地全文…'
+                    : `本地全文匹配 ${filteredEmails.length} 封`}
+                </span>
+              </div>
+
+              <div className="flex items-center gap-1 shrink-0">
+                <div
+                  className="inline-flex items-center rounded-full bg-light-surface-container-lowest p-0.5 ring-1 ring-light-outline-variant/30"
+                  role="group"
+                  aria-label="搜索范围"
+                >
+                  <button
+                    type="button"
+                    aria-pressed={searchScope === 'all'}
+                    onClick={() => setSearchScope('all')}
+                    className={`px-2 py-0.5 rounded-full font-label text-label-sm transition-colors cursor-pointer ${
+                      searchScope === 'all'
+                        ? 'bg-light-primary text-light-on-primary'
+                        : 'text-light-on-surface-variant hover:text-light-on-surface'
+                    }`}
+                  >
+                    全部文件夹
+                  </button>
+                  <button
+                    type="button"
+                    aria-pressed={searchScope === 'folder'}
+                    onClick={() => setSearchScope('folder')}
+                    className={`px-2 py-0.5 rounded-full font-label text-label-sm transition-colors cursor-pointer ${
+                      searchScope === 'folder'
+                        ? 'bg-light-primary text-light-on-primary'
+                        : 'text-light-on-surface-variant hover:text-light-on-surface'
+                    }`}
+                  >
+                    仅{currentFolderTitle}
+                  </button>
+                </div>
+
+                {onClearSearch && (
+                  <button
+                    type="button"
+                    onClick={onClearSearch}
+                    className="px-2 py-0.5 rounded-full text-light-on-surface-variant hover:bg-light-surface-container hover:text-light-on-surface font-label text-label-sm transition-colors cursor-pointer"
+                  >
+                    清除
+                  </button>
+                )}
+              </div>
+            </div>
+          )}
 
           <div className="flex flex-wrap items-center gap-gutter-sm" role="group" aria-label="邮件筛选">
             {(
@@ -582,7 +871,7 @@ export const MainInboxView: React.FC<MainInboxViewProps> = ({
 
         {/* Email Rows Container */}
         <ul
-          className="flex-1 min-h-0 overflow-y-auto pr-1.5 linen-scroll flex flex-col gap-1.5"
+          className="flex-1 min-h-0 overflow-y-auto pr-0.5 md:pr-1.5 pb-16 md:pb-0 linen-scroll flex flex-col gap-1.5"
           role="listbox"
           aria-label="邮件列表"
         >
@@ -607,6 +896,10 @@ export const MainInboxView: React.FC<MainInboxViewProps> = ({
               <p className="font-body text-body-md text-light-on-surface-variant">
                 {syncingFolder
                   ? `正在静默同步「${currentFolderTitle}」中的邮件...`
+                  : isSearching
+                  ? searchScope === 'folder'
+                    ? `在「${currentFolderTitle}」中未找到包含“${trimmedQuery}”的邮件`
+                    : `未找到包含“${trimmedQuery}”的邮件（已检索发件人、主题、正文与附件）`
                   : activeFolder === 'trash' && currentFilter === 'all' && !searchQuery.trim()
                   ? '已删除回收站很整洁，暂无已删除邮件'
                   : activeFolder === 'junk' && currentFilter === 'all' && !searchQuery.trim()
@@ -618,6 +911,28 @@ export const MainInboxView: React.FC<MainInboxViewProps> = ({
                   ? `「${currentFolderTitle}」暂无已同步邮件`
                   : '当前筛选下暂无邮件，享受片刻宁静'}
               </p>
+              {isSearching && (
+                <div className="mt-1 flex flex-wrap items-center justify-center gap-2">
+                  {searchScope === 'folder' && (
+                    <button
+                      type="button"
+                      onClick={() => setSearchScope('all')}
+                      className="inline-flex items-center gap-1 px-gutter-md py-gutter-xs rounded-full bg-light-primary text-light-on-primary font-label text-label-md hover:bg-light-primary-container transition-colors cursor-pointer"
+                    >
+                      <span>在全部文件夹中搜索</span>
+                    </button>
+                  )}
+                  {onClearSearch && (
+                    <button
+                      type="button"
+                      onClick={onClearSearch}
+                      className="inline-flex items-center gap-1 px-gutter-md py-gutter-xs rounded-full bg-light-surface-container text-light-on-surface font-label text-label-md hover:bg-light-surface-container-high transition-colors cursor-pointer"
+                    >
+                      <span>清除搜索条件</span>
+                    </button>
+                  )}
+                </div>
+              )}
               {(activeImapFolder || canSyncActiveFolder) &&
                 !syncingFolder &&
                 currentFilter === 'all' &&
@@ -639,14 +954,43 @@ export const MainInboxView: React.FC<MainInboxViewProps> = ({
           ) : (
             filteredEmails.map((item) => {
               const isActive = item.id === activeMail?.id;
+              const searchMatch = isSearching ? activeSearchMatchesById[item.id] : undefined;
+              const crossFolderLabel =
+                isSearching &&
+                searchScope === 'all' &&
+                !emailBelongsToFolder(item, activeFolder, imapFolders)
+                  ? getEmailFolderBadgeLabel(item)
+                  : null;
               return (
                 <li
                   key={item.id}
                   role="option"
                   aria-selected={isActive}
-                  onClick={() => onSelectEmail(item.id)}
+                  onClick={() => {
+                    if (longPressTriggeredRef.current) {
+                      longPressTriggeredRef.current = false;
+                      return;
+                    }
+                    onSelectEmail(item.id);
+                    onOpenMobileDetail?.();
+                  }}
+                  onTouchStart={() => {
+                    longPressTriggeredRef.current = false;
+                    clearLongPress();
+                    longPressTimerRef.current = window.setTimeout(() => {
+                      longPressTriggeredRef.current = true;
+                      openMobileSheet(item.id);
+                    }, 480);
+                  }}
+                  onTouchEnd={clearLongPress}
+                  onTouchMove={clearLongPress}
+                  onTouchCancel={clearLongPress}
                   onContextMenu={(e) => {
                     e.preventDefault();
+                    if (window.innerWidth < 768) {
+                      openMobileSheet(item.id);
+                      return;
+                    }
                     const menuW = 240;
                     const menuH = 340;
                     const x = Math.min(e.clientX, window.innerWidth - menuW - 12);
@@ -658,10 +1002,10 @@ export const MainInboxView: React.FC<MainInboxViewProps> = ({
                       targetId: item.id,
                     });
                   }}
-                  className={`email-row group relative flex items-start gap-gutter-md p-gutter-md rounded-lg cursor-pointer transition-colors duration-state-change ${
+                  className={`email-row group relative flex items-start gap-gutter-md p-3.5 md:p-gutter-md rounded-lg cursor-pointer transition-colors duration-state-change ${
                     isActive
                       ? 'bg-light-surface-container-lowest shadow-[0_4px_16px_-4px_rgba(35,25,20,0.06)]'
-                      : 'hover:bg-light-surface-container-low'
+                      : 'hover:bg-light-surface-container-low active:bg-light-surface-container-low'
                   }`}
                 >
                   <Avatar src={item.avatarImg} initials={item.initials} alt={item.sender} />
@@ -679,14 +1023,32 @@ export const MainInboxView: React.FC<MainInboxViewProps> = ({
                             item.unread ? 'font-semibold' : ''
                           }`}
                         >
-                          {item.sender}
+                          <HighlightText text={item.sender} terms={searchTerms} />
                         </span>
+                        {crossFolderLabel && (
+                          <span className="px-1.5 py-0.5 rounded bg-light-surface-container-high text-light-on-surface-variant font-label text-[10px] leading-none shrink-0">
+                            {crossFolderLabel}
+                          </span>
+                        )}
                       </div>
-                      <div className="relative flex items-center justify-end shrink-0 min-w-[58px] h-6">
-                        <time className="font-mono text-mono-sm text-light-on-surface-variant tabular-nums transition-opacity duration-150 group-hover:opacity-0">
+                      <div className="relative flex items-center justify-end gap-1 shrink-0 min-w-[58px] h-6">
+                        <time className="font-mono text-mono-sm text-light-on-surface-variant tabular-nums transition-opacity duration-150 md:group-hover:opacity-0">
                           {item.time}
                         </time>
-                        <div className="absolute right-0 top-1/2 -translate-y-1/2 flex items-center gap-0.5 opacity-0 pointer-events-none group-hover:opacity-100 group-hover:pointer-events-auto transition-opacity duration-150">
+                        <button
+                          type="button"
+                          aria-label="更多操作"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            openMobileSheet(item.id);
+                          }}
+                          className="md:hidden inline-flex items-center justify-center w-9 h-9 -mr-2 rounded-full text-light-on-surface-variant active:bg-light-surface-container cursor-pointer"
+                        >
+                          <span className="material-symbols-outlined text-title-md" aria-hidden="true">
+                            more_horiz
+                          </span>
+                        </button>
+                        <div className="hidden md:flex absolute right-0 top-1/2 -translate-y-1/2 items-center gap-0.5 opacity-0 pointer-events-none group-hover:opacity-100 group-hover:pointer-events-auto transition-opacity duration-150">
                           <button
                             type="button"
                             aria-label="归档"
@@ -730,10 +1092,14 @@ export const MainInboxView: React.FC<MainInboxViewProps> = ({
                         item.unread ? 'font-semibold' : 'font-medium'
                       }`}
                     >
-                      {cleanMailText(item.subject)}
+                      <HighlightText text={cleanMailText(item.subject)} terms={searchTerms} />
                     </p>
-                    <div className="flex items-center justify-between gap-gutter-sm">
-                      <p className="font-body text-body-sm text-light-on-surface-variant truncate">
+                    <div className="flex items-start justify-between gap-gutter-sm">
+                      <p
+                        className={`font-body text-body-sm text-light-on-surface-variant min-w-0 flex-1 ${
+                          isSearching && searchMatch?.bodySnippet ? 'line-clamp-2 leading-snug' : 'truncate'
+                        }`}
+                      >
                         {showAccountAttribution && (() => {
                           const rowAcc = item.accountId ? accountById.get(item.accountId) : null;
                           return rowAcc ? (
@@ -747,11 +1113,30 @@ export const MainInboxView: React.FC<MainInboxViewProps> = ({
                             </>
                           ) : null;
                         })()}
-                        {cleanMailText(item.preview)}
+                        {isSearching && searchMatch?.bodySnippet ? (
+                          <>
+                            <span className="inline-block align-baseline mr-1.5 px-1.5 py-[1px] rounded bg-light-primary/10 text-light-primary font-label text-[10px] leading-tight">
+                              正文
+                            </span>
+                            <HighlightText text={searchMatch.bodySnippet} terms={searchTerms} />
+                          </>
+                        ) : isSearching && searchMatch?.matchedAttachmentName ? (
+                          <>
+                            <span className="inline-block align-baseline mr-1.5 px-1.5 py-[1px] rounded bg-light-secondary-container/70 text-light-on-secondary-container font-label text-[10px] leading-tight">
+                              附件
+                            </span>
+                            <HighlightText
+                              text={searchMatch.matchedAttachmentName}
+                              terms={searchTerms}
+                            />
+                          </>
+                        ) : (
+                          <HighlightText text={cleanMailText(item.preview)} terms={searchTerms} />
+                        )}
                       </p>
-                      {item.attachment && (
+                      {(item.attachment || (item.attachments && item.attachments.length > 0)) && (
                         <span
-                          className="material-symbols-outlined text-body-md text-light-on-surface-variant shrink-0"
+                          className="material-symbols-outlined text-body-md text-light-on-surface-variant shrink-0 mt-0.5"
                           aria-label="含附件"
                         >
                           attach_file
@@ -797,22 +1182,56 @@ export const MainInboxView: React.FC<MainInboxViewProps> = ({
             )}
         </ul>
 
-        {/* Keyboard Shortcut Legend */}
-        <div className="shrink-0 flex items-center justify-between px-1 pt-2 border-t border-light-outline-variant/25 text-light-on-surface-variant">
-          <div className="flex items-center gap-gutter-md font-label text-label-sm">
-            <span className="inline-flex items-center gap-gutter-xs">
+        {/* Dedicated Sync Notice / Error Strip (never crowds keyboard shortcuts) */}
+        {syncNotice && !syncing && (
+          <div
+            role="status"
+            title={syncNotice}
+            className={`shrink-0 flex items-start justify-between gap-2 px-3 py-2 rounded-lg text-label-sm font-body ${
+              syncNotice.includes('失败') || syncNotice.includes('提醒') || syncNotice.includes('错误')
+                ? 'bg-light-error-container/60 text-light-on-error-container'
+                : 'bg-light-surface-container-low text-light-on-surface-variant'
+            }`}
+          >
+            <div className="flex items-start gap-1.5 min-w-0 flex-1">
+              <span
+                className="material-symbols-outlined text-body-md shrink-0 mt-0.5"
+                aria-hidden="true"
+              >
+                {syncNotice.includes('失败') || syncNotice.includes('提醒') || syncNotice.includes('错误')
+                  ? 'error_outline'
+                  : 'info'}
+              </span>
+              <span className="line-clamp-2 break-words leading-snug">{syncNotice}</span>
+            </div>
+            {onSyncNow && (
+              <button
+                type="button"
+                onClick={() => onSyncNow()}
+                className="shrink-0 px-2 py-0.5 rounded-full bg-light-surface-container-lowest/80 hover:bg-light-surface-container-lowest text-light-on-surface font-label text-label-sm whitespace-nowrap transition-colors cursor-pointer"
+              >
+                重试
+              </button>
+            )}
+          </div>
+        )}
+
+        {/* Keyboard Shortcut Legend (Desktop / Tablet only) */}
+        <div className="hidden md:flex shrink-0 items-center justify-between gap-2 px-1 pt-2 border-t border-light-outline-variant/25 text-light-on-surface-variant min-w-0">
+          <div className="flex items-center gap-gutter-md font-label text-label-sm shrink-0">
+            <span className="inline-flex items-center gap-gutter-xs whitespace-nowrap">
               <kbd className="font-mono text-mono-sm px-1.5 py-0.5 rounded-sm bg-light-surface-container-low text-light-on-surface-variant">
                 J/K
               </kbd>{' '}
               切换
             </span>
-            <span className="inline-flex items-center gap-gutter-xs">
+            <span className="inline-flex items-center gap-gutter-xs whitespace-nowrap">
               <kbd className="font-mono text-mono-sm px-1.5 py-0.5 rounded-sm bg-light-surface-container-low text-light-on-surface-variant">
                 E
               </kbd>{' '}
               归档
             </span>
-            <span className="inline-flex items-center gap-gutter-xs">
+            <span className="inline-flex items-center gap-gutter-xs whitespace-nowrap">
               <kbd className="font-mono text-mono-sm px-1.5 py-0.5 rounded-sm bg-light-surface-container-low text-light-on-surface-variant">
                 R
               </kbd>{' '}
@@ -823,15 +1242,23 @@ export const MainInboxView: React.FC<MainInboxViewProps> = ({
             type="button"
             onClick={() => onSyncNow?.()}
             disabled={syncing}
-            className="inline-flex items-center gap-1 font-label text-label-sm hover:text-light-on-surface transition-colors cursor-pointer"
+            title={syncNotice || `已同步 · ${lastSyncText}`}
+            className="inline-flex items-center gap-1 font-label text-label-sm hover:text-light-on-surface transition-colors cursor-pointer min-w-0 max-w-[160px]"
           >
             <span
-              className={`material-symbols-outlined text-body-md ${syncing ? 'animate-spin' : ''}`}
+              className={`material-symbols-outlined text-body-md shrink-0 ${syncing ? 'animate-spin' : ''}`}
               aria-hidden="true"
             >
               sync
             </span>
-            <span>{syncing ? '正在同步...' : syncNotice || `已同步 · ${lastSyncText}`}</span>
+            <span className="truncate">
+              {syncing
+                ? '正在同步...'
+                : syncNotice &&
+                  (syncNotice.includes('失败') || syncNotice.includes('提醒') || syncNotice.includes('错误'))
+                ? '同步异常'
+                : `已同步 · ${lastSyncText}`}
+            </span>
           </button>
         </div>
       </section>
@@ -839,7 +1266,9 @@ export const MainInboxView: React.FC<MainInboxViewProps> = ({
       {/* Right Column: Full-Height Editorial Reading Sheet */}
       <article
         aria-label="邮件阅读视图"
-        className="flex-1 min-w-0 h-full min-h-0 bg-light-surface-container-lowest rounded-xl shadow-[0_12px_36px_-8px_rgba(35,25,20,0.07)] flex flex-col overflow-hidden"
+        className={`${
+          mobileDetailOpen ? 'flex' : 'hidden md:flex'
+        } flex-1 min-w-0 h-full min-h-0 bg-light-surface-container-lowest rounded-none md:rounded-xl shadow-[0_12px_36px_-8px_rgba(35,25,20,0.07)] flex-col overflow-hidden`}
       >
         {!activeMail ? (
           <div className="flex-1 flex flex-col items-center justify-center gap-gutter-sm text-center p-8">
@@ -852,10 +1281,121 @@ export const MainInboxView: React.FC<MainInboxViewProps> = ({
           </div>
         ) : (
           <>
+            {/* Mobile Sticky Back & Quick Action Bar (< md) */}
+            <div className="flex md:hidden shrink-0 items-center justify-between gap-1 px-2 py-1.5 border-b border-light-surface-container-high bg-light-surface-container-lowest pt-safe">
+              <button
+                type="button"
+                onClick={() => onCloseMobileDetail?.()}
+                aria-label="返回邮件列表"
+                className="inline-flex items-center gap-1 min-h-[44px] px-2.5 rounded-full text-light-on-surface active:bg-light-surface-container-low font-label text-label-lg cursor-pointer"
+              >
+                <span className="material-symbols-outlined text-title-lg" aria-hidden="true">
+                  arrow_back
+                </span>
+                <span>返回</span>
+              </button>
+
+              <div className="flex items-center gap-0.5">
+                <button
+                  type="button"
+                  onClick={handleToggleTranslate}
+                  disabled={translating}
+                  aria-label={showTranslation && translation ? '查看原文' : '翻译邮件'}
+                  className={`inline-flex items-center justify-center w-11 h-11 rounded-full active:bg-light-surface-container-low cursor-pointer disabled:opacity-60 ${
+                    showTranslation && translation
+                      ? 'text-light-secondary'
+                      : 'text-light-on-surface-variant'
+                  }`}
+                >
+                  <span
+                    className={`material-symbols-outlined text-title-lg ${
+                      translating ? 'animate-spin' : ''
+                    }`}
+                    aria-hidden="true"
+                  >
+                    {translating ? 'progress_activity' : 'translate'}
+                  </span>
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => onToggleStar(activeMail.id)}
+                  aria-label="标星"
+                  className={`inline-flex items-center justify-center w-11 h-11 rounded-full active:bg-light-surface-container-low cursor-pointer ${
+                    activeMail.starred ? 'text-light-primary' : 'text-light-on-surface-variant'
+                  }`}
+                >
+                  <span
+                    className={`material-symbols-outlined text-title-lg ${
+                      activeMail.starred ? 'material-symbols-filled' : ''
+                    }`}
+                    aria-hidden="true"
+                  >
+                    star
+                  </span>
+                </button>
+
+                {(activeFolder === 'trash' || activeFolder === 'junk') && onRestoreEmail ? (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      onRestoreEmail(activeMail.id);
+                      onCloseMobileDetail?.();
+                    }}
+                    aria-label="恢复至收件箱"
+                    className="inline-flex items-center justify-center w-11 h-11 rounded-full text-light-primary active:bg-light-surface-container-low cursor-pointer"
+                  >
+                    <span className="material-symbols-outlined text-title-lg" aria-hidden="true">
+                      restore_from_trash
+                    </span>
+                  </button>
+                ) : (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      onArchiveEmail(activeMail.id);
+                      onCloseMobileDetail?.();
+                    }}
+                    aria-label="归档此邮件"
+                    className="inline-flex items-center justify-center w-11 h-11 rounded-full text-light-on-surface-variant active:bg-light-surface-container-low cursor-pointer"
+                  >
+                    <span className="material-symbols-outlined text-title-lg" aria-hidden="true">
+                      archive
+                    </span>
+                  </button>
+                )}
+
+                <button
+                  type="button"
+                  onClick={() => {
+                    onDeleteEmail(activeMail.id);
+                    onCloseMobileDetail?.();
+                  }}
+                  aria-label={isEmailInTrash(activeMail, imapFolders) ? '彻底删除邮件' : '移入已删除'}
+                  className="inline-flex items-center justify-center w-11 h-11 rounded-full text-light-on-surface-variant active:bg-light-error-container active:text-light-on-error-container cursor-pointer"
+                >
+                  <span className="material-symbols-outlined text-title-lg" aria-hidden="true">
+                    {isEmailInTrash(activeMail, imapFolders) ? 'delete_forever' : 'delete_outline'}
+                  </span>
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => openMobileSheet(activeMail.id)}
+                  aria-label="更多邮件操作"
+                  className="inline-flex items-center justify-center w-11 h-11 rounded-full text-light-on-surface-variant active:bg-light-surface-container-low cursor-pointer"
+                >
+                  <span className="material-symbols-outlined text-title-lg" aria-hidden="true">
+                    more_vert
+                  </span>
+                </button>
+              </div>
+            </div>
+
             {/* Pinned Reader Header: Toolbar + Subject + Sender Metadata */}
-            <div className="shrink-0 px-7 pt-6 pb-4 flex flex-col gap-4 border-b border-light-surface-container-high">
-            {/* Reader Top Toolbar */}
-            <div className="flex items-center justify-between gap-gutter-md">
+            <div className="shrink-0 px-4 pt-3.5 pb-3.5 md:px-7 md:pt-6 md:pb-4 flex flex-col gap-3 md:gap-4 border-b border-light-surface-container-high">
+            {/* Desktop Reader Top Toolbar */}
+            <div className="hidden md:flex items-center justify-between gap-gutter-md">
               <div className="flex items-center gap-gutter-sm">
                 {FORWARD_SUBJECT_RE.test(cleanMailText(activeMail.subject)) && (
                   <span className="inline-flex items-center gap-1 px-gutter-sm py-gutter-xs rounded-full bg-light-primary/10 text-light-primary font-label text-label-md">
@@ -1009,54 +1549,131 @@ export const MainInboxView: React.FC<MainInboxViewProps> = ({
             </div>
 
             {/* Editorial Subject Line (Switches seamlessly between Original & Translated) */}
-            <h2 className="font-headline text-headline-lg text-light-on-surface text-balance">
-              {showTranslation && translation
-                ? cleanMailText(translation.subject)
-                : cleanMailText(activeMail.subject)}
+            <h2 className="font-headline text-headline-md md:text-headline-lg text-light-on-surface text-balance">
+              <HighlightText
+                text={
+                  showTranslation && translation
+                    ? cleanMailText(translation.subject)
+                    : cleanMailText(activeMail.subject)
+                }
+                terms={searchTerms}
+              />
             </h2>
 
             {/* Sender Metadata */}
-            <div className="flex items-center justify-between gap-gutter-md">
-              <div className="flex items-center gap-gutter-md">
+            <div className="flex flex-wrap items-center justify-between gap-2 md:gap-gutter-md">
+              <div className="flex items-center gap-gutter-sm md:gap-gutter-md min-w-0">
                 <Avatar
                   src={activeMail.avatarImg}
                   initials={activeMail.initials}
                   alt={activeMail.sender}
                 />
-                <div className="flex flex-col">
-                  <div className="flex items-center gap-gutter-sm">
-                    <span className="font-title text-title-md text-light-on-surface">
-                      {activeMail.sender}
+                <div className="flex flex-col min-w-0">
+                  <div className="flex flex-wrap items-center gap-x-gutter-sm gap-y-0.5 min-w-0">
+                    <span className="font-title text-title-md text-light-on-surface truncate">
+                      <HighlightText text={activeMail.sender} terms={searchTerms} />
                     </span>
-                    <span className="font-body text-body-sm text-light-on-surface-variant">
-                      &lt;{activeMail.email}&gt;
+                    <span className="font-body text-body-sm text-light-on-surface-variant truncate">
+                      &lt;<HighlightText text={activeMail.email} terms={searchTerms} />&gt;
                     </span>
                   </div>
-                  <span className="font-body text-body-sm text-light-on-surface-variant">
+                  <span className="font-body text-body-sm text-light-on-surface-variant truncate">
                     {(() => {
                       const mailAcc = activeMail.accountId
                         ? accountById.get(activeMail.accountId)
                         : null;
                       const mailboxEmail = mailAcc?.email || userEmail;
+                      const resolvedFolderLabel =
+                        getEmailFolderBadgeLabel(activeMail) || currentFolderTitle;
                       return minimalReading
                         ? accounts.length > 1
-                          ? `发送至 ${mailboxEmail} · ${currentFolderTitle}`
-                          : `发送至 我 · ${currentFolderTitle}`
-                        : `发送至 ${userName} <${mailboxEmail}> · ${currentFolderTitle} · TLS 已加密`;
+                          ? `发送至 ${mailboxEmail} · ${resolvedFolderLabel}`
+                          : `发送至 我 · ${resolvedFolderLabel}`
+                        : `发送至 ${userName} <${mailboxEmail}> · ${resolvedFolderLabel} · TLS 已加密`;
                     })()}
                   </span>
                 </div>
               </div>
 
-              <time className="font-mono text-mono-sm text-light-on-surface-variant tabular-nums">
+              <time className="font-mono text-mono-sm text-light-on-surface-variant tabular-nums shrink-0">
                 {activeMail.fullTime}
               </time>
             </div>
 
             </div>
 
+            {/* Compact In-Email Search Highlight Match Bar */}
+            {isSearching && (
+              <div
+                aria-label="邮件正文匹配定位"
+                className="shrink-0 flex flex-wrap items-center justify-between gap-2 px-4 md:px-7 py-2 bg-light-surface-container-low/75 border-b border-light-surface-container-high"
+              >
+                <div className="flex items-center gap-2 min-w-0 font-label text-label-sm text-light-on-surface-variant">
+                  <span className="material-symbols-outlined text-body-md text-light-primary shrink-0" aria-hidden="true">
+                    find_in_page
+                  </span>
+                  <span className="truncate">
+                    {readerHitCount > 0 ? (
+                      <>
+                        正文匹配{' '}
+                        <span className="font-mono tabular-nums font-semibold text-light-primary">
+                          {activeHitIndex + 1} / {readerHitCount}
+                        </span>{' '}
+                        处
+                      </>
+                    ) : (
+                      '已高亮发件人、主题或附件中的匹配关键词'
+                    )}
+                  </span>
+                </div>
+
+                <div className="flex items-center gap-1 shrink-0">
+                  {readerHitCount > 1 && (
+                    <>
+                      <button
+                        type="button"
+                        onClick={() => handleJumpSearchHit(-1)}
+                        aria-label="上一处匹配"
+                        title="上一处匹配"
+                        className="inline-flex items-center gap-0.5 px-2 py-1 rounded-md bg-light-surface-container-lowest hover:bg-light-surface-container text-light-on-surface font-label text-label-sm ring-1 ring-light-outline-variant/30 transition-colors cursor-pointer"
+                      >
+                        <span className="material-symbols-outlined text-body-md" aria-hidden="true">
+                          keyboard_arrow_up
+                        </span>
+                        <span>上一处</span>
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => handleJumpSearchHit(1)}
+                        aria-label="下一处匹配"
+                        title="下一处匹配"
+                        className="inline-flex items-center gap-0.5 px-2 py-1 rounded-md bg-light-surface-container-lowest hover:bg-light-surface-container text-light-on-surface font-label text-label-sm ring-1 ring-light-outline-variant/30 transition-colors cursor-pointer"
+                      >
+                        <span className="material-symbols-outlined text-body-md" aria-hidden="true">
+                          keyboard_arrow_down
+                        </span>
+                        <span>下一处</span>
+                      </button>
+                    </>
+                  )}
+                  {onClearSearch && (
+                    <button
+                      type="button"
+                      onClick={onClearSearch}
+                      className="inline-flex items-center gap-0.5 px-2 py-1 rounded-md text-light-on-surface-variant hover:bg-light-surface-container hover:text-light-on-surface font-label text-label-sm transition-colors cursor-pointer"
+                    >
+                      <span>清除高亮</span>
+                    </button>
+                  )}
+                </div>
+              </div>
+            )}
+
             {/* Independently Scrollable Email Body + Translation Control Strip + Attachments */}
-            <div className="flex-1 min-h-0 overflow-y-auto px-7 py-6 linen-scroll flex flex-col gap-6">
+            <div
+              ref={readerBodyRef}
+              className="flex-1 min-h-0 overflow-y-auto px-4 py-4 md:px-7 md:py-6 linen-scroll flex flex-col gap-5 md:gap-6"
+            >
               {/* Quiet Whole-Email Translation Control Strip */}
               {showTranslation && translation && (
                 <div className="flex flex-wrap items-center justify-between gap-3 px-4 py-2.5 rounded-lg bg-light-surface-container-low/80 border border-light-outline-variant/25">
@@ -1176,6 +1793,7 @@ export const MainInboxView: React.FC<MainInboxViewProps> = ({
                 isTranslated={showTranslation && Boolean(translation)}
                 loadingHtml={loadingHtmlEmailId === activeMail.id}
                 signoff={showTranslation && translation ? '' : activeMail.signoff}
+                highlightTerms={searchTerms}
               />
 
             {/* Attachment Pills (Real Tauri Save As / Browser Download) */}
@@ -1205,7 +1823,7 @@ export const MainInboxView: React.FC<MainInboxViewProps> = ({
                     </span>
                     <div className="flex flex-col">
                       <span className="font-label text-label-md text-light-on-surface">
-                        {att.name}
+                        <HighlightText text={att.name} terms={searchTerms} />
                       </span>
                       <span className="font-mono text-mono-sm text-light-on-surface-variant tabular-nums">
                         {att.size}
@@ -1225,7 +1843,7 @@ export const MainInboxView: React.FC<MainInboxViewProps> = ({
             </div>
 
             {/* Pinned Inline Quick Reply Composer */}
-            <div className="shrink-0 px-7 pb-6 pt-3 border-t border-light-surface-container-high/60">
+            <div className="shrink-0 px-3 pb-3 pt-2.5 pb-safe md:px-7 md:pb-6 md:pt-3 border-t border-light-surface-container-high/60">
             <div className="bg-light-surface-container-low rounded-lg p-gutter-md flex flex-col gap-gutter-sm">
               <div className="flex items-center justify-between gap-gutter-sm">
                 <div className="flex items-center gap-gutter-sm">
@@ -1733,6 +2351,235 @@ export const MainInboxView: React.FC<MainInboxViewProps> = ({
                 <span>{emptyingTrash ? '正在清空...' : '确认彻底清空'}</span>
               </button>
             </div>
+          </div>
+        </div>
+      )}
+      {/* Mobile Touch Bottom Action Sheet (replaces hover/right-click menus on phones) */}
+      {mobileSheetMail && (
+        <div
+          className="md:hidden fixed inset-0 z-50 flex items-end bg-light-scrim/40 backdrop-blur-[1px]"
+          role="dialog"
+          aria-modal="true"
+          aria-label="邮件快捷操作"
+          onClick={closeMobileSheet}
+        >
+          <div
+            onClick={(e) => e.stopPropagation()}
+            className="w-full max-h-[82dvh] overflow-y-auto bg-light-surface-container-lowest rounded-t-2xl px-4 pt-3 pb-5 pb-safe shadow-[0_-12px_40px_-8px_rgba(35,25,20,0.22)] flex flex-col gap-1"
+          >
+            <div className="w-10 h-1 rounded-full bg-light-outline-variant/60 mx-auto mb-2" aria-hidden="true" />
+            <div className="px-2 pb-2.5 mb-1 border-b border-light-surface-container-high flex items-center justify-between gap-2">
+              <div className="min-w-0">
+                <p className="font-title text-title-md text-light-on-surface truncate">
+                  {cleanMailText(mobileSheetMail.subject)}
+                </p>
+                <p className="font-body text-body-sm text-light-on-surface-variant truncate">
+                  {mobileSheetMail.sender}
+                </p>
+              </div>
+              {mobileSheetView !== 'main' && (
+                <button
+                  type="button"
+                  onClick={() => setMobileSheetView('main')}
+                  className="shrink-0 min-h-[36px] px-3 rounded-full bg-light-surface-container-low text-light-on-surface font-label text-label-md cursor-pointer"
+                >
+                  返回
+                </button>
+              )}
+            </div>
+
+            {mobileSheetView === 'main' && (
+              <>
+                <button
+                  type="button"
+                  onClick={() => {
+                    onToggleRead(mobileSheetMail.id);
+                    closeMobileSheet();
+                  }}
+                  className="w-full min-h-[48px] flex items-center gap-3 px-3 rounded-xl text-light-on-surface active:bg-light-surface-container-low font-body text-body-lg cursor-pointer"
+                >
+                  <span className="material-symbols-outlined text-title-lg text-light-on-surface-variant" aria-hidden="true">
+                    {mobileSheetMail.unread ? 'mark_email_read' : 'mark_email_unread'}
+                  </span>
+                  <span>{mobileSheetMail.unread ? '标为已读' : '标为未读'}</span>
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => {
+                    onToggleStar(mobileSheetMail.id);
+                    closeMobileSheet();
+                  }}
+                  className="w-full min-h-[48px] flex items-center gap-3 px-3 rounded-xl text-light-on-surface active:bg-light-surface-container-low font-body text-body-lg cursor-pointer"
+                >
+                  <span
+                    className={`material-symbols-outlined text-title-lg ${
+                      mobileSheetMail.starred ? 'text-light-primary material-symbols-filled' : 'text-light-on-surface-variant'
+                    }`}
+                    aria-hidden="true"
+                  >
+                    star
+                  </span>
+                  <span>{mobileSheetMail.starred ? '取消星标' : '添加星标'}</span>
+                </button>
+
+                {isEmailInTrash(mobileSheetMail, imapFolders) && onRestoreEmail ? (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      onRestoreEmail(mobileSheetMail.id);
+                      closeMobileSheet();
+                      onCloseMobileDetail?.();
+                    }}
+                    className="w-full min-h-[48px] flex items-center gap-3 px-3 rounded-xl text-light-primary active:bg-light-surface-container-low font-body text-body-lg cursor-pointer"
+                  >
+                    <span className="material-symbols-outlined text-title-lg" aria-hidden="true">
+                      restore_from_trash
+                    </span>
+                    <span>恢复到收件箱</span>
+                  </button>
+                ) : (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      onArchiveEmail(mobileSheetMail.id);
+                      closeMobileSheet();
+                      onCloseMobileDetail?.();
+                    }}
+                    className="w-full min-h-[48px] flex items-center gap-3 px-3 rounded-xl text-light-on-surface active:bg-light-surface-container-low font-body text-body-lg cursor-pointer"
+                  >
+                    <span className="material-symbols-outlined text-title-lg text-light-on-surface-variant" aria-hidden="true">
+                      archive
+                    </span>
+                    <span>归档</span>
+                  </button>
+                )}
+
+                {onMoveEmailToFolder && (
+                  <button
+                    type="button"
+                    onClick={() => setMobileSheetView('move')}
+                    className="w-full min-h-[48px] flex items-center justify-between gap-3 px-3 rounded-xl text-light-on-surface active:bg-light-surface-container-low font-body text-body-lg cursor-pointer"
+                  >
+                    <span className="flex items-center gap-3">
+                      <span className="material-symbols-outlined text-title-lg text-light-primary" aria-hidden="true">
+                        drive_file_move
+                      </span>
+                      <span>移入文件夹</span>
+                    </span>
+                    <span className="material-symbols-outlined text-title-md text-light-on-surface-variant" aria-hidden="true">
+                      chevron_right
+                    </span>
+                  </button>
+                )}
+
+                <button
+                  type="button"
+                  onClick={() => setMobileSheetView('label')}
+                  className="w-full min-h-[48px] flex items-center justify-between gap-3 px-3 rounded-xl text-light-on-surface active:bg-light-surface-container-low font-body text-body-lg cursor-pointer"
+                >
+                  <span className="flex items-center gap-3">
+                    <span className="material-symbols-outlined text-title-lg text-light-secondary" aria-hidden="true">
+                      label
+                    </span>
+                    <span>设置个人标签</span>
+                  </span>
+                  <span className="material-symbols-outlined text-title-md text-light-on-surface-variant" aria-hidden="true">
+                    chevron_right
+                  </span>
+                </button>
+
+                <div className="h-px bg-light-surface-container-high my-1" aria-hidden="true" />
+
+                <button
+                  type="button"
+                  onClick={() => {
+                    onDeleteEmail(mobileSheetMail.id);
+                    closeMobileSheet();
+                    onCloseMobileDetail?.();
+                  }}
+                  className="w-full min-h-[48px] flex items-center gap-3 px-3 rounded-xl text-light-error active:bg-light-error-container font-body text-body-lg cursor-pointer"
+                >
+                  <span className="material-symbols-outlined text-title-lg" aria-hidden="true">
+                    {isEmailInTrash(mobileSheetMail, imapFolders) ? 'delete_forever' : 'delete_outline'}
+                  </span>
+                  <span>
+                    {isEmailInTrash(mobileSheetMail, imapFolders) ? '彻底删除' : '移入已删除'}
+                  </span>
+                </button>
+              </>
+            )}
+
+            {mobileSheetView === 'move' && onMoveEmailToFolder && (
+              <div className="flex flex-col gap-1 py-1">
+                {[
+                  { key: 'inbox', label: '收件箱' },
+                  { key: 'archive', label: '归档' },
+                  { key: 'junk', label: '垃圾邮件' },
+                  { key: 'trash', label: '已删除' },
+                  ...customImapFolders.map((f) => ({ key: f.folderKey, label: f.displayName })),
+                ].map((dest) => (
+                  <button
+                    key={dest.key}
+                    type="button"
+                    onClick={() => {
+                      onMoveEmailToFolder(mobileSheetMail.id, dest.key, dest.label);
+                      closeMobileSheet();
+                      onCloseMobileDetail?.();
+                    }}
+                    className="w-full min-h-[46px] flex items-center justify-between px-3 rounded-xl text-light-on-surface active:bg-light-surface-container-low font-body text-body-md cursor-pointer"
+                  >
+                    <span className="truncate">{dest.label}</span>
+                    {mobileSheetMail.folder === dest.key && (
+                      <span className="material-symbols-outlined text-title-md text-light-secondary" aria-hidden="true">
+                        check
+                      </span>
+                    )}
+                  </button>
+                ))}
+              </div>
+            )}
+
+            {mobileSheetView === 'label' && (
+              <div className="flex flex-col gap-1 py-1">
+                {labels.length === 0 ? (
+                  <p className="px-3 py-4 font-body text-body-sm text-light-on-surface-variant">
+                    暂无个人标签，可在「设置 → 个人标签」中新建
+                  </p>
+                ) : (
+                  labels.map((lbl) => (
+                    <button
+                      key={lbl.id}
+                      type="button"
+                      onClick={() => {
+                        onChangeTag(mobileSheetMail.id, lbl.name);
+                        closeMobileSheet();
+                      }}
+                      className="w-full min-h-[46px] flex items-center justify-between px-3 rounded-xl text-light-on-surface active:bg-light-surface-container-low font-body text-body-md cursor-pointer"
+                    >
+                      <span className="truncate">{lbl.name}</span>
+                      {mobileSheetMail.tag === lbl.name && (
+                        <span className="material-symbols-outlined text-title-md text-light-secondary" aria-hidden="true">
+                          check
+                        </span>
+                      )}
+                    </button>
+                  ))
+                )}
+                {mobileSheetMail.tag && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      onChangeTag(mobileSheetMail.id, '');
+                      closeMobileSheet();
+                    }}
+                    className="w-full min-h-[44px] text-left px-3 rounded-xl text-light-on-surface-variant active:bg-light-surface-container-low font-body text-body-sm cursor-pointer"
+                  >
+                    清除当前标签
+                  </button>
+                )}
+              </div>
+            )}
           </div>
         </div>
       )}

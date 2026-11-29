@@ -1,8 +1,10 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import { isSafeExternalUrl } from '../services/mailService';
 import { SafeEmailHtml, SmartActionLinkButton } from '../utils/safeHtmlRenderer';
+import { textContainsAnyTerm } from '../utils/searchHighlight';
 import { cleanMailText } from '../utils/textClean';
 import { parseEmailThread, QuotedMessage } from '../utils/threadParser';
+import { HighlightText } from './HighlightText';
 
 interface EmailBodyRendererProps {
   emailId: string;
@@ -12,6 +14,7 @@ interface EmailBodyRendererProps {
   isTranslated?: boolean;
   loadingHtml?: boolean;
   signoff?: string;
+  highlightTerms?: string[];
 }
 
 const STANDALONE_URL_RE = /^[<(\[（【]?\s*(https?:\/\/[^\s<>()[\]]+)\s*[>)\]）】]?[。.,;；!?！？]?$/;
@@ -35,10 +38,16 @@ function shouldRenderInlineAsButton(rawToken: string, cleanUrl: string): boolean
   return cleanUrl.length >= 48 && (cleanUrl.includes('?') || cleanUrl.split('/').length >= 4);
 }
 
-function renderSafeInlineLinks(rawText: string, contextHint?: string): React.ReactNode {
+function renderSafeInlineLinks(
+  rawText: string,
+  contextHint?: string,
+  highlightTerms?: string[]
+): React.ReactNode {
   const text = cleanMailText(rawText);
   const parts = text.split(INLINE_LINK_TOKEN_RE);
-  if (parts.length === 1) return text;
+  if (parts.length === 1) {
+    return <HighlightText text={text} terms={highlightTerms} trackHit />;
+  }
   const combinedHint = [contextHint, text].filter(Boolean).join(' ');
 
   return parts.map((part, idx) => {
@@ -70,13 +79,17 @@ function renderSafeInlineLinks(rawText: string, contextHint?: string): React.Rea
             title={trimmedUrl}
             className="text-light-primary underline decoration-light-primary/40 hover:decoration-light-primary break-all"
           >
-            {trimmedUrl}
+            <HighlightText text={trimmedUrl} terms={highlightTerms} trackHit />
           </a>
           {trailingPunct}
         </React.Fragment>
       );
     }
-    return <React.Fragment key={idx}>{part}</React.Fragment>;
+    return (
+      <React.Fragment key={idx}>
+        <HighlightText text={part} terms={highlightTerms} trackHit />
+      </React.Fragment>
+    );
   });
 }
 
@@ -84,7 +97,8 @@ function renderPlainParagraph(
   rawText: string,
   idx: number,
   allParagraphs: string[],
-  subjectHint?: string
+  subjectHint?: string,
+  highlightTerms?: string[]
 ): React.ReactNode {
   const standaloneUrl = extractStandaloneUrl(rawText);
   if (standaloneUrl) {
@@ -100,13 +114,18 @@ function renderPlainParagraph(
     );
   }
   const prev = idx > 0 ? allParagraphs[idx - 1] : '';
-  return <p key={idx}>{renderSafeInlineLinks(rawText, [subjectHint, prev].filter(Boolean).join(' '))}</p>;
+  return (
+    <p key={idx}>
+      {renderSafeInlineLinks(rawText, [subjectHint, prev].filter(Boolean).join(' '), highlightTerms)}
+    </p>
+  );
 }
 
-const SignatureBlock: React.FC<{ lines: string[]; compact?: boolean }> = ({
-  lines,
-  compact = false,
-}) => {
+const SignatureBlock: React.FC<{
+  lines: string[];
+  compact?: boolean;
+  highlightTerms?: string[];
+}> = ({ lines, compact = false, highlightTerms }) => {
   if (lines.length === 0) return null;
   return (
     <div
@@ -121,7 +140,7 @@ const SignatureBlock: React.FC<{ lines: string[]; compact?: boolean }> = ({
             i === 0 ? 'font-medium text-light-on-surface/85' : ''
           }`}
         >
-          {renderSafeInlineLinks(line)}
+          {renderSafeInlineLinks(line, undefined, highlightTerms)}
         </p>
       ))}
     </div>
@@ -132,8 +151,26 @@ const QuotedMessageCard: React.FC<{
   message: QuotedMessage;
   index: number;
   defaultExpanded: boolean;
-}> = ({ message, index, defaultExpanded }) => {
-  const [expanded, setExpanded] = useState(defaultExpanded);
+  highlightTerms?: string[];
+}> = ({ message, index, defaultExpanded, highlightTerms }) => {
+  const hasMatchInside = useMemo(() => {
+    if (!highlightTerms || highlightTerms.length === 0) return false;
+    const combined = [
+      message.attribution || '',
+      ...message.headers.map((h) => h.value),
+      ...message.body,
+      ...message.signature,
+    ].join(' ');
+    return textContainsAnyTerm(combined, highlightTerms);
+  }, [message, highlightTerms]);
+
+  const [expanded, setExpanded] = useState(defaultExpanded || hasMatchInside);
+
+  useEffect(() => {
+    if (hasMatchInside) {
+      setExpanded(true);
+    }
+  }, [hasMatchInside]);
 
   const fromField = message.headers.find((h) => h.key === 'from');
   const dateField = message.headers.find((h) => h.key === 'date');
@@ -187,7 +224,7 @@ const QuotedMessageCard: React.FC<{
         <div className="px-4 pb-4 pt-1 flex flex-col gap-3.5">
           {message.attribution && (
             <p className="font-body text-body-sm text-light-on-surface-variant">
-              {message.attribution}
+              <HighlightText text={message.attribution} terms={highlightTerms} trackHit />
             </p>
           )}
 
@@ -210,7 +247,7 @@ const QuotedMessageCard: React.FC<{
                         : 'text-light-on-surface/90'
                     }`}
                   >
-                    {h.value}
+                    <HighlightText text={h.value} terms={highlightTerms} trackHit />
                   </dd>
                 </div>
               ))}
@@ -220,7 +257,7 @@ const QuotedMessageCard: React.FC<{
           {message.body.length > 0 ? (
             <div className="font-body text-body-md text-light-on-surface leading-relaxed flex flex-col gap-2.5 pt-0.5">
               {message.body.map((p, pIdx) =>
-                renderPlainParagraph(p, pIdx, message.body, subjectField?.value)
+                renderPlainParagraph(p, pIdx, message.body, subjectField?.value, highlightTerms)
               )}
             </div>
           ) : (
@@ -232,7 +269,7 @@ const QuotedMessageCard: React.FC<{
           )}
 
           {message.signature.length > 0 && (
-            <SignatureBlock lines={message.signature} compact />
+            <SignatureBlock lines={message.signature} compact highlightTerms={highlightTerms} />
           )}
         </div>
       )}
@@ -248,6 +285,7 @@ export const EmailBodyRenderer: React.FC<EmailBodyRendererProps> = ({
   isTranslated = false,
   loadingHtml = false,
   signoff,
+  highlightTerms,
 }) => {
   const [preferPlain, setPreferPlain] = useState(false);
 
@@ -281,11 +319,11 @@ export const EmailBodyRenderer: React.FC<EmailBodyRendererProps> = ({
           </button>
         </div>
 
-        <SafeEmailHtml html={bodyHtml!} />
+        <SafeEmailHtml html={bodyHtml!} highlightTerms={highlightTerms} />
 
         {signoff && (
           <p className="font-body text-body-md text-light-on-surface-variant whitespace-pre-line pt-2">
-            {cleanMailText(signoff)}
+            <HighlightText text={cleanMailText(signoff)} terms={highlightTerms} trackHit />
           </p>
         )}
       </div>
@@ -331,7 +369,7 @@ export const EmailBodyRenderer: React.FC<EmailBodyRendererProps> = ({
           {hasPrimaryProse ? (
             <div className="font-body text-body-lg text-light-on-surface text-pretty flex flex-col gap-gutter-md leading-relaxed">
               {parsed.primaryBody.map((p, idx) =>
-                renderPlainParagraph(p, idx, parsed.primaryBody, subject)
+                renderPlainParagraph(p, idx, parsed.primaryBody, subject, highlightTerms)
               )}
             </div>
           ) : (
@@ -346,12 +384,12 @@ export const EmailBodyRenderer: React.FC<EmailBodyRendererProps> = ({
           )}
 
           {parsed.primarySignature.length > 0 && (
-            <SignatureBlock lines={parsed.primarySignature} />
+            <SignatureBlock lines={parsed.primarySignature} highlightTerms={highlightTerms} />
           )}
 
           {signoff && (
             <p className="font-body text-body-md text-light-on-surface-variant whitespace-pre-line">
-              {cleanMailText(signoff)}
+              <HighlightText text={cleanMailText(signoff)} terms={highlightTerms} trackHit />
             </p>
           )}
         </div>
@@ -366,6 +404,7 @@ export const EmailBodyRenderer: React.FC<EmailBodyRendererProps> = ({
               message={qm}
               index={idx}
               defaultExpanded={idx === 0}
+              highlightTerms={highlightTerms}
             />
           ))}
         </div>

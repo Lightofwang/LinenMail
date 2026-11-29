@@ -1,5 +1,6 @@
 import React, { useMemo, useState } from 'react';
 import { isSafeExternalUrl } from '../services/mailService';
+import { splitTextByHighlightTerms } from './searchHighlight';
 
 const SAFE_DATA_IMAGE_RE = /^data:image\/(?:png|jpeg|jpg|gif|webp);base64,[A-Za-z0-9+/=\s]+$/i;
 const RAW_URL_TEXT_RE = /^<?\s*https?:\/\/[^\s<>]+\s*>?$/i;
@@ -550,13 +551,36 @@ function convertDomNodeToReact(
   keyPrefix: string,
   depth: number,
   parentAlign: AlignmentContext = 'none',
-  tableDepth = 0
+  tableDepth = 0,
+  highlightTerms?: string[]
 ): React.ReactNode {
   if (depth > 48) return null;
 
   if (node.nodeType === Node.TEXT_NODE) {
     const text = node.textContent || '';
     if (!text) return null;
+    if (highlightTerms && highlightTerms.length > 0) {
+      const segments = splitTextByHighlightTerms(text, highlightTerms);
+      if (segments.some((s) => s.highlighted)) {
+        return (
+          <React.Fragment key={keyPrefix}>
+            {segments.map((seg, sIdx) =>
+              seg.highlighted ? (
+                <mark
+                  key={`${keyPrefix}-h-${sIdx}`}
+                  data-search-hit="true"
+                  className="linen-search-hit"
+                >
+                  {seg.text}
+                </mark>
+              ) : (
+                <React.Fragment key={`${keyPrefix}-t-${sIdx}`}>{seg.text}</React.Fragment>
+              )
+            )}
+          </React.Fragment>
+        );
+      }
+    }
     return text;
   }
 
@@ -621,7 +645,8 @@ function convertDomNodeToReact(
       `${keyPrefix}-${idx}`,
       depth + 1,
       nextParentAlign,
-      nextTableDepth
+      nextTableDepth,
+      highlightTerms
     );
     if (rendered !== null && rendered !== undefined && rendered !== false) {
       children.push(rendered);
@@ -825,7 +850,11 @@ function convertDomNodeToReact(
   );
 }
 
-export const SafeEmailHtml: React.FC<{ html: string }> = ({ html }) => {
+export const SafeEmailHtml: React.FC<{ html: string; highlightTerms?: string[] }> = ({
+  html,
+  highlightTerms,
+}) => {
+  const highlightKey = highlightTerms?.join('\u0001') || '';
   const renderedNodes = useMemo(() => {
     if (!html || !html.trim() || typeof DOMParser === 'undefined') {
       return null;
@@ -835,7 +864,14 @@ export const SafeEmailHtml: React.FC<{ html: string }> = ({ html }) => {
       const doc = parser.parseFromString(html, 'text/html');
       const out: React.ReactNode[] = [];
       doc.body.childNodes.forEach((child, idx) => {
-        const node = convertDomNodeToReact(child, `eh-${idx}`, 0);
+        const node = convertDomNodeToReact(
+          child,
+          `eh-${idx}`,
+          0,
+          'none',
+          0,
+          highlightTerms
+        );
         if (node !== null && node !== undefined && node !== false) {
           out.push(node);
         }
@@ -844,7 +880,7 @@ export const SafeEmailHtml: React.FC<{ html: string }> = ({ html }) => {
     } catch {
       return null;
     }
-  }, [html]);
+  }, [html, highlightKey]);
 
   if (!renderedNodes) return null;
 

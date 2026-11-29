@@ -359,3 +359,24 @@ export interface ComposePrefill {
   attachment?: EmailAttachment | null;
   attachments?: EmailAttachment[];
 }
+
+export type SearchMatchField = 'sender' | 'subject' | 'body' | 'attachment';
+
+export interface EmailSearchMatch {
+  emailId: string;
+  matchedFields: SearchMatchField[];
+  bodySnippet: string | null;
+  matchedAttachmentName: string | null;
+  hitCount: number;
+  score: number;
+}
+
+export interface EmailSearchResult {
+  query: string;
+  terms: string[];
+  emails: EmailItem[];
+  matchesById: Record<string, EmailSearchMatch>;
+  source: 'sqlite' | 'memory';
+  total: number;
+}
+

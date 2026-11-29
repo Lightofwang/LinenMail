@@ -1,8 +1,9 @@
 use crate::crypto::LocalCipher;
 use crate::models::*;
 use chrono::{DateTime, Local, TimeZone};
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
 use directories::ProjectDirs;
-use rusqlite::{params, Connection, OptionalExtension};
+use rusqlite::{params, params_from_iter, types::Value, Connection, OptionalExtension};
 use std::fs;
 use std::path::{Path, PathBuf};
 use uuid::Uuid;
@@ -33,8 +34,13 @@ pub struct Database {
 }
 
 impl Database {
+    #[allow(dead_code)]
     pub fn initialize() -> Result<Self, String> {
-        let (data_dir, portable_mode) = resolve_data_dir()?;
+        Self::initialize_with_dir(None)
+    }
+
+    pub fn initialize_with_dir(app_data_dir: Option<PathBuf>) -> Result<Self, String> {
+        let (data_dir, portable_mode) = resolve_data_dir(app_data_dir)?;
         fs::create_dir_all(&data_dir).map_err(|e| format!("无法创建数据目录: {}", e))?;
 
         let attachments_dir = data_dir.join("attachments");
@@ -1119,6 +1125,205 @@ impl Database {
             }
         }
         Ok(emails)
+    }
+
+    /// Full-text local search across sender, recipient, cc, subject, preview,
+    /// body paragraphs, signoff, HTML body (post-verified with tags stripped),
+    /// and attachment names. Multiple whitespace-separated keywords use AND semantics.
+    pub fn search_emails(
+        &self,
+        query: &str,
+        account_id: Option<&str>,
+        limit: usize,
+    ) -> Result<Vec<EmailItem>, String> {
+        let mut tokens: Vec<String> = Vec::new();
+        for raw in query.split_whitespace() {
+            let lower = raw.trim().to_lowercase();
+            if lower.is_empty() || tokens.contains(&lower) {
+                continue;
+            }
+            tokens.push(lower);
+            if tokens.len() >= 8 {
+                break;
+            }
+        }
+        if tokens.is_empty() {
+            return Ok(vec![]);
+        }
+
+        let mut sql = String::from(
+            "SELECT id, account_id, remote_uid, sender, email, recipient, cc, avatar_img, initials, subject, preview, time_label, full_time, timestamp_ms, unread, starred, archived, folder, tag, paragraphs_json, body_html, signoff
+             FROM emails
+             WHERE deleted = 0",
+        );
+        let mut sql_params: Vec<Value> = Vec::new();
+
+        if let Some(aid) = account_id.map(str::trim).filter(|s| !s.is_empty()) {
+            sql.push_str(" AND account_id = ?");
+            sql_params.push(Value::Text(aid.to_string()));
+        }
+
+        for token in &tokens {
+            let escaped = token
+                .replace('\\', "\\\\")
+                .replace('%', "\\%")
+                .replace('_', "\\_");
+            let pattern = format!("%{}%", escaped);
+            sql.push_str(
+                " AND (
+                    LOWER(sender) LIKE ? ESCAPE '\\'
+                    OR LOWER(email) LIKE ? ESCAPE '\\'
+                    OR LOWER(COALESCE(recipient, '')) LIKE ? ESCAPE '\\'
+                    OR LOWER(COALESCE(cc, '')) LIKE ? ESCAPE '\\'
+                    OR LOWER(subject) LIKE ? ESCAPE '\\'
+                    OR LOWER(preview) LIKE ? ESCAPE '\\'
+                    OR LOWER(paragraphs_json) LIKE ? ESCAPE '\\'
+                    OR LOWER(signoff) LIKE ? ESCAPE '\\'
+                    OR LOWER(COALESCE(body_html, '')) LIKE ? ESCAPE '\\'
+                    OR EXISTS (
+                        SELECT 1 FROM attachments a
+                        WHERE a.email_id = emails.id
+                          AND LOWER(a.name) LIKE ? ESCAPE '\\'
+                    )
+                )",
+            );
+            for _ in 0..10 {
+                sql_params.push(Value::Text(pattern.clone()));
+            }
+        }
+
+        // Fetch slightly over limit to allow post-filtering of false-positive HTML tag hits
+        let fetch_limit = (limit.saturating_mul(2)).clamp(50, 1000) as i64;
+        sql.push_str(" ORDER BY timestamp_ms DESC LIMIT ?");
+        sql_params.push(Value::Integer(fetch_limit));
+
+        let mut stmt = self
+            .conn
+            .prepare(&sql)
+            .map_err(|e| format!("准备全文搜索查询失败: {}", e))?;
+
+        let rows = stmt
+            .query_map(params_from_iter(sql_params.iter()), |row| {
+                let p_json: String = row.get(19)?;
+                let paragraphs: Vec<String> = serde_json::from_str(&p_json).unwrap_or_default();
+                let ts_ms: i64 = row.get(13)?;
+                Ok(EmailItem {
+                    id: row.get(0)?,
+                    account_id: row.get(1)?,
+                    remote_uid: row.get::<_, Option<i64>>(2)?.map(|v| v as u32),
+                    sender: row.get(3)?,
+                    email: row.get(4)?,
+                    recipient: row.get(5)?,
+                    cc: row.get(6)?,
+                    avatar_img: row.get(7)?,
+                    initials: row.get(8)?,
+                    subject: row.get(9)?,
+                    preview: row.get(10)?,
+                    time: format_short_time(ts_ms),
+                    full_time: row.get(12)?,
+                    timestamp_ms: ts_ms,
+                    unread: row.get::<_, i64>(14)? != 0,
+                    starred: row.get::<_, i64>(15)? != 0,
+                    archived: row.get::<_, i64>(16)? != 0,
+                    folder: row.get(17)?,
+                    tag: row.get(18)?,
+                    attachment: None,
+                    attachments: vec![],
+                    paragraphs,
+                    body_html: row.get(20)?,
+                    signoff: row.get(21)?,
+                })
+            })
+            .map_err(|e| format!("执行全文搜索失败: {}", e))?;
+
+        let mut candidates: Vec<EmailItem> = rows.flatten().collect();
+        if candidates.is_empty() {
+            return Ok(vec![]);
+        }
+
+        // Hydrate attachments for candidate emails
+        let candidate_ids: std::collections::HashSet<String> =
+            candidates.iter().map(|m| m.id.clone()).collect();
+        let mut att_stmt = self
+            .conn
+            .prepare(
+                "SELECT id, email_id, name, mime_type, size_bytes, size_label, cache_rel_path
+                 FROM attachments ORDER BY part_index ASC",
+            )
+            .map_err(|e| format!("查询搜索结果附件失败: {}", e))?;
+        let att_rows = att_stmt
+            .query_map([], |row| {
+                let email_id: String = row.get(1)?;
+                let rel: Option<String> = row.get(6)?;
+                let cached = rel
+                    .as_deref()
+                    .and_then(|r| self.safe_cache_path(r).ok())
+                    .map(|p| p.exists())
+                    .unwrap_or(false);
+                Ok((
+                    email_id,
+                    EmailAttachment {
+                        id: row.get(0)?,
+                        name: row.get(2)?,
+                        mime_type: row.get(3)?,
+                        size_bytes: row.get(4)?,
+                        size: row.get(5)?,
+                        local_path: rel,
+                        cached,
+                        content_base64: None,
+                    },
+                ))
+            })
+            .map_err(|e| format!("读取搜索结果附件失败: {}", e))?;
+
+        let mut att_map: std::collections::HashMap<String, Vec<EmailAttachment>> =
+            std::collections::HashMap::new();
+        for (eid, att) in att_rows.flatten() {
+            if candidate_ids.contains(&eid) {
+                att_map.entry(eid).or_default().push(att);
+            }
+        }
+
+        let mut verified = Vec::with_capacity(candidates.len().min(limit));
+        for mut mail in candidates.drain(..) {
+            if let Some(atts) = att_map.remove(&mail.id) {
+                mail.attachment = atts.first().cloned();
+                mail.attachments = atts;
+            }
+
+            let html_plain = mail
+                .body_html
+                .as_deref()
+                .map(strip_html_tags_for_search)
+                .unwrap_or_default();
+            let searchable = format!(
+                "{} {} {} {} {} {} {} {} {} {}",
+                mail.sender,
+                mail.email,
+                mail.recipient.as_deref().unwrap_or(""),
+                mail.cc.as_deref().unwrap_or(""),
+                mail.subject,
+                mail.preview,
+                mail.paragraphs.join(" "),
+                mail.signoff,
+                html_plain,
+                mail.attachments
+                    .iter()
+                    .map(|a| a.name.as_str())
+                    .collect::<Vec<_>>()
+                    .join(" ")
+            )
+            .to_lowercase();
+
+            if tokens.iter().all(|t| searchable.contains(t.as_str())) {
+                verified.push(mail);
+                if verified.len() >= limit {
+                    break;
+                }
+            }
+        }
+
+        Ok(verified)
     }
 
     pub fn get_email_remote_ref(&self, email_id: &str) -> Result<Option<(String, u32, String)>, String> {
@@ -2562,17 +2767,25 @@ fn extract_llm_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<(LlmProfile, Str
     Ok((profile, enc))
 }
 
-fn resolve_data_dir() -> Result<(PathBuf, bool), String> {
-    if let Ok(exe) = std::env::current_exe() {
-        if let Some(exe_dir) = exe.parent() {
-            if exe_dir.join("portable.flag").exists() || exe_dir.join("linenmail-data").exists() {
-                return Ok((exe_dir.join("linenmail-data"), true));
+fn resolve_data_dir(app_data_dir: Option<PathBuf>) -> Result<(PathBuf, bool), String> {
+    #[cfg(not(any(target_os = "android", target_os = "ios")))]
+    {
+        if let Ok(exe) = std::env::current_exe() {
+            if let Some(exe_dir) = exe.parent() {
+                if exe_dir.join("portable.flag").exists() || exe_dir.join("linenmail-data").exists() {
+                    return Ok((exe_dir.join("linenmail-data"), true));
+                }
             }
         }
+        if let Some(proj) = ProjectDirs::from("cn", "LinenMail", "LinenMail") {
+            return Ok((proj.data_local_dir().to_path_buf(), false));
+        }
     }
-    if let Some(proj) = ProjectDirs::from("cn", "LinenMail", "LinenMail") {
-        return Ok((proj.data_local_dir().to_path_buf(), false));
+
+    if let Some(dir) = app_data_dir {
+        return Ok((dir, false));
     }
+
     let fallback = std::env::current_dir()
         .unwrap_or_else(|_| PathBuf::from("."))
         .join("linenmail-data");
@@ -2702,3 +2915,63 @@ pub fn email_matches_rule(mail: &EmailItem, rule: &FilterRuleItem) -> bool {
         active_conds.iter().all(eval_one)
     }
 }
+
+/// Strips HTML tags, <style>/<script> blocks, and decodes common entities so
+/// SQLite full-text post-verification only matches human-readable body text.
+fn strip_html_tags_for_search(html: &str) -> String {
+    let lower = html.to_lowercase();
+    let bytes = lower.as_bytes();
+    let len = bytes.len();
+    let mut out = String::with_capacity(len.min(8192));
+    let mut i = 0;
+
+    while i < len {
+        if bytes[i] == b'<' {
+            let rest = &lower[i..];
+            if rest.starts_with("<style") {
+                if let Some(end_pos) = rest.find("</style>") {
+                    i += end_pos + 8;
+                    out.push(' ');
+                    continue;
+                }
+            } else if rest.starts_with("<script") {
+                if let Some(end_pos) = rest.find("</script>") {
+                    i += end_pos + 9;
+                    out.push(' ');
+                    continue;
+                }
+            } else if rest.starts_with("<head") {
+                if let Some(end_pos) = rest.find("</head>") {
+                    i += end_pos + 7;
+                    out.push(' ');
+                    continue;
+                }
+            } else if rest.starts_with("<!--") {
+                if let Some(end_pos) = rest.find("-->") {
+                    i += end_pos + 3;
+                    out.push(' ');
+                    continue;
+                }
+            }
+
+            if let Some(close_rel) = bytes[i..].iter().position(|&b| b == b'>') {
+                i += close_rel + 1;
+                out.push(' ');
+                continue;
+            }
+        }
+
+        if let Some(ch) = lower[i..].chars().next() {
+            out.push(ch);
+            i += ch.len_utf8();
+        } else {
+            break;
+        }
+    }
+
+    crate::mail_protocol::decode_html_entities(&out)
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+

@@ -1,5 +1,6 @@
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { AppHeader } from './components/AppHeader';
+import { MobileBottomNav } from './components/MobileBottomNav';
 import {
   INITIAL_ACCOUNTS,
   INITIAL_CONTACTS,
@@ -56,6 +57,10 @@ import {
   resolveCanonicalFolder,
   UnifiedSystemKind,
 } from './utils/folderMatching';
+import {
+  shouldShowMobileBottomNav,
+  shouldTriggerForegroundSync,
+} from './utils/mobileSync';
 import { AccountSettingsView } from './views/AccountSettingsView';
 import { ComposeView } from './views/ComposeView';
 import { ContactsView } from './views/ContactsView';
@@ -209,6 +214,9 @@ export default function App() {
   const [searchQuery, setSearchQuery] = useState<string>('');
   const [tagFilter, setTagFilter] = useState<string | null>(null);
   const [composePrefill, setComposePrefill] = useState<ComposePrefill | null>(null);
+  const [mobileDetailOpen, setMobileDetailOpen] = useState<boolean>(false);
+  const lastForegroundSyncRef = useRef<number>(0);
+  const startupSyncRanRef = useRef<boolean>(false);
 
   const refreshFromSqlite = useCallback(async () => {
     const snap = await mailService.getWorkspace();
@@ -451,33 +459,121 @@ export default function App() {
     ]
   );
 
-  const handleSyncNow = useCallback(async () => {
-    if (syncing) return;
-    setSyncing(true);
-    setSyncNotice(null);
-    try {
-      const summary = await mailService.syncAllAccounts();
-      setLastSyncText(summary.syncedAt);
-      if (summary.errors.length > 0) {
-        setSyncNotice(`同步提醒：${summary.errors[0]}`);
-      } else if (summary.fetchedCount > 0) {
-        setSyncNotice(`新收到 ${summary.fetchedCount} 封邮件`);
-      } else if (mailService.isDesktop() && summary.syncedAccounts === 0) {
-        setSyncNotice('请先在账户设置中配置邮箱授权码');
-      } else {
-        setSyncNotice(`已是最新 · ${summary.syncedAt}`);
+  const handleSyncNow = useCallback(
+    async (options?: { silent?: boolean }) => {
+      if (syncing) return;
+      const silent = Boolean(options?.silent);
+      lastForegroundSyncRef.current = Date.now();
+      setSyncing(true);
+      if (!silent) {
+        setSyncNotice(null);
       }
-      if (mailService.isDesktop()) {
-        await refreshFromSqlite();
+      try {
+        const summary = await mailService.syncAllAccounts();
+        setLastSyncText(summary.syncedAt);
+        if (summary.errors.length > 0) {
+          if (!silent) {
+            setSyncNotice(`同步提醒：${summary.errors[0]}`);
+          }
+        } else if (summary.fetchedCount > 0) {
+          setSyncNotice(`新收到 ${summary.fetchedCount} 封邮件`);
+        } else if (!silent) {
+          if (mailService.isDesktop() && summary.syncedAccounts === 0) {
+            setSyncNotice('请先在账户设置中配置邮箱授权码');
+          } else {
+            setSyncNotice(`已是最新 · ${summary.syncedAt}`);
+          }
+        }
+        if (mailService.isDesktop()) {
+          await refreshFromSqlite();
+        }
+        if (!silent || summary.fetchedCount > 0) {
+          setTimeout(() => setSyncNotice(null), 4000);
+        }
+      } catch (e) {
+        if (!silent) {
+          setSyncNotice(`同步失败：${String(e)}`);
+          setTimeout(() => setSyncNotice(null), 4500);
+        }
+      } finally {
+        setSyncing(false);
       }
-      setTimeout(() => setSyncNotice(null), 4000);
-    } catch (e) {
-      setSyncNotice(`同步失败：${String(e)}`);
-      setTimeout(() => setSyncNotice(null), 4500);
-    } finally {
-      setSyncing(false);
+    },
+    [syncing, refreshFromSqlite]
+  );
+
+  // Pure-local foreground-triggered sync: run immediately on app launch (once accounts load)
+  // and whenever returning to foreground (with 20s cooldown debounce).
+  useEffect(() => {
+    if (!mailService.isDesktop()) return;
+    const hasCreds = accounts.some((a) => a.hasCredentials);
+    if (hasCreds && !startupSyncRanRef.current) {
+      startupSyncRanRef.current = true;
+      void handleSyncNow({ silent: true });
     }
-  }, [syncing, refreshFromSqlite]);
+  }, [accounts, handleSyncNow]);
+
+  useEffect(() => {
+    if (!mailService.isDesktop()) return;
+    const hasCreds = accounts.some((a) => a.hasCredentials);
+
+    const triggerIfEligible = () => {
+      if (
+        shouldTriggerForegroundSync({
+          lastAttemptAt: lastForegroundSyncRef.current,
+          now: Date.now(),
+          syncing,
+          hasAccounts: hasCreds,
+          visibilityState: document.visibilityState,
+        })
+      ) {
+        void handleSyncNow({ silent: true });
+      }
+    };
+
+    const handleVisibility = () => {
+      if (document.visibilityState === 'visible') {
+        triggerIfEligible();
+      }
+    };
+
+    document.addEventListener('visibilitychange', handleVisibility);
+    window.addEventListener('focus', triggerIfEligible);
+    return () => {
+      document.removeEventListener('visibilitychange', handleVisibility);
+      window.removeEventListener('focus', triggerIfEligible);
+    };
+  }, [accounts, syncing, handleSyncNow]);
+
+  // Android / mobile back gesture & Escape support for closing detail / compose screens
+  useEffect(() => {
+    const handlePopState = () => {
+      if (activeRoute === 'compose') {
+        setActiveRoute('inbox');
+      } else if (mobileDetailOpen) {
+        setMobileDetailOpen(false);
+      }
+    };
+    window.addEventListener('popstate', handlePopState);
+    return () => window.removeEventListener('popstate', handlePopState);
+  }, [activeRoute, mobileDetailOpen]);
+
+  const openMobileDetail = useCallback(() => {
+    if (typeof window !== 'undefined' && window.innerWidth < 768) {
+      if (!mobileDetailOpen) {
+        try {
+          window.history.pushState({ linenDetail: true }, '');
+        } catch {
+          // ignore history errors in sandboxed iframes
+        }
+      }
+      setMobileDetailOpen(true);
+    }
+  }, [mobileDetailOpen]);
+
+  const closeMobileDetail = useCallback(() => {
+    setMobileDetailOpen(false);
+  }, []);
 
   const activeImapFolder = useMemo(
     () =>
@@ -608,6 +704,7 @@ export default function App() {
   );
 
   const handleSelectAccount = (nextId: AccountScope) => {
+    setMobileDetailOpen(false);
     setRawSelectedAccountId(nextId);
     try {
       localStorage.setItem(SELECTED_ACCOUNT_STORAGE_KEY, nextId);
@@ -634,6 +731,7 @@ export default function App() {
   };
 
   const handleSelectFolder = (folder: MailFolder) => {
+    setMobileDetailOpen(false);
     const canonical = resolveCanonicalFolder(folder, scopedImapFolders);
     setActiveFolder(canonical);
     setActiveRoute('inbox');
@@ -661,6 +759,7 @@ export default function App() {
   };
 
   const handleSelectDraftsView = () => {
+    setMobileDetailOpen(false);
     setSearchQuery('');
     setActiveRoute('drafts');
     if (mailService.isDesktop()) {
@@ -1189,101 +1288,139 @@ export default function App() {
     );
   }
 
+  const handleNavigateRoute = (route: AppRoute) => {
+    setMobileDetailOpen(false);
+    setSearchQuery('');
+    setActiveRoute(route);
+  };
+
+  const handleSelectMailWorkspace = () => {
+    setMobileDetailOpen(false);
+    setSearchQuery('');
+    if (activeRoute !== 'inbox' && activeRoute !== 'drafts') {
+      setActiveRoute('inbox');
+    } else if (activeRoute === 'drafts') {
+      setTagFilter(null);
+      handleSelectFolder('inbox');
+    }
+  };
+
   if (activeRoute === 'account') {
     return (
-      <AccountSettingsView
-        profile={profile}
-        accounts={accounts}
-        dataDir={dataDir}
-        portableMode={portableMode}
-        onBackToInbox={() => setActiveRoute('inbox')}
-        onUpdateProfile={handleUpdateProfile}
-        onAddAccount={handleAddAccount}
-        onDeleteAccount={handleDeleteAccount}
-        onSetDefaultAccount={(id) => {
-          setAccounts((prev) => prev.map((a) => ({ ...a, isDefault: a.id === id })));
-          void mailService.setDefaultAccount(id);
-        }}
-        onNavigate={(r) => setActiveRoute(r)}
-      />
+      <>
+        <AccountSettingsView
+          profile={profile}
+          accounts={accounts}
+          dataDir={dataDir}
+          portableMode={portableMode}
+          onBackToInbox={() => handleNavigateRoute('inbox')}
+          onUpdateProfile={handleUpdateProfile}
+          onAddAccount={handleAddAccount}
+          onDeleteAccount={handleDeleteAccount}
+          onSetDefaultAccount={(id) => {
+            setAccounts((prev) => prev.map((a) => ({ ...a, isDefault: a.id === id })));
+            void mailService.setDefaultAccount(id);
+          }}
+          onNavigate={handleNavigateRoute}
+        />
+        {shouldShowMobileBottomNav(activeRoute, false) && (
+          <MobileBottomNav
+            activeRoute={activeRoute}
+            unreadCount={inboxUnreadCount}
+            onSelectMailWorkspace={handleSelectMailWorkspace}
+            onNavigate={handleNavigateRoute}
+          />
+        )}
+      </>
     );
   }
 
   if (activeRoute === 'system-settings') {
     return (
-      <SystemSettingsView
-        emails={emails}
-        imapFolders={imapFolders}
-        filters={filters}
-        labels={computedLabels}
-        llmProfiles={llmProfiles}
-        systemSettings={systemSettings}
-        onBackToInbox={() => setActiveRoute('inbox')}
-        onNavigate={(r) => setActiveRoute(r)}
-        onToggleFilter={(id) => {
-          setFilters((prev) =>
-            prev.map((f) => (f.id === id ? { ...f, enabled: !f.enabled } : f))
-          );
-          void mailService.toggleFilterRule(id);
-        }}
-        onAddFilter={handleAddFilter}
-        onRunFilter={handleRunFilter}
-        onDeleteFilter={handleDeleteFilter}
-        onAddLabel={(name) => {
-          const newLbl: LabelItem = {
-            id: `lbl-${Date.now()}`,
-            name,
-            count: 0,
-            dotClass: 'bg-light-primary',
-          };
-          setLabels((prev) => [...prev, newLbl]);
-          void mailService.saveLabel(newLbl.id, newLbl.name, newLbl.dotClass);
-        }}
-        onRenameLabel={(id, name) => {
-          setLabels((prev) =>
-            prev.map((l) => {
-              if (l.id !== id) return l;
-              void mailService.saveLabel(l.id, name, l.dotClass);
-              return { ...l, name };
-            })
-          );
-        }}
-        onDeleteLabel={(id) => {
-          const target = labels.find((l) => l.id === id);
-          setLabels((prev) => prev.filter((l) => l.id !== id));
-          if (target) {
-            setEmails((prev) =>
-              prev.map((m) => (m.tag === target.name ? { ...m, tag: '' } : m))
+      <>
+        <SystemSettingsView
+          emails={emails}
+          imapFolders={imapFolders}
+          filters={filters}
+          labels={computedLabels}
+          llmProfiles={llmProfiles}
+          systemSettings={systemSettings}
+          onBackToInbox={() => handleNavigateRoute('inbox')}
+          onNavigate={handleNavigateRoute}
+          onToggleFilter={(id) => {
+            setFilters((prev) =>
+              prev.map((f) => (f.id === id ? { ...f, enabled: !f.enabled } : f))
             );
-            if (tagFilter === target.name) {
-              setTagFilter(null);
+            void mailService.toggleFilterRule(id);
+          }}
+          onAddFilter={handleAddFilter}
+          onRunFilter={handleRunFilter}
+          onDeleteFilter={handleDeleteFilter}
+          onAddLabel={(name) => {
+            const newLbl: LabelItem = {
+              id: `lbl-${Date.now()}`,
+              name,
+              count: 0,
+              dotClass: 'bg-light-primary',
+            };
+            setLabels((prev) => [...prev, newLbl]);
+            void mailService.saveLabel(newLbl.id, newLbl.name, newLbl.dotClass);
+          }}
+          onRenameLabel={(id, name) => {
+            setLabels((prev) =>
+              prev.map((l) => {
+                if (l.id !== id) return l;
+                void mailService.saveLabel(l.id, name, l.dotClass);
+                return { ...l, name };
+              })
+            );
+          }}
+          onDeleteLabel={(id) => {
+            const target = labels.find((l) => l.id === id);
+            setLabels((prev) => prev.filter((l) => l.id !== id));
+            if (target) {
+              setEmails((prev) =>
+                prev.map((m) => (m.tag === target.name ? { ...m, tag: '' } : m))
+              );
+              if (tagFilter === target.name) {
+                setTagFilter(null);
+              }
             }
-          }
-          void mailService.deleteLabel(id);
-        }}
-        onViewTagInInbox={(tag) => {
-          setTagFilter(tag);
-          setActiveFolder('inbox');
-          setActiveRoute('inbox');
-        }}
-        onViewFolderInInbox={(folderKey) => {
-          setTagFilter(null);
-          handleSelectFolder(folderKey);
-        }}
-        onActivateLlm={(id) => {
-          setLlmProfiles((prev) => prev.map((p) => ({ ...p, active: p.id === id })));
-          void mailService.activateLlmProfile(id);
-        }}
-        onAddLlm={(newProfile) => {
-          setLlmProfiles((prev) => [
-            newProfile,
-            ...prev.map((p) => ({ ...p, active: false })),
-          ]);
-          void mailService.saveLlmProfile(newProfile);
-        }}
-        onUpdateSystemSettings={handleUpdateSystemSettings}
-        onClearCache={handleClearCache}
-      />
+            void mailService.deleteLabel(id);
+          }}
+          onViewTagInInbox={(tag) => {
+            setTagFilter(tag);
+            setActiveFolder('inbox');
+            setMobileDetailOpen(false);
+            setActiveRoute('inbox');
+          }}
+          onViewFolderInInbox={(folderKey) => {
+            setTagFilter(null);
+            handleSelectFolder(folderKey);
+          }}
+          onActivateLlm={(id) => {
+            setLlmProfiles((prev) => prev.map((p) => ({ ...p, active: p.id === id })));
+            void mailService.activateLlmProfile(id);
+          }}
+          onAddLlm={(newProfile) => {
+            setLlmProfiles((prev) => [
+              newProfile,
+              ...prev.map((p) => ({ ...p, active: false })),
+            ]);
+            void mailService.saveLlmProfile(newProfile);
+          }}
+          onUpdateSystemSettings={handleUpdateSystemSettings}
+          onClearCache={handleClearCache}
+        />
+        {shouldShowMobileBottomNav(activeRoute, false) && (
+          <MobileBottomNav
+            activeRoute={activeRoute}
+            unreadCount={inboxUnreadCount}
+            onSelectMailWorkspace={handleSelectMailWorkspace}
+            onNavigate={handleNavigateRoute}
+          />
+        )}
+      </>
     );
   }
 
@@ -1305,46 +1442,43 @@ export default function App() {
       ? '搜索草稿收件人、主题或正文...'
       : activeRoute === 'contacts'
       ? '搜索联系人姓名、拼音首字母、邮箱或附件...'
-      : '搜索发件人、主题或关键词...';
+      : '搜索发件人、主题、正文或附件...';
 
   const isSplitPaneRoute =
     activeRoute === 'inbox' || activeRoute === 'drafts' || activeRoute === 'contacts';
+
+  const showBottomNav = shouldShowMobileBottomNav(activeRoute, mobileDetailOpen);
 
   return (
     <div
       className={
         isSplitPaneRoute
-          ? 'h-screen w-full overflow-hidden bg-light-surface flex flex-col px-6 py-4 gap-4'
-          : 'min-h-screen w-full bg-light-surface flex flex-col px-6 py-4 gap-5'
+          ? `h-[100dvh] w-full overflow-hidden bg-light-surface flex flex-col ${
+              mobileDetailOpen
+                ? 'p-0 md:px-6 md:py-4 gap-0 md:gap-4'
+                : 'px-3 pt-2.5 pb-0 md:px-6 md:py-4 gap-2.5 md:gap-4 pt-safe'
+            }`
+          : 'min-h-[100dvh] w-full bg-light-surface flex flex-col px-3 py-3 md:px-6 md:py-4 gap-4 md:gap-5 pt-safe'
       }
     >
-      <AppHeader
-        activeRoute={activeRoute}
-        unreadCount={inboxUnreadCount}
-        searchQuery={searchQuery}
-        searchPlaceholder={searchPlaceholder}
-        userInitial={profile.initial}
-        userName={profile.name}
-        userEmail={activeScopeAccount?.email || defaultAccount?.email || profile.primaryEmail}
-        syncing={syncing}
-        lastSyncText={lastSyncText}
-        onSyncNow={() => void handleSyncNow()}
-        onSelectMailWorkspace={() => {
-          setSearchQuery('');
-          if (activeRoute !== 'inbox' && activeRoute !== 'drafts') {
-            setActiveRoute('inbox');
-          } else if (activeRoute === 'drafts') {
-            setTagFilter(null);
-            handleSelectFolder('inbox');
-          }
-        }}
-        onNavigate={(route) => {
-          setSearchQuery('');
-          setActiveRoute(route);
-        }}
-        onSearchChange={setSearchQuery}
-        onCompose={() => openCompose(null)}
-      />
+      <div className={mobileDetailOpen ? 'hidden md:block shrink-0' : 'shrink-0'}>
+        <AppHeader
+          activeRoute={activeRoute}
+          unreadCount={inboxUnreadCount}
+          searchQuery={searchQuery}
+          searchPlaceholder={searchPlaceholder}
+          userInitial={profile.initial}
+          userName={profile.name}
+          userEmail={activeScopeAccount?.email || defaultAccount?.email || profile.primaryEmail}
+          syncing={syncing}
+          lastSyncText={lastSyncText}
+          onSyncNow={() => void handleSyncNow()}
+          onSelectMailWorkspace={handleSelectMailWorkspace}
+          onNavigate={handleNavigateRoute}
+          onSearchChange={setSearchQuery}
+          onCompose={() => openCompose(null)}
+        />
+      </div>
 
       {activeRoute === 'inbox' && (
         <MainInboxView
@@ -1365,6 +1499,7 @@ export default function App() {
           canSyncActiveFolder={activeSystemImapFolders.length > 0}
           activeEmailId={activeEmailId}
           searchQuery={searchQuery}
+          onClearSearch={() => setSearchQuery('')}
           tagFilter={tagFilter}
           activeLlm={activeLlm}
           translationTargetLang={systemSettings.translationTargetLang || 'auto'}
@@ -1428,8 +1563,11 @@ export default function App() {
           onChangeTag={handleChangeTag}
           onSendQuickReply={handleSendQuickReply}
           onForwardEmail={(prefill) => openCompose(prefill)}
-          onOpenAiSettings={() => setActiveRoute('system-settings')}
+          onOpenAiSettings={() => handleNavigateRoute('system-settings')}
           onFetchEmailHtml={handleFetchEmailHtml}
+          mobileDetailOpen={mobileDetailOpen}
+          onOpenMobileDetail={openMobileDetail}
+          onCloseMobileDetail={closeMobileDetail}
         />
       )}
 
@@ -1472,6 +1610,9 @@ export default function App() {
           }
           onDeleteDraft={(draft) => void handleDeleteUnifiedDraft(draft)}
           onNewCompose={() => openCompose(null)}
+          mobileDetailOpen={mobileDetailOpen}
+          onOpenMobileDetail={openMobileDetail}
+          onCloseMobileDetail={closeMobileDetail}
         />
       )}
 
@@ -1496,7 +1637,10 @@ export default function App() {
             }
           }}
           onComposeToContact={(prefill) => openCompose(prefill)}
-          onOpenEmailInInbox={handleOpenEmailInInbox}
+          onOpenEmailInInbox={(emailId) => {
+            handleOpenEmailInInbox(emailId);
+            if (emailId) openMobileDetail();
+          }}
           onDownloadContactAttachment={handleDownloadContactAttachment}
           onSyncCardDav={async (input) => {
             const res = await mailService.syncCardDavContacts(input);
@@ -1512,6 +1656,13 @@ export default function App() {
             }
             return res;
           }}
+          onImportContactsText={async (content, fileName) => {
+            const res = await mailService.importContactsText(content, fileName);
+            if (res && mailService.isDesktop()) {
+              await refreshFromSqlite();
+            }
+            return res;
+          }}
           onImportContactsLocalFallback={(imported) => {
             setDirectoryContacts((prev) => {
               const map = new Map<string, DirectoryContact>();
@@ -1520,6 +1671,18 @@ export default function App() {
               return Array.from(map.values());
             });
           }}
+          mobileDetailOpen={mobileDetailOpen}
+          onOpenMobileDetail={openMobileDetail}
+          onCloseMobileDetail={closeMobileDetail}
+        />
+      )}
+
+      {showBottomNav && (
+        <MobileBottomNav
+          activeRoute={activeRoute}
+          unreadCount={inboxUnreadCount}
+          onSelectMailWorkspace={handleSelectMailWorkspace}
+          onNavigate={handleNavigateRoute}
         />
       )}
     </div>

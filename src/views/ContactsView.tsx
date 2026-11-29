@@ -23,7 +23,11 @@ interface ContactsViewProps {
   onDownloadContactAttachment: (att: ContactAttachment) => Promise<string>;
   onSyncCardDav: (input: CardDavConfigInput) => Promise<ContactSyncResult>;
   onImportContactsDesktop: () => Promise<ContactSyncResult | null>;
+  onImportContactsText?: (content: string, fileName: string) => Promise<ContactSyncResult | null>;
   onImportContactsLocalFallback: (imported: DirectoryContact[], fileName: string) => void;
+  mobileDetailOpen?: boolean;
+  onOpenMobileDetail?: () => void;
+  onCloseMobileDetail?: () => void;
 }
 
 type ContactGroup = 'all' | 'starred' | 'team' | 'partner';
@@ -38,7 +42,11 @@ export const ContactsView: React.FC<ContactsViewProps> = ({
   onDownloadContactAttachment,
   onSyncCardDav,
   onImportContactsDesktop,
+  onImportContactsText,
   onImportContactsLocalFallback,
+  mobileDetailOpen = false,
+  onOpenMobileDetail,
+  onCloseMobileDetail,
 }) => {
   const [activeContactId, setActiveContactId] = useState(contacts[0]?.id || '');
   const [currentGroup, setCurrentGroup] = useState<ContactGroup>('all');
@@ -136,7 +144,7 @@ export const ContactsView: React.FC<ContactsViewProps> = ({
 
   const handleImportFileClick = async () => {
     if (importingFile) return;
-    if (mailService.isDesktop()) {
+    if (mailService.isDesktop() && !mailService.isMobileNative()) {
       setImportingFile(true);
       try {
         const res = await onImportContactsDesktop();
@@ -157,8 +165,20 @@ export const ContactsView: React.FC<ContactsViewProps> = ({
     const file = e.target.files?.[0];
     if (!file) return;
     const reader = new FileReader();
-    reader.onload = () => {
+    reader.onload = async () => {
       const text = typeof reader.result === 'string' ? reader.result : '';
+      if (mailService.isMobileNative() && onImportContactsText) {
+        setImportingFile(true);
+        try {
+          const res = await onImportContactsText(text, file.name);
+          if (res) showSyncToast(res.message);
+        } catch (err) {
+          showSyncToast(`导入失败：${String(err)}`);
+        } finally {
+          setImportingFile(false);
+        }
+        return;
+      }
       const parsed = parseClientContactsFile(text, file.name);
       if (parsed.length === 0) {
         showSyncToast('未解析到有效联系人邮箱，请检查 VCF/CSV 格式');
@@ -175,7 +195,7 @@ export const ContactsView: React.FC<ContactsViewProps> = ({
     CARDDAV_PRESETS.find((p) => p.id === selectedPresetId) || CARDDAV_PRESETS[0];
 
   return (
-    <main className="flex-1 min-h-0 flex flex-col lg:flex-row gap-5 overflow-hidden">
+    <main className="flex-1 min-h-0 flex flex-col md:flex-row gap-4 lg:gap-5 overflow-hidden">
       <input
         ref={fileInputRef}
         type="file"
@@ -187,7 +207,9 @@ export const ContactsView: React.FC<ContactsViewProps> = ({
       {/* Left Column: Contacts Stream */}
       <section
         aria-label="联系人列表"
-        className="w-full lg:w-[390px] xl:w-[440px] 2xl:w-[480px] shrink-0 flex flex-col gap-3 min-h-0 h-full"
+        className={`${
+          mobileDetailOpen ? 'hidden md:flex' : 'flex'
+        } w-full md:w-[320px] lg:w-[390px] xl:w-[440px] 2xl:w-[480px] shrink-0 flex-col gap-2.5 md:gap-3 min-h-0 h-full`}
       >
         <div className="shrink-0 flex flex-col gap-2.5 px-1">
           <div className="flex items-center justify-between gap-2">
@@ -263,7 +285,7 @@ export const ContactsView: React.FC<ContactsViewProps> = ({
         </div>
 
         <ul
-          className="flex-1 min-h-0 overflow-y-auto pr-1.5 linen-scroll flex flex-col gap-1.5"
+          className="flex-1 min-h-0 overflow-y-auto pr-0.5 md:pr-1.5 pb-16 md:pb-0 linen-scroll flex flex-col gap-1.5"
           role="listbox"
           aria-label="联系人列表"
         >
@@ -286,7 +308,10 @@ export const ContactsView: React.FC<ContactsViewProps> = ({
                   key={c.id}
                   role="option"
                   aria-selected={isActive}
-                  onClick={() => setActiveContactId(c.id)}
+                  onClick={() => {
+                    setActiveContactId(c.id);
+                    onOpenMobileDetail?.();
+                  }}
                   className={`contact-row flex items-center justify-between gap-gutter-md p-gutter-md rounded-lg cursor-pointer transition-colors duration-state-change ${
                     isActive
                       ? 'bg-light-surface-container-lowest shadow-[0_4px_16px_-4px_rgba(35,25,20,0.06)]'
@@ -341,20 +366,72 @@ export const ContactsView: React.FC<ContactsViewProps> = ({
       {/* Right Column: Contact Detail & Attachment History Hub */}
       <article
         aria-label="联系人往来附件中心"
-        className="flex-1 min-w-0 h-full min-h-0 bg-light-surface-container-lowest rounded-xl p-7 shadow-[0_12px_36px_-8px_rgba(35,25,20,0.07)] flex flex-col gap-5 overflow-hidden"
+        className={`${
+          mobileDetailOpen ? 'flex' : 'hidden md:flex'
+        } flex-1 min-w-0 h-full min-h-0 bg-light-surface-container-lowest rounded-none md:rounded-xl p-4 md:p-7 shadow-[0_12px_36px_-8px_rgba(35,25,20,0.07)] flex-col gap-4 md:gap-5 overflow-hidden`}
       >
         {activeContact ? (
           <>
+            {/* Mobile Sticky Back Row (< md) */}
+            <div className="flex md:hidden items-center justify-between gap-2 -mx-2 -mt-1 pb-2 border-b border-light-surface-container-high pt-safe">
+              <button
+                type="button"
+                onClick={() => onCloseMobileDetail?.()}
+                aria-label="返回联系人列表"
+                className="inline-flex items-center gap-1 min-h-[44px] px-2.5 rounded-full text-light-on-surface active:bg-light-surface-container-low font-label text-label-lg whitespace-nowrap cursor-pointer"
+              >
+                <span className="material-symbols-outlined text-title-lg" aria-hidden="true">
+                  arrow_back
+                </span>
+                <span>返回</span>
+              </button>
+              <div className="flex items-center gap-1.5 shrink-0">
+                <button
+                  type="button"
+                  onClick={() => onToggleStarContact(activeContact)}
+                  aria-label="星标联系人"
+                  className={`inline-flex items-center justify-center w-11 h-11 rounded-full active:bg-light-surface-container transition-colors duration-state-change cursor-pointer ${
+                    activeContact.starred ? 'text-light-primary' : 'text-light-on-surface-variant'
+                  }`}
+                >
+                  <span
+                    className={`material-symbols-outlined text-title-lg ${
+                      activeContact.starred ? 'material-symbols-filled' : ''
+                    }`}
+                    aria-hidden="true"
+                  >
+                    star
+                  </span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() =>
+                    onComposeToContact({
+                      recipients: [activeContact.email],
+                      subject: '',
+                      body: `${activeContact.name}，你好：\n\n`,
+                    })
+                  }
+                  className="inline-flex items-center gap-1 min-h-[40px] px-3.5 rounded-full bg-light-primary text-light-on-primary font-label text-label-md whitespace-nowrap cursor-pointer"
+                >
+                  <span className="material-symbols-outlined text-title-md" aria-hidden="true">
+                    send
+                  </span>
+                  <span>发邮件</span>
+                </button>
+              </div>
+            </div>
+
             {/* Contact Identity Header */}
-            <div className="flex items-center justify-between gap-gutter-md">
-              <div className="flex items-center gap-gutter-md min-w-0">
+            <div className="flex flex-wrap items-center justify-between gap-gutter-md">
+              <div className="flex items-center gap-gutter-md min-w-0 flex-1">
                 <Avatar
                   src={activeContact.avatarImg}
                   initials={activeContact.initials}
                   alt={activeContact.name}
                   size="lg"
                 />
-                <div className="flex flex-col gap-gutter-xs min-w-0">
+                <div className="flex flex-col gap-gutter-xs min-w-0 flex-1">
                   <div className="flex items-center gap-gutter-sm flex-wrap">
                     <h2 className="font-headline text-headline-md text-light-on-surface truncate">
                       {activeContact.name}
@@ -369,7 +446,7 @@ export const ContactsView: React.FC<ContactsViewProps> = ({
                 </div>
               </div>
 
-              <div className="flex items-center gap-gutter-xs shrink-0">
+              <div className="hidden md:flex items-center gap-gutter-xs shrink-0">
                 <button
                   type="button"
                   onClick={() => onToggleStarContact(activeContact)}
@@ -396,7 +473,7 @@ export const ContactsView: React.FC<ContactsViewProps> = ({
                       body: `${activeContact.name}，你好：\n\n`,
                     })
                   }
-                  className="inline-flex items-center justify-center gap-gutter-xs px-gutter-md py-gutter-sm rounded-full bg-light-primary text-light-on-primary hover:bg-light-primary-container transition-colors duration-state-change cursor-pointer"
+                  className="inline-flex items-center justify-center gap-gutter-xs px-gutter-md py-gutter-sm rounded-full bg-light-primary text-light-on-primary hover:bg-light-primary-container transition-colors duration-state-change whitespace-nowrap cursor-pointer"
                 >
                   <span className="material-symbols-outlined text-title-md" aria-hidden="true">
                     send
@@ -407,14 +484,14 @@ export const ContactsView: React.FC<ContactsViewProps> = ({
             </div>
 
             {/* View Switcher Tabs */}
-            <div className="flex items-center justify-between gap-gutter-md border-b border-light-surface-container-high pb-gutter-sm">
+            <div className="flex flex-wrap items-center justify-between gap-2 border-b border-light-surface-container-high pb-gutter-sm">
               <div className="flex items-center gap-gutter-xs" role="tablist" aria-label="往来内容视图">
                 <button
                   role="tab"
                   aria-selected={currentTab === 'attachments'}
                   type="button"
                   onClick={() => setCurrentTab('attachments')}
-                  className={`px-gutter-md py-gutter-xs rounded-full font-label text-label-md transition-colors duration-state-change cursor-pointer ${
+                  className={`px-3.5 sm:px-gutter-md py-1.5 rounded-full font-label text-label-md whitespace-nowrap transition-colors duration-state-change cursor-pointer ${
                     currentTab === 'attachments'
                       ? 'bg-light-surface-container-highest text-light-on-surface'
                       : 'text-light-on-surface-variant hover:bg-light-surface-container-low'
@@ -427,7 +504,7 @@ export const ContactsView: React.FC<ContactsViewProps> = ({
                   aria-selected={currentTab === 'threads'}
                   type="button"
                   onClick={() => setCurrentTab('threads')}
-                  className={`px-gutter-md py-gutter-xs rounded-full font-label text-label-md transition-colors duration-state-change cursor-pointer ${
+                  className={`px-3.5 sm:px-gutter-md py-1.5 rounded-full font-label text-label-md whitespace-nowrap transition-colors duration-state-change cursor-pointer ${
                     currentTab === 'threads'
                       ? 'bg-light-surface-container-highest text-light-on-surface'
                       : 'text-light-on-surface-variant hover:bg-light-surface-container-low'
@@ -443,7 +520,7 @@ export const ContactsView: React.FC<ContactsViewProps> = ({
                     {downloadToast}
                   </span>
                 )}
-                <span className="font-mono text-mono-sm text-light-on-surface-variant tabular-nums">
+                <span className="font-mono text-mono-sm text-light-on-surface-variant tabular-nums whitespace-nowrap">
                   最近往来：{activeContact.lastActive}
                 </span>
               </div>
@@ -463,24 +540,24 @@ export const ContactsView: React.FC<ContactsViewProps> = ({
                   activeContact.attachments.map((att, idx) => (
                     <div
                       key={`${att.name}-${idx}`}
-                      className="group flex items-center justify-between gap-gutter-md p-gutter-md rounded-lg bg-light-surface-container-low/70 hover:bg-light-surface-container-low transition-colors duration-state-change"
+                      className="group flex items-center justify-between gap-3 p-3.5 sm:p-gutter-md rounded-lg bg-light-surface-container-low/70 hover:bg-light-surface-container-low transition-colors duration-state-change min-w-0"
                     >
-                      <div className="flex items-center gap-gutter-md min-w-0">
+                      <div className="flex items-center gap-3 sm:gap-gutter-md min-w-0 flex-1">
                         <span className="inline-flex items-center justify-center w-10 h-10 rounded-lg bg-light-surface-container-lowest text-light-primary shrink-0">
                           <span className="material-symbols-outlined text-title-lg" aria-hidden="true">
                             {att.icon}
                           </span>
                         </span>
-                        <div className="flex flex-col min-w-0">
+                        <div className="flex flex-col gap-0.5 min-w-0 flex-1">
                           <span className="font-title text-title-md text-light-on-surface truncate">
                             {att.name}
                           </span>
-                          <div className="flex items-center gap-gutter-sm font-body text-body-sm text-light-on-surface-variant">
-                            <span>{att.dir}</span>
+                          <div className="flex flex-wrap items-center gap-x-1.5 gap-y-0.5 font-body text-body-sm text-light-on-surface-variant">
+                            <span className="whitespace-nowrap">{att.dir}</span>
                             <span aria-hidden="true">·</span>
-                            <span className="font-mono text-mono-sm tabular-nums">{att.size}</span>
+                            <span className="font-mono text-mono-sm tabular-nums whitespace-nowrap">{att.size}</span>
                             <span aria-hidden="true">·</span>
-                            <span className="tabular-nums">{att.date}</span>
+                            <span className="tabular-nums whitespace-nowrap">{att.date}</span>
                           </div>
                         </div>
                       </div>

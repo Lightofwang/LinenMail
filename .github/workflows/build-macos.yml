@@ -1,0 +1,108 @@
+name: Build macOS DMG (LinenMail)
+
+on:
+  push:
+    branches:
+      - main
+      - master
+    tags:
+      - "v*"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build-macos:
+    name: Build macOS Universal DMG (Apple Silicon + Intel, Ad-Hoc Signed)
+    runs-on: macos-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - name: Sync app version from Git tag
+        run: node scripts/sync-version.mjs
+
+      - name: Setup Rust stable toolchain (Apple Silicon + Intel)
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-apple-darwin,x86_64-apple-darwin
+
+      - name: Ensure Cargo.lock exists
+        run: |
+          if [ ! -f "src-tauri/Cargo.lock" ]; then
+            cargo generate-lockfile --manifest-path src-tauri/Cargo.toml
+          fi
+
+      - name: Rust build cache
+        uses: swatinem/rust-cache@v2
+        with:
+          workspaces: "./src-tauri -> target"
+
+      - name: Install frontend dependencies
+        run: npm install
+
+      - name: Build Tauri macOS Universal App Bundle
+        run: npx tauri build --bundles app --target universal-apple-darwin
+
+      - name: Ad-Hoc Sign App Bundle & Package macOS DMG
+        run: |
+          set -euo pipefail
+          APP_PATH="src-tauri/target/universal-apple-darwin/release/bundle/macos/LinenMail.app"
+          if [ ! -d "$APP_PATH" ]; then
+            echo "App bundle not found: $APP_PATH"
+            exit 1
+          fi
+
+          # Apply free ad-hoc code signature (required on Apple Silicon without paid Apple Developer ID)
+          codesign --force --deep --sign - "$APP_PATH"
+          codesign --verify --deep --strict --verbose=2 "$APP_PATH"
+
+          APP_VERSION=$(node -p "require('./src-tauri/tauri.conf.json').version")
+          rm -rf dmg-staging release-assets
+          mkdir -p dmg-staging release-assets
+
+          cp -R "$APP_PATH" dmg-staging/
+          ln -s /Applications dmg-staging/Applications
+
+          cat <<'EOF' | sed 's/^          //' > "dmg-staging/首次打开说明.txt"
+          素笺 LinenMail（macOS 免付费签名版）安装说明：
+
+          1. 将 LinenMail.app 拖入右侧的 Applications（应用程序）文件夹。
+          2. 首次打开若系统提示“无法验证开发者”或“已损坏”，请打开 macOS「终端」执行以下命令一次即可永久正常打开：
+
+             xattr -cr /Applications/LinenMail.app
+
+          （或在「系统设置 → 隐私与安全性」底部点击「仍要打开」）
+          EOF
+
+          DMG_OUT="release-assets/LinenMail_${APP_VERSION}_universal.dmg"
+          hdiutil create \
+            -volname "LinenMail" \
+            -srcfolder dmg-staging \
+            -ov \
+            -format UDZO \
+            "$DMG_OUT"
+
+          ls -lh release-assets
+
+      - name: Upload macOS DMG Artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: LinenMail-macOS-Universal
+          path: release-assets/*.dmg
+          retention-days: 30
+
+      - name: Attach macOS DMG to GitHub Release (on v* tag)
+        if: startsWith(github.ref, 'refs/tags/v')
+        uses: softprops/action-gh-release@v2
+        with:
+          files: release-assets/*.dmg
+          generate_release_notes: true
+          draft: false

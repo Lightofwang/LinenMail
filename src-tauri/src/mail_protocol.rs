@@ -7,12 +7,94 @@ use lettre::message::{header::ContentType, Attachment, Mailbox, MultiPart, Singl
 use lettre::transport::smtp::authentication::Credentials;
 use lettre::{Message, SmtpTransport, Transport};
 use mail_parser::{MessageParser, MimeHeaders};
-use native_tls::TlsConnector;
+use rustls::pki_types::ServerName;
+use rustls::{ClientConfig, ClientConnection, RootCertStore, StreamOwned};
 use std::fs;
+use std::net::{TcpStream, ToSocketAddrs};
 use std::path::Path;
-use std::sync::Mutex;
-use std::time::Instant;
+use std::sync::{Arc, Mutex, OnceLock};
+use std::time::{Duration, Instant};
 use uuid::Uuid;
+
+type ImapTlsStream = StreamOwned<ClientConnection, TcpStream>;
+
+fn imap_tls_config() -> Arc<ClientConfig> {
+    static CONFIG: OnceLock<Arc<ClientConfig>> = OnceLock::new();
+    Arc::clone(CONFIG.get_or_init(|| {
+        let mut root_store = RootCertStore::empty();
+        root_store.extend(webpki_roots::TLS_SERVER_ROOTS.iter().cloned());
+        let cfg = ClientConfig::builder()
+            .with_root_certificates(root_store)
+            .with_no_client_auth();
+        Arc::new(cfg)
+    }))
+}
+
+fn connect_imap_tls(host: &str, port: u16) -> Result<imap::Client<ImapTlsStream>, String> {
+    let addrs: Vec<_> = (host, port)
+        .to_socket_addrs()
+        .map_err(|e| format!("解析服务器 {} 失败: {}", host, e))?
+        .collect();
+    if addrs.is_empty() {
+        return Err(format!("未解析到服务器 {} 的网络地址", host));
+    }
+    let mut last_err = None;
+    let mut tcp_opt = None;
+    for addr in addrs {
+        match TcpStream::connect_timeout(&addr, Duration::from_secs(15)) {
+            Ok(stream) => {
+                tcp_opt = Some(stream);
+                break;
+            }
+            Err(e) => {
+                last_err = Some(e);
+            }
+        }
+    }
+    let tcp = tcp_opt.ok_or_else(|| {
+        format!(
+            "无法连接 IMAP {}:{} ({})",
+            host,
+            port,
+            last_err
+                .map(|e| e.to_string())
+                .unwrap_or_else(|| "连接超时".into())
+        )
+    })?;
+    let _ = tcp.set_read_timeout(Some(Duration::from_secs(30)));
+    let _ = tcp.set_write_timeout(Some(Duration::from_secs(30)));
+
+    let server_name = ServerName::try_from(host.to_string())
+        .map_err(|_| format!("无效的 IMAP 服务器主机名: {}", host))?;
+    let conn = ClientConnection::new(imap_tls_config(), server_name)
+        .map_err(|e| format!("TLS 初始化失败: {}", e))?;
+    let tls_stream = StreamOwned::new(conn, tcp);
+    let mut client = imap::Client::new(tls_stream);
+    client
+        .read_greeting()
+        .map_err(|e| format!("无法连接 IMAP {}:{} ({})", host, port, e))?;
+    Ok(client)
+}
+
+/// Connects via TLS, authenticates with IMAP LOGIN, and sends RFC 2971 IMAP ID.
+/// NetEase mail servers (163.com / 126.com / yeah.net / 188.com) require an ID
+/// command immediately after LOGIN before any SELECT/EXAMINE, otherwise they
+/// reject with `NO SELECT Unsafe Login. Please contact kefu@188.com for help`.
+fn login_imap_session(
+    host: &str,
+    port: u16,
+    email: &str,
+    auth_code: &str,
+) -> Result<imap::Session<ImapTlsStream>, String> {
+    let client = connect_imap_tls(host, port)?;
+    let mut session = client
+        .login(email, auth_code)
+        .map_err(|(e, _)| format!("账户 {} IMAP 登录失败: {}", email, e))?;
+    let _ = session.run_command_and_read_response(
+        r#"ID ("name" "LinenMail" "version" "1.0.1" "vendor" "LinenMail" "support-email" "support@linenmail.cn")"#,
+    );
+    Ok(session)
+}
 
 pub fn test_connection_blocking(input: &TestConnectionInput) -> TestConnectionResult {
     let start = Instant::now();
@@ -31,16 +113,13 @@ pub fn test_connection_blocking(input: &TestConnectionInput) -> TestConnectionRe
         };
     }
 
-    // 1. Test IMAP TLS login
+    // 1. Test IMAP TLS login + RFC 2971 ID + INBOX access
     let imap_res = (|| -> Result<(), String> {
-        let tls = TlsConnector::builder()
-            .build()
-            .map_err(|e| format!("TLS 初始化失败: {}", e))?;
-        let client = imap::connect((imap_host, input.imap_port), imap_host, &tls)
-            .map_err(|e| format!("无法连接 IMAP {}:{} ({})", imap_host, input.imap_port, e))?;
-        let mut session = client
-            .login(email, auth)
-            .map_err(|(e, _)| format!("IMAP 认证失败，请核对邮箱授权码 ({})", e))?;
+        let mut session = login_imap_session(imap_host, input.imap_port, email, auth)
+            .map_err(|e| format!("IMAP 认证失败，请核对邮箱授权码 ({})", e))?;
+        session
+            .select("INBOX")
+            .map_err(|e| format!("IMAP 登录成功但打开收件箱失败 ({})", e))?;
         let _ = session.logout();
         Ok(())
     })();
@@ -121,14 +200,7 @@ pub fn sync_account_blocking(
 
     let is_initial_sync = rec.last_uid == 0;
 
-    let tls = TlsConnector::builder()
-        .build()
-        .map_err(|e| format!("TLS 初始化失败: {}", e))?;
-    let client = imap::connect((host, port), host, &tls)
-        .map_err(|e| format!("连接 {} 失败: {}", host, e))?;
-    let mut session = client
-        .login(&rec.account.email, &rec.auth_code)
-        .map_err(|(e, _)| format!("账户 {} IMAP 登录失败: {}", rec.account.email, e))?;
+    let mut session = login_imap_session(host, port, &rec.account.email, &rec.auth_code)?;
 
     // Discover all user-created & system IMAP folders on every sync
     let _ = discover_imap_folders_in_session(&mut session, db_mutex, rec);
@@ -246,14 +318,7 @@ pub fn refresh_imap_folders_blocking(
     if host.is_empty() || rec.auth_code.is_empty() {
         return Ok(vec![]);
     }
-    let tls = TlsConnector::builder()
-        .build()
-        .map_err(|e| format!("TLS 初始化失败: {}", e))?;
-    let client = imap::connect((host, port), host, &tls)
-        .map_err(|e| format!("连接 {} 失败: {}", host, e))?;
-    let mut session = client
-        .login(&rec.account.email, &rec.auth_code)
-        .map_err(|(e, _)| format!("账户 {} IMAP 登录失败: {}", rec.account.email, e))?;
+    let mut session = login_imap_session(host, port, &rec.account.email, &rec.auth_code)?;
 
     let res = discover_imap_folders_in_session(&mut session, db_mutex, rec);
     let _ = session.logout();
@@ -281,14 +346,7 @@ pub fn create_imap_folder_blocking(
         return Err("请先配置并连接邮箱账户后再创建文件夹".into());
     }
 
-    let tls = TlsConnector::builder()
-        .build()
-        .map_err(|e| format!("TLS 初始化失败: {}", e))?;
-    let client = imap::connect((host, port), host, &tls)
-        .map_err(|e| format!("连接 {} 失败: {}", host, e))?;
-    let mut session = client
-        .login(&rec.account.email, &rec.auth_code)
-        .map_err(|(e, _)| format!("账户 {} IMAP 登录失败: {}", rec.account.email, e))?;
+    let mut session = login_imap_session(host, port, &rec.account.email, &rec.auth_code)?;
 
     // Inspect existing server hierarchy to match QQ/Exmail ("其他文件夹/") or INBOX prefix conventions
     let mut delimiter = "/".to_string();
@@ -395,14 +453,7 @@ pub fn move_email_to_folder_blocking(
         return Ok(());
     }
 
-    let tls = TlsConnector::builder()
-        .build()
-        .map_err(|e| format!("TLS 初始化失败: {}", e))?;
-    let client = imap::connect((host, port), host, &tls)
-        .map_err(|e| format!("连接 {} 失败: {}", host, e))?;
-    let mut session = client
-        .login(&rec.account.email, &rec.auth_code)
-        .map_err(|(e, _)| format!("账户 {} IMAP 登录失败: {}", rec.account.email, e))?;
+    let mut session = login_imap_session(host, port, &rec.account.email, &rec.auth_code)?;
 
     session
         .select(source_mailbox)
@@ -443,14 +494,7 @@ pub fn move_emails_to_folder_batch_blocking(
         return Ok(());
     }
 
-    let tls = TlsConnector::builder()
-        .build()
-        .map_err(|e| format!("TLS 初始化失败: {}", e))?;
-    let client = imap::connect((host, port), host, &tls)
-        .map_err(|e| format!("连接 {} 失败: {}", host, e))?;
-    let mut session = client
-        .login(&rec.account.email, &rec.auth_code)
-        .map_err(|(e, _)| format!("账户 {} IMAP 登录失败: {}", rec.account.email, e))?;
+    let mut session = login_imap_session(host, port, &rec.account.email, &rec.auth_code)?;
 
     for (src_mbx, uids) in by_source {
         if session.select(src_mbx).is_err() {
@@ -487,14 +531,7 @@ pub fn sync_imap_folder_blocking(
 
     let is_initial = folder.last_uid == 0;
 
-    let tls = TlsConnector::builder()
-        .build()
-        .map_err(|e| format!("TLS 初始化失败: {}", e))?;
-    let client = imap::connect((host, port), host, &tls)
-        .map_err(|e| format!("连接 {} 失败: {}", host, e))?;
-    let mut session = client
-        .login(&rec.account.email, &rec.auth_code)
-        .map_err(|(e, _)| format!("账户 {} IMAP 登录失败: {}", rec.account.email, e))?;
+    let mut session = login_imap_session(host, port, &rec.account.email, &rec.auth_code)?;
 
     session
         .select(&folder.raw_name)
@@ -655,14 +692,7 @@ pub fn load_older_emails_blocking(
         return Ok((0, false));
     }
 
-    let tls = TlsConnector::builder()
-        .build()
-        .map_err(|e| format!("TLS 初始化失败: {}", e))?;
-    let client = imap::connect((host, port), host, &tls)
-        .map_err(|e| format!("连接 {} 失败: {}", host, e))?;
-    let mut session = client
-        .login(&rec.account.email, &rec.auth_code)
-        .map_err(|(e, _)| format!("账户 {} IMAP 登录失败: {}", rec.account.email, e))?;
+    let mut session = login_imap_session(host, port, &rec.account.email, &rec.auth_code)?;
 
     session
         .select(mailbox_name)
@@ -1011,11 +1041,7 @@ pub fn sync_flag_to_imap_blocking(
     if host.is_empty() || rec.auth_code.is_empty() {
         return Ok(());
     }
-    let tls = TlsConnector::builder().build().map_err(|e| e.to_string())?;
-    let client = imap::connect((host, port), host, &tls).map_err(|e| e.to_string())?;
-    let mut session = client
-        .login(&rec.account.email, &rec.auth_code)
-        .map_err(|(e, _)| e.to_string())?;
+    let mut session = login_imap_session(host, port, &rec.account.email, &rec.auth_code)?;
     session.select(mailbox_name).map_err(|e| e.to_string())?;
     let _ = session.uid_store(remote_uid.to_string(), flag_cmd);
     let _ = session.logout();
@@ -1033,11 +1059,7 @@ pub fn expunge_email_from_imap_blocking(
     if host.is_empty() || rec.auth_code.is_empty() {
         return Ok(());
     }
-    let tls = TlsConnector::builder().build().map_err(|e| e.to_string())?;
-    let client = imap::connect((host, port), host, &tls).map_err(|e| e.to_string())?;
-    let mut session = client
-        .login(&rec.account.email, &rec.auth_code)
-        .map_err(|(e, _)| e.to_string())?;
+    let mut session = login_imap_session(host, port, &rec.account.email, &rec.auth_code)?;
     session.select(mailbox_name).map_err(|e| e.to_string())?;
     let _ = session.uid_store(remote_uid.to_string(), "+FLAGS.SILENT (\\Deleted)");
     let _ = session.expunge();
@@ -1062,11 +1084,7 @@ pub fn expunge_emails_batch_blocking(
     for (uid, mbx) in items {
         by_mailbox.entry(mbx.as_str()).or_default().push(*uid);
     }
-    let tls = TlsConnector::builder().build().map_err(|e| e.to_string())?;
-    let client = imap::connect((host, port), host, &tls).map_err(|e| e.to_string())?;
-    let mut session = client
-        .login(&rec.account.email, &rec.auth_code)
-        .map_err(|(e, _)| e.to_string())?;
+    let mut session = login_imap_session(host, port, &rec.account.email, &rec.auth_code)?;
     for (mbx, uids) in by_mailbox {
         if session.select(mbx).is_err() {
             continue;
@@ -1096,11 +1114,7 @@ pub fn refetch_attachment_blocking(
     if host.is_empty() || rec.auth_code.is_empty() {
         return Err("账户缺少 IMAP 凭证，无法重新拉取附件".into());
     }
-    let tls = TlsConnector::builder().build().map_err(|e| e.to_string())?;
-    let client = imap::connect((host, port), host, &tls).map_err(|e| format!("连接 IMAP 失败: {}", e))?;
-    let mut session = client
-        .login(&rec.account.email, &rec.auth_code)
-        .map_err(|(e, _)| format!("IMAP 认证失败: {}", e))?;
+    let mut session = login_imap_session(host, port, &rec.account.email, &rec.auth_code)?;
     session.select(mailbox_name).map_err(|e| format!("打开文件夹失败: {}", e))?;
 
     let fetches = session
@@ -1134,12 +1148,7 @@ pub fn fetch_email_html_blocking(
     if host.is_empty() || rec.auth_code.is_empty() {
         return Err("账户缺少 IMAP 凭证，无法拉取富文本正文".into());
     }
-    let tls = TlsConnector::builder().build().map_err(|e| e.to_string())?;
-    let client = imap::connect((host, port), host, &tls)
-        .map_err(|e| format!("连接 IMAP 失败: {}", e))?;
-    let mut session = client
-        .login(&rec.account.email, &rec.auth_code)
-        .map_err(|(e, _)| format!("IMAP 认证失败: {}", e))?;
+    let mut session = login_imap_session(host, port, &rec.account.email, &rec.auth_code)?;
     session
         .select(mailbox_name)
         .map_err(|e| format!("打开文件夹失败: {}", e))?;

@@ -14,6 +14,8 @@ import {
   DraftItem,
   EmailAttachment,
   EmailItem,
+  EmailSearchMatch,
+  EmailSearchResult,
   EmailTranslationRecord,
   FilterRuleItem,
   ImapFolderItem,
@@ -31,6 +33,8 @@ import {
   UserProfile,
   WorkspaceSnapshot,
 } from '../types/mail';
+import { isMobileUserAgent } from '../utils/mobileSync';
+import { evaluateEmailSearchMatch, tokenizeSearchQuery } from '../utils/searchHighlight';
 
 export interface ProviderPreset {
   id: string;
@@ -147,6 +151,10 @@ export function isTauriRuntime(): boolean {
     typeof window !== 'undefined' &&
     ('__TAURI_INTERNALS__' in window || '__TAURI__' in window)
   );
+}
+
+export function isMobileNativeRuntime(): boolean {
+  return isTauriRuntime() && isMobileUserAgent();
 }
 
 export function formatBytes(bytes: number): string {
@@ -466,6 +474,87 @@ export const mailService = {
     return invoke<WorkspaceSnapshot>('get_workspace');
   },
 
+  async searchEmails(
+    query: string,
+    options?: {
+      accountId?: string | null;
+      fallbackEmails?: EmailItem[];
+      limit?: number;
+    }
+  ): Promise<EmailSearchResult> {
+    const terms = tokenizeSearchQuery(query);
+    if (terms.length === 0) {
+      return {
+        query,
+        terms: [],
+        emails: [],
+        matchesById: {},
+        source: isTauriRuntime() ? 'sqlite' : 'memory',
+        total: 0,
+      };
+    }
+
+    const scopedAccountId =
+      options?.accountId && options.accountId !== 'all' ? options.accountId : null;
+    const limit = options?.limit ?? 200;
+
+    if (isTauriRuntime()) {
+      try {
+        const rows = await invoke<EmailItem[]>('search_emails', {
+          query: query.trim(),
+          accountId: scopedAccountId,
+          limit,
+        });
+        const matchesById: Record<string, EmailSearchMatch> = {};
+        const matchedEmails: EmailItem[] = [];
+
+        for (const item of rows) {
+          const match = evaluateEmailSearchMatch(item, query);
+          if (match) {
+            matchesById[item.id] = match;
+            matchedEmails.push(item);
+          }
+        }
+
+        return {
+          query,
+          terms,
+          emails: matchedEmails,
+          matchesById,
+          source: 'sqlite',
+          total: matchedEmails.length,
+        };
+      } catch {
+        // Fall through cleanly to local in-memory full-text search if SQLite invoke fails
+      }
+    }
+
+    const pool = options?.fallbackEmails || [];
+    const matchesById: Record<string, EmailSearchMatch> = {};
+    const matchedEmails: EmailItem[] = [];
+
+    for (const item of pool) {
+      if (scopedAccountId && item.accountId && item.accountId !== scopedAccountId) {
+        continue;
+      }
+      const match = evaluateEmailSearchMatch(item, query);
+      if (match) {
+        matchesById[item.id] = match;
+        matchedEmails.push(item);
+        if (matchedEmails.length >= limit) break;
+      }
+    }
+
+    return {
+      query,
+      terms,
+      emails: matchedEmails,
+      matchesById,
+      source: 'memory',
+      total: matchedEmails.length,
+    };
+  },
+
   async testAccountConnection(input: TestConnectionInput): Promise<TestConnectionResult> {
     if (isTauriRuntime()) {
       return invoke<TestConnectionResult>('test_account_connection', { input });
@@ -658,7 +747,7 @@ export const mailService = {
   },
 
   async pickAttachmentFiles(): Promise<EmailAttachment[] | null> {
-    if (!isTauriRuntime()) return null;
+    if (!isTauriRuntime() || isMobileNativeRuntime()) return null;
     return invoke<EmailAttachment[]>('pick_attachment_files');
   },
 
@@ -701,6 +790,29 @@ export const mailService = {
         }
         return { saved: true, message: `已保存至 ${savedPath}` };
       } catch (err) {
+        if (isMobileNativeRuntime()) {
+          try {
+            const [name, b64] = await invoke<[string, string]>('get_attachment_base64', {
+              attachmentId: att.id,
+              fallbackName: att.name,
+            });
+            const bin = atob(b64);
+            const bytes = new Uint8Array(bin.length);
+            for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+            const blob = new Blob([bytes]);
+            const url = URL.createObjectURL(blob);
+            const a = document.createElement('a');
+            a.href = url;
+            a.download = name || att.name;
+            document.body.appendChild(a);
+            a.click();
+            a.remove();
+            URL.revokeObjectURL(url);
+            return { saved: true, message: `已开始下载 ${name || att.name}` };
+          } catch {
+            // fall through to original error
+          }
+        }
         return { saved: false, message: String(err) };
       }
     }
@@ -910,19 +1022,31 @@ export const mailService = {
     if (isTauriRuntime()) {
       return invoke<ContactSyncResult>('sync_carddav_contacts', { input });
     }
-    throw new Error('CardDAV 网络同步需要在 Windows 桌面端运行，网页预览请使用「导入 VCF/CSV」体验');
+    throw new Error('CardDAV 网络同步需要在本地客户端运行，网页预览请使用「导入 VCF/CSV」体验');
   },
 
   async importContactsFile(): Promise<ContactSyncResult | null> {
-    if (!isTauriRuntime()) return null;
+    if (!isTauriRuntime() || isMobileNativeRuntime()) return null;
     return invoke<ContactSyncResult | null>('import_contacts_file');
+  },
+
+  async importContactsText(
+    content: string,
+    fileName: string
+  ): Promise<ContactSyncResult | null> {
+    if (!isTauriRuntime()) return null;
+    return invoke<ContactSyncResult>('import_contacts_text', { content, fileName });
+  },
+
+  isMobileNative(): boolean {
+    return isMobileNativeRuntime();
   },
 
   async sendTestNotification(): Promise<{ ok: boolean; message: string }> {
     if (isTauriRuntime()) {
       try {
         await invoke('send_test_notification');
-        return { ok: true, message: '已触发 Windows 系统桌面通知' };
+        return { ok: true, message: '已触发系统原生通知' };
       } catch (e) {
         return { ok: false, message: String(e) };
       }

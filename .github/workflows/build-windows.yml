@@ -26,6 +26,9 @@ jobs:
         with:
           node-version: 22
 
+      - name: Sync app version from Git tag
+        run: node scripts/sync-version.mjs
+
       - name: Setup Rust stable toolchain
         uses: dtolnay/rust-toolchain@stable
         with:
@@ -53,6 +56,8 @@ jobs:
         shell: pwsh
         run: |
           $ErrorActionPreference = "Stop"
+          $ver = $env:APP_VERSION
+          if (-not $ver) { $ver = "1.0.0" }
           New-Item -ItemType Directory -Force -Path "release-assets" | Out-Null
           New-Item -ItemType Directory -Force -Path "portable-staging" | Out-Null
 
@@ -70,12 +75,12 @@ jobs:
           if (-not (Test-Path $exePath)) {
             throw "Standalone linenmail.exe was not found in src-tauri/target/release"
           }
-          Copy-Item -Path $exePath -Destination "release-assets/LinenMail-x64-portable.exe" -Force
+          Copy-Item -Path $exePath -Destination "release-assets/LinenMail_${ver}_x64-portable.exe" -Force
           Copy-Item -Path $exePath -Destination "portable-staging/linenmail.exe" -Force
           New-Item -ItemType File -Path "portable-staging/portable.flag" -Force | Out-Null
-          Compress-Archive -Path "portable-staging/*" -DestinationPath "release-assets/LinenMail-x64-portable.zip" -Force
+          Compress-Archive -Path "portable-staging/*" -DestinationPath "release-assets/LinenMail_${ver}_x64-portable.zip" -Force
 
-          Write-Host "Generated Windows release assets:"
+          Write-Host "Generated Windows release assets (v${ver}):"
           Get-ChildItem -Path "release-assets" | Format-Table Name, Length -AutoSize
 
       - name: Upload Windows EXE Artifacts

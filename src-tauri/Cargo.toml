@@ -1,6 +1,6 @@
 [package]
 name = "linenmail"
-version = "1.0.0"
+version = "1.0.1"
 description = "素笺 LinenMail — 极简温润桌面邮件客户端"
 authors = ["LinenMail"]
 edition = "2021"
@@ -13,23 +13,27 @@ crate-type = ["staticlib", "cdylib", "rlib"]
 tauri-build = { version = "~2.7.6", features = [] }
 
 [dependencies]
-tauri = { version = "~2.12.7", features = ["tray-icon", "image-png", "image-ico"] }
+tauri = { version = "~2.12.7", features = ["image-png"] }
 tauri-plugin-dialog = "~2.8.4"
 tauri-plugin-notification = "~2.8.1"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 rusqlite = { version = "0.32", features = ["bundled"] }
-imap = "2.4"
-native-tls = "0.2"
+imap = { version = "2.4", default-features = false }
+rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
+webpki-roots = "0.26"
 mail-parser = { version = "0.9", features = ["full_encoding"] }
-lettre = { version = "0.11", default-features = false, features = ["smtp-transport", "builder", "native-tls", "hostname"] }
-reqwest = { version = "0.12", default-features = false, features = ["json", "native-tls"] }
+lettre = { version = "0.11", default-features = false, features = ["smtp-transport", "builder", "rustls-tls", "hostname"] }
+reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls"] }
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "time", "sync"] }
 chrono = { version = "0.4", features = ["serde"] }
 uuid = { version = "1", features = ["v4"] }
 aes-gcm = "0.10"
 rand = "0.8"
 base64 = "0.22"
+
+[target.'cfg(not(any(target_os = "android", target_os = "ios")))'.dependencies]
+tauri = { version = "~2.12.7", features = ["tray-icon", "image-ico"] }
 directories = "5"
 
 [profile.release]

@@ -8,10 +8,14 @@ use crate::mail_protocol::{
     sync_flag_to_imap_blocking, sync_imap_folder_blocking, test_connection_blocking,
 };
 use crate::models::*;
+use base64::{engine::general_purpose::STANDARD as B64, Engine};
 use chrono::Local;
 use std::fs;
 use std::sync::{Arc, Mutex};
+#[cfg(not(desktop))]
+use tauri::Manager;
 use tauri::{AppHandle, Emitter, State};
+#[cfg(desktop)]
 use tauri_plugin_dialog::DialogExt;
 use tauri_plugin_notification::NotificationExt;
 use uuid::Uuid;
@@ -24,6 +28,18 @@ pub struct AppState {
 pub fn get_workspace(state: State<'_, AppState>) -> Result<WorkspaceSnapshot, String> {
     let db = state.db.lock().map_err(|_| "数据库锁异常".to_string())?;
     db.get_workspace_snapshot()
+}
+
+#[tauri::command]
+pub fn search_emails(
+    state: State<'_, AppState>,
+    query: String,
+    account_id: Option<String>,
+    limit: Option<usize>,
+) -> Result<Vec<EmailItem>, String> {
+    let db = state.db.lock().map_err(|_| "数据库锁异常".to_string())?;
+    let capped = limit.unwrap_or(200).clamp(1, 500);
+    db.search_emails(&query, account_id.as_deref(), capped)
 }
 
 #[tauri::command]
@@ -655,19 +671,33 @@ fn build_attachments_from_paths(paths: Vec<std::path::PathBuf>) -> Vec<EmailAtta
 }
 
 #[tauri::command]
-pub async fn pick_attachment_files(app: AppHandle) -> Result<Vec<EmailAttachment>, String> {
-    tokio::task::spawn_blocking(move || {
-        let Some(files) = app.dialog().file().set_title("选择要添加的邮件附件").blocking_pick_files() else {
-            return Ok(vec![]);
-        };
-        let paths: Vec<std::path::PathBuf> = files
-            .into_iter()
-            .filter_map(|fp| fp.into_path().ok())
-            .collect();
-        Ok(build_attachments_from_paths(paths))
-    })
-    .await
-    .map_err(|e| format!("打开文件选择框失败: {}", e))?
+pub async fn pick_attachment_files(
+    #[allow(unused_variables)] app: AppHandle,
+) -> Result<Vec<EmailAttachment>, String> {
+    #[cfg(desktop)]
+    {
+        tokio::task::spawn_blocking(move || {
+            let Some(files) = app
+                .dialog()
+                .file()
+                .set_title("选择要添加的邮件附件")
+                .blocking_pick_files()
+            else {
+                return Ok(vec![]);
+            };
+            let paths: Vec<std::path::PathBuf> = files
+                .into_iter()
+                .filter_map(|fp| fp.into_path().ok())
+                .collect();
+            Ok(build_attachments_from_paths(paths))
+        })
+        .await
+        .map_err(|e| format!("打开文件选择框失败: {}", e))?
+    }
+    #[cfg(not(desktop))]
+    {
+        Ok(vec![])
+    }
 }
 
 #[tauri::command]
@@ -732,24 +762,92 @@ pub async fn download_attachment(
             }
         };
 
-        let Some(target) = app
-            .dialog()
-            .file()
-            .set_title("保存邮件附件")
-            .set_file_name(&filename)
-            .blocking_save_file()
-        else {
-            return Ok(None);
-        };
+        #[cfg(desktop)]
+        {
+            let Some(target) = app
+                .dialog()
+                .file()
+                .set_title("保存邮件附件")
+                .set_file_name(&filename)
+                .blocking_save_file()
+            else {
+                return Ok(None);
+            };
 
-        let target_path = target
-            .into_path()
-            .map_err(|_| "所选保存路径不受支持".to_string())?;
-        fs::write(&target_path, &bytes).map_err(|e| format!("保存附件文件失败: {}", e))?;
-        Ok(Some(target_path.to_string_lossy().to_string()))
+            let target_path = target
+                .into_path()
+                .map_err(|_| "所选保存路径不受支持".to_string())?;
+            fs::write(&target_path, &bytes).map_err(|e| format!("保存附件文件失败: {}", e))?;
+            Ok(Some(target_path.to_string_lossy().to_string()))
+        }
+
+        #[cfg(not(desktop))]
+        {
+            let base_dir = app
+                .path()
+                .download_dir()
+                .or_else(|_| app.path().app_cache_dir())
+                .or_else(|_| app.path().app_data_dir())
+                .map_err(|e| format!("无法获取下载目录: {}", e))?;
+            let _ = fs::create_dir_all(&base_dir);
+            let target_path = base_dir.join(&filename);
+            fs::write(&target_path, &bytes).map_err(|e| format!("保存附件文件失败: {}", e))?;
+            Ok(Some(target_path.to_string_lossy().to_string()))
+        }
     })
     .await
     .map_err(|e| format!("下载附件任务中断: {}", e))?
+}
+
+#[tauri::command]
+pub async fn get_attachment_base64(
+    state: State<'_, AppState>,
+    attachment_id: String,
+    fallback_name: Option<String>,
+) -> Result<(String, String), String> {
+    let db_arc = Arc::clone(&state.db);
+    tokio::task::spawn_blocking(move || {
+        let db = db_arc.lock().map_err(|_| "数据库锁异常".to_string())?;
+        let rec = db.get_attachment_record(&attachment_id)?;
+        if let Some(att_rec) = rec {
+            let mut cached_bytes: Option<Vec<u8>> = None;
+            if let Some(ref rel) = att_rec.cache_rel_path {
+                if let Ok(path) = db.safe_cache_path(rel) {
+                    if path.exists() {
+                        cached_bytes = fs::read(path).ok();
+                    }
+                }
+            }
+
+            let data = if let Some(b) = cached_bytes {
+                b
+            } else {
+                let remote = db.get_email_remote_ref(&att_rec.email_id)?;
+                if let Some((aid, uid, mailbox)) = remote {
+                    if let Some(acc) = db.get_account_with_secret(Some(&aid))? {
+                        let refetched =
+                            refetch_attachment_blocking(&acc, &mailbox, uid, att_rec.part_index)?;
+                        if let Ok(rel) =
+                            db.write_attachment_to_cache(&att_rec.id, &att_rec.name, &refetched)
+                        {
+                            let _ = db.update_attachment_cache_path(&att_rec.id, &rel);
+                        }
+                        refetched
+                    } else {
+                        return Err("未找到所属邮箱账户，无法下载附件".into());
+                    }
+                } else {
+                    return Err("该附件未在本地缓存，且无关联的远端邮件记录".into());
+                }
+            };
+            Ok((sanitize_filename(&att_rec.name), B64.encode(data)))
+        } else {
+            let name = sanitize_filename(fallback_name.as_deref().unwrap_or("attachment.txt"));
+            Err(format!("本地数据库中未找到附件「{}」的二进制缓存", name))
+        }
+    })
+    .await
+    .map_err(|e| format!("读取附件任务中断: {}", e))?
 }
 
 #[tauri::command]
@@ -1155,62 +1253,114 @@ pub async fn sync_carddav_contacts(
 
 #[tauri::command]
 pub async fn import_contacts_file(
-    app: AppHandle,
-    state: State<'_, AppState>,
+    #[allow(unused_variables)] app: AppHandle,
+    #[allow(unused_variables)] state: State<'_, AppState>,
 ) -> Result<Option<ContactSyncResult>, String> {
-    let db_arc = Arc::clone(&state.db);
-    tokio::task::spawn_blocking(move || {
-        let Some(picked) = app
-            .dialog()
-            .file()
-            .set_title("导入通讯录文件（vCard / CSV）")
-            .add_filter("通讯录文件 (vCard / CSV)", &["vcf", "csv"])
-            .blocking_pick_file()
-        else {
-            return Ok(None);
-        };
+    #[cfg(desktop)]
+    {
+        let db_arc = Arc::clone(&state.db);
+        tokio::task::spawn_blocking(move || {
+            let Some(picked) = app
+                .dialog()
+                .file()
+                .set_title("导入通讯录文件（vCard / CSV）")
+                .add_filter("通讯录文件 (vCard / CSV)", &["vcf", "csv"])
+                .blocking_pick_file()
+            else {
+                return Ok(None);
+            };
 
-        let path = picked
-            .into_path()
-            .map_err(|_| "所选文件路径不受支持".to_string())?;
-        let bytes = fs::read(&path).map_err(|e| format!("读取通讯录文件失败: {}", e))?;
-        let raw_text = String::from_utf8_lossy(&bytes).to_string();
+            let path = picked
+                .into_path()
+                .map_err(|_| "所选文件路径不受支持".to_string())?;
+            let bytes = fs::read(&path).map_err(|e| format!("读取通讯录文件失败: {}", e))?;
+            let raw_text = String::from_utf8_lossy(&bytes).to_string();
 
-        let ext = path
-            .extension()
-            .and_then(|s| s.to_str())
-            .unwrap_or("")
-            .to_lowercase();
+            let ext = path
+                .extension()
+                .and_then(|s| s.to_str())
+                .unwrap_or("")
+                .to_lowercase();
 
-        let contacts = if ext == "csv" || (!raw_text.contains("BEGIN:VCARD") && raw_text.contains(',')) {
-            parse_csv_contacts(&raw_text, "import")
-        } else {
-            parse_vcards(&raw_text, "import")
-        };
+            let contacts =
+                if ext == "csv" || (!raw_text.contains("BEGIN:VCARD") && raw_text.contains(',')) {
+                    parse_csv_contacts(&raw_text, "import")
+                } else {
+                    parse_vcards(&raw_text, "import")
+                };
 
-        if contacts.is_empty() {
-            return Err("未在文件中解析到有效联系人邮箱，请确认文件为标准 UTF-8 编码的 .vcf 或 .csv 格式".into());
-        }
+            if contacts.is_empty() {
+                return Err(
+                    "未在文件中解析到有效联系人邮箱，请确认文件为标准 UTF-8 编码的 .vcf 或 .csv 格式"
+                        .into(),
+                );
+            }
 
-        let db = db_arc.lock().map_err(|_| "数据库锁异常".to_string())?;
-        let imported_count = db.upsert_directory_contacts_batch(&contacts)?;
-        let total_directory_count = db.list_directory_contacts()?.len();
+            let db = db_arc.lock().map_err(|_| "数据库锁异常".to_string())?;
+            let imported_count = db.upsert_directory_contacts_batch(&contacts)?;
+            let total_directory_count = db.list_directory_contacts()?.len();
 
-        let file_name = path
-            .file_name()
-            .and_then(|n| n.to_str())
-            .unwrap_or("通讯录文件")
-            .to_string();
+            let file_name = path
+                .file_name()
+                .and_then(|n| n.to_str())
+                .unwrap_or("通讯录文件")
+                .to_string();
 
-        Ok(Some(ContactSyncResult {
-            imported_count,
-            total_directory_count,
-            source_label: file_name.clone(),
-            message: format!("已从「{}」导入 {} 位联系人", file_name, imported_count),
-        }))
+            Ok(Some(ContactSyncResult {
+                imported_count,
+                total_directory_count,
+                source_label: file_name.clone(),
+                message: format!("已从「{}」导入 {} 位联系人", file_name, imported_count),
+            }))
+        })
+        .await
+        .map_err(|e| format!("导入通讯录任务中断: {}", e))?
+    }
+    #[cfg(not(desktop))]
+    {
+        Ok(None)
+    }
+}
+
+#[tauri::command]
+pub fn import_contacts_text(
+    state: State<'_, AppState>,
+    content: String,
+    file_name: String,
+) -> Result<ContactSyncResult, String> {
+    let ext = file_name
+        .rsplit('.')
+        .next()
+        .unwrap_or("")
+        .to_lowercase();
+    let contacts = if ext == "csv" || (!content.contains("BEGIN:VCARD") && content.contains(',')) {
+        parse_csv_contacts(&content, "import")
+    } else {
+        parse_vcards(&content, "import")
+    };
+
+    if contacts.is_empty() {
+        return Err(
+            "未在文件中解析到有效联系人邮箱，请确认文件为标准 UTF-8 编码的 .vcf 或 .csv 格式"
+                .into(),
+        );
+    }
+
+    let db = state.db.lock().map_err(|_| "数据库锁异常".to_string())?;
+    let imported_count = db.upsert_directory_contacts_batch(&contacts)?;
+    let total_directory_count = db.list_directory_contacts()?.len();
+    let clean_name = if file_name.trim().is_empty() {
+        "通讯录文件".to_string()
+    } else {
+        file_name
+    };
+
+    Ok(ContactSyncResult {
+        imported_count,
+        total_directory_count,
+        source_label: clean_name.clone(),
+        message: format!("已从「{}」导入 {} 位联系人", clean_name, imported_count),
     })
-    .await
-    .map_err(|e| format!("导入通讯录任务中断: {}", e))?
 }
 
 fn validate_llm_endpoint(raw: &str) -> Result<(), String> {
