@@ -301,7 +301,7 @@ export const DraftsView: React.FC<DraftsViewProps> = ({
         ) : (
           <>
             {/* Mobile Sticky Back Bar (< md) */}
-            <div className="flex md:hidden shrink-0 items-center justify-between gap-2 px-2 py-1.5 border-b border-light-surface-container-high pt-safe">
+            <div className="flex md:hidden shrink-0 items-center justify-between gap-2 px-2 pt-[calc(0.375rem+env(safe-area-inset-top,0px))] pb-1.5 border-b border-light-surface-container-high">
               <button
                 type="button"
                 onClick={() => onCloseMobileDetail?.()}

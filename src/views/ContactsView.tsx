@@ -373,7 +373,7 @@ export const ContactsView: React.FC<ContactsViewProps> = ({
         {activeContact ? (
           <>
             {/* Mobile Sticky Back Row (< md) */}
-            <div className="flex md:hidden items-center justify-between gap-2 -mx-2 -mt-1 pb-2 border-b border-light-surface-container-high pt-safe">
+            <div className="flex md:hidden items-center justify-between gap-2 -mx-2 -mt-1 pt-[calc(0.375rem+env(safe-area-inset-top,0px))] pb-2 border-b border-light-surface-container-high">
               <button
                 type="button"
                 onClick={() => onCloseMobileDetail?.()}

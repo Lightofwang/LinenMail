@@ -559,7 +559,7 @@ export const ComposeView: React.FC<ComposeViewProps> = ({
       onDragOver={handleHtmlDragOver}
       onDragLeave={handleHtmlDragLeave}
       onDrop={handleHtmlDrop}
-      className="relative h-[100dvh] w-full overflow-hidden bg-light-surface flex flex-col px-3 py-2.5 sm:px-6 sm:py-4 gap-2.5 sm:gap-4 pt-safe pb-safe"
+      className="relative h-[100dvh] w-full overflow-hidden bg-light-surface flex flex-col px-3 pt-[calc(0.625rem+env(safe-area-inset-top,0px))] pb-[calc(0.625rem+env(safe-area-inset-bottom,0px))] sm:px-6 sm:py-4 gap-2.5 sm:gap-4"
     >
       {/* Full-View External File Drag-and-Drop Overlay */}
       {isDraggingFiles && (

@@ -1456,9 +1456,9 @@ export default function App() {
           ? `h-[100dvh] w-full overflow-hidden bg-light-surface flex flex-col ${
               mobileDetailOpen
                 ? 'p-0 md:px-6 md:py-4 gap-0 md:gap-4'
-                : 'px-3 pt-2.5 pb-0 md:px-6 md:py-4 gap-2.5 md:gap-4 pt-safe'
+                : 'px-3 pt-[calc(0.625rem+env(safe-area-inset-top,0px))] pb-0 md:px-6 md:py-4 gap-2.5 md:gap-4'
             }`
-          : 'min-h-[100dvh] w-full bg-light-surface flex flex-col px-3 py-3 md:px-6 md:py-4 gap-4 md:gap-5 pt-safe'
+          : 'min-h-[100dvh] w-full bg-light-surface flex flex-col px-3 pt-[calc(0.75rem+env(safe-area-inset-top,0px))] pb-3 md:px-6 md:py-4 gap-4 md:gap-5'
       }
     >
       <div className={mobileDetailOpen ? 'hidden md:block shrink-0' : 'shrink-0'}>

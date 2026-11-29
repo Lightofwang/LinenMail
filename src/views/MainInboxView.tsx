@@ -1282,7 +1282,7 @@ export const MainInboxView: React.FC<MainInboxViewProps> = ({
         ) : (
           <>
             {/* Mobile Sticky Back & Quick Action Bar (< md) */}
-            <div className="flex md:hidden shrink-0 items-center justify-between gap-1 px-2 py-1.5 border-b border-light-surface-container-high bg-light-surface-container-lowest pt-safe">
+            <div className="flex md:hidden shrink-0 items-center justify-between gap-1 px-2 pt-[calc(0.375rem+env(safe-area-inset-top,0px))] pb-1.5 border-b border-light-surface-container-high bg-light-surface-container-lowest">
               <button
                 type="button"
                 onClick={() => onCloseMobileDetail?.()}
@@ -1843,7 +1843,7 @@ export const MainInboxView: React.FC<MainInboxViewProps> = ({
             </div>
 
             {/* Pinned Inline Quick Reply Composer */}
-            <div className="shrink-0 px-3 pb-3 pt-2.5 pb-safe md:px-7 md:pb-6 md:pt-3 border-t border-light-surface-container-high/60">
+            <div className="shrink-0 px-3 pt-2.5 pb-[calc(0.75rem+env(safe-area-inset-bottom,0px))] md:px-7 md:pb-6 md:pt-3 border-t border-light-surface-container-high/60">
             <div className="bg-light-surface-container-low rounded-lg p-gutter-md flex flex-col gap-gutter-sm">
               <div className="flex items-center justify-between gap-gutter-sm">
                 <div className="flex items-center gap-gutter-sm">
@@ -2365,7 +2365,7 @@ export const MainInboxView: React.FC<MainInboxViewProps> = ({
         >
           <div
             onClick={(e) => e.stopPropagation()}
-            className="w-full max-h-[82dvh] overflow-y-auto bg-light-surface-container-lowest rounded-t-2xl px-4 pt-3 pb-5 pb-safe shadow-[0_-12px_40px_-8px_rgba(35,25,20,0.22)] flex flex-col gap-1"
+            className="w-full max-h-[82dvh] overflow-y-auto bg-light-surface-container-lowest rounded-t-2xl px-4 pt-3 pb-[calc(1.25rem+env(safe-area-inset-bottom,0px))] shadow-[0_-12px_40px_-8px_rgba(35,25,20,0.22)] flex flex-col gap-1"
           >
             <div className="w-10 h-1 rounded-full bg-light-outline-variant/60 mx-auto mb-2" aria-hidden="true" />
             <div className="px-2 pb-2.5 mb-1 border-b border-light-surface-container-high flex items-center justify-between gap-2">

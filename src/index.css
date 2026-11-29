@@ -162,11 +162,11 @@ body,
   overscroll-behavior-y: none;
 }
 
-.pt-safe {
+@utility pt-safe {
   padding-top: env(safe-area-inset-top, 0px);
 }
 
-.pb-safe {
+@utility pb-safe {
   padding-bottom: env(safe-area-inset-bottom, 0px);
 }
 

@@ -445,9 +445,10 @@ export const SystemSettingsView: React.FC<SystemSettingsViewProps> = ({
   const modelPreview = llmModel.trim() || 'gpt-4o-mini';
 
   return (
-    <div className="min-h-[100dvh] w-full overflow-x-clip bg-light-surface flex flex-col px-3 pt-3 pb-24 md:px-6 md:py-4 gap-4 md:gap-6 max-w-[1720px] mx-auto pt-safe">
-      {/* Contextual Header */}
-      <header className="w-full min-w-0 bg-light-surface-container-lowest rounded-xl px-3 py-2.5 md:px-gutter-lg md:py-gutter-md shadow-[0_8px_28px_-6px_rgba(35,25,20,0.06)] flex items-center justify-between gap-2 md:gap-gutter-lg sticky top-2 md:top-4 z-20">
+    <div className="min-h-[100dvh] w-full overflow-x-clip bg-light-surface flex flex-col px-3 pt-0 pb-[calc(6rem+env(safe-area-inset-bottom,0px))] md:px-6 md:pb-8 gap-4 md:gap-6 max-w-[1720px] mx-auto">
+      {/* Sticky Top Backdrop & Contextual Header */}
+      <div className="sticky top-0 z-20 -mx-3 px-3 pt-[calc(0.5rem+env(safe-area-inset-top,0px))] pb-1.5 md:-mx-6 md:px-6 md:pt-4 md:pb-2 bg-light-surface/95 backdrop-blur-sm">
+      <header className="w-full min-w-0 bg-light-surface-container-lowest rounded-xl px-3 py-2.5 md:px-gutter-lg md:py-gutter-md shadow-[0_8px_28px_-6px_rgba(35,25,20,0.06)] flex items-center justify-between gap-2 md:gap-gutter-lg">
         <div className="flex items-center gap-2 md:gap-gutter-md min-w-0">
           <button
             type="button"
@@ -494,6 +495,7 @@ export const SystemSettingsView: React.FC<SystemSettingsViewProps> = ({
           </button>
         </div>
       </header>
+      </div>
 
       {/* Main 2-Column Settings Layout */}
       <main className="w-full min-w-0 grid grid-cols-12 gap-4 md:gap-gutter-xl items-start flex-1">

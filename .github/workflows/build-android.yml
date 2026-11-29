@@ -84,12 +84,7 @@ jobs:
           set -euo pipefail
           npx tauri android init --ci
           npx tauri icon src-tauri/icons/icon.png
-          MANIFEST="src-tauri/gen/android/app/src/main/AndroidManifest.xml"
-          if [ -f "$MANIFEST" ]; then
-            if ! grep -q "android.permission.ACCESS_NETWORK_STATE" "$MANIFEST"; then
-              sed -i 's|<uses-permission android:name="android.permission.INTERNET" />|<uses-permission android:name="android.permission.INTERNET" />\n    <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />|' "$MANIFEST"
-            fi
-          fi
+          node scripts/patch-android-project.mjs
 
       - name: Build Tauri Android ARM64 APK
         run: npm run tauri:build:android
