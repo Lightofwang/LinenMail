@@ -26,162 +26,251 @@ use tauri::menu::{Menu, MenuItem};
 use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
 #[cfg(desktop)]
 use tauri::{Emitter, WindowEvent};
+#[cfg(desktop)]
+use tauri_plugin_dialog::{DialogExt, MessageDialogKind};
+
+fn write_startup_log(dir_hint: Option<&std::path::Path>, level: &str, message: &str) {
+    use std::io::Write;
+    let ts = chrono::Local::now().format("%Y-%m-%d %H:%M:%S");
+    let mut targets: Vec<std::path::PathBuf> = Vec::new();
+    if let Some(dir) = dir_hint {
+        targets.push(dir.join("linenmail-startup.log"));
+    }
+    targets.push(std::env::temp_dir().join("linenmail-startup.log"));
+
+    for path in targets {
+        if let Some(parent) = path.parent() {
+            let _ = std::fs::create_dir_all(parent);
+        }
+        if let Ok(mut f) = std::fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(&path)
+        {
+            let _ = writeln!(f, "[{}] [{}] {}", ts, level, message);
+            break;
+        }
+    }
+}
+
+#[cfg(desktop)]
+fn setup_desktop_tray(app: &tauri::App) -> Result<(), Box<dyn std::error::Error>> {
+    let open_item = MenuItem::with_id(app, "open", "打开素笺 LinenMail", true, None::<&str>)?;
+    let sync_item = MenuItem::with_id(app, "sync", "立即同步全部邮箱", true, None::<&str>)?;
+    let compose_item = MenuItem::with_id(app, "compose", "撰写新邮件", true, None::<&str>)?;
+    let quit_item = MenuItem::with_id(app, "quit", "退出程序", true, None::<&str>)?;
+    let menu = Menu::with_items(app, &[&open_item, &sync_item, &compose_item, &quit_item])?;
+
+    let mut tray_builder = TrayIconBuilder::with_id("linenmail-tray")
+        .menu(&menu)
+        .tooltip("素笺 LinenMail · 本地邮件引擎运行中")
+        .show_menu_on_left_click(false)
+        .on_menu_event(|app, event| match event.id.as_ref() {
+            "open" => {
+                if let Some(win) = app.get_webview_window("main") {
+                    let _ = win.show();
+                    let _ = win.unminimize();
+                    let _ = win.set_focus();
+                }
+            }
+            "compose" => {
+                if let Some(win) = app.get_webview_window("main") {
+                    let _ = win.show();
+                    let _ = win.unminimize();
+                    let _ = win.set_focus();
+                }
+                let _ = app.emit("linenmail://tray-compose", ());
+            }
+            "sync" => {
+                let handle = app.clone();
+                let state = app.state::<AppState>();
+                let db = Arc::clone(&state.db);
+                tauri::async_runtime::spawn(async move {
+                    let _ = run_sync_all_internal(&handle, db, true).await;
+                });
+            }
+            "quit" => {
+                app.exit(0);
+            }
+            _ => {}
+        })
+        .on_tray_icon_event(|tray, event| {
+            if let TrayIconEvent::Click {
+                button: MouseButton::Left,
+                button_state: MouseButtonState::Up,
+                ..
+            } = event
+            {
+                let app = tray.app_handle();
+                if let Some(win) = app.get_webview_window("main") {
+                    let _ = win.show();
+                    let _ = win.unminimize();
+                    let _ = win.set_focus();
+                }
+            }
+        });
+
+    if let Some(icon) = app.default_window_icon() {
+        tray_builder = tray_builder.icon(icon.clone());
+    }
+    let _tray = tray_builder.build(app)?;
+    Ok(())
+}
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
-    // Install pure-Rust ring crypto provider once for rustls (IMAP/SMTP/HTTPS on Windows, macOS, Android, iOS)
+    // Capture any unexpected Rust panic into a local diagnostic log before aborting
+    std::panic::set_hook(Box::new(|info| {
+        write_startup_log(None, "PANIC", &format!("{}", info));
+    }));
+
+    // Install pure-Rust ring crypto provider once for rustls (IMAP/SMTP/HTTPS on Windows, macOS, Android)
     let _ = rustls::crypto::ring::default_provider().install_default();
 
-    let builder = tauri::Builder::default()
-        .plugin(tauri_plugin_dialog::init())
-        .plugin(tauri_plugin_notification::init())
-        .setup(move |app| {
-            let app_data_dir = app.path().app_data_dir().ok();
-            let database = Database::initialize_with_dir(app_data_dir)
-                .map_err(|e| format!("Failed to initialize local SQLite database: {}", e))?;
-            let db_arc = Arc::new(Mutex::new(database));
-            app.manage(AppState {
-                db: Arc::clone(&db_arc),
-            });
+    let builder = tauri::Builder::default().plugin(tauri_plugin_notification::init());
 
-            #[cfg(desktop)]
-            {
-                let db_for_bg = Arc::clone(&db_arc);
+    #[cfg(desktop)]
+    let builder = builder.plugin(tauri_plugin_dialog::init());
 
-                // Setup Desktop System Tray (Windows / macOS / Linux) with native menu
-                let open_item =
-                    MenuItem::with_id(app, "open", "打开素笺 LinenMail", true, None::<&str>)?;
-                let sync_item =
-                    MenuItem::with_id(app, "sync", "立即同步全部邮箱", true, None::<&str>)?;
-                let compose_item =
-                    MenuItem::with_id(app, "compose", "撰写新邮件", true, None::<&str>)?;
-                let quit_item = MenuItem::with_id(app, "quit", "退出程序", true, None::<&str>)?;
-                let menu =
-                    Menu::with_items(app, &[&open_item, &sync_item, &compose_item, &quit_item])?;
+    let builder = builder.setup(move |app| {
+        let mut candidate_dirs: Vec<std::path::PathBuf> = Vec::new();
+        if let Ok(d) = app.path().app_data_dir() {
+            candidate_dirs.push(d);
+        }
+        if let Ok(d) = app.path().app_local_data_dir() {
+            candidate_dirs.push(d);
+        }
+        if let Ok(d) = app.path().app_cache_dir() {
+            candidate_dirs.push(d);
+        }
 
-                let mut tray_builder = TrayIconBuilder::new()
-                    .menu(&menu)
-                    .tooltip("素笺 LinenMail · 本地邮件引擎运行中")
-                    .show_menu_on_left_click(false)
-                    .on_menu_event(|app, event| match event.id.as_ref() {
-                        "open" => {
-                            if let Some(win) = app.get_webview_window("main") {
-                                let _ = win.show();
-                                let _ = win.unminimize();
-                                let _ = win.set_focus();
-                            }
-                        }
-                        "compose" => {
-                            if let Some(win) = app.get_webview_window("main") {
-                                let _ = win.show();
-                                let _ = win.unminimize();
-                                let _ = win.set_focus();
-                            }
-                            let _ = app.emit("linenmail://tray-compose", ());
-                        }
-                        "sync" => {
-                            let handle = app.clone();
-                            let state = app.state::<AppState>();
-                            let db = Arc::clone(&state.db);
-                            tauri::async_runtime::spawn(async move {
-                                let _ = run_sync_all_internal(&handle, db, true).await;
-                            });
-                        }
-                        "quit" => {
-                            app.exit(0);
-                        }
-                        _ => {}
-                    })
-                    .on_tray_icon_event(|tray, event| {
-                        if let TrayIconEvent::Click {
-                            button: MouseButton::Left,
-                            button_state: MouseButtonState::Up,
-                            ..
-                        } = event
-                        {
-                            let app = tray.app_handle();
-                            if let Some(win) = app.get_webview_window("main") {
-                                let _ = win.show();
-                                let _ = win.unminimize();
-                                let _ = win.set_focus();
-                            }
-                        }
-                    });
-
-                if let Some(icon) = app.default_window_icon() {
-                    tray_builder = tray_builder.icon(icon.clone());
+        let first_hint = candidate_dirs.first().cloned();
+        let database = match Database::initialize_with_dirs(candidate_dirs) {
+            Ok(db) => db,
+            Err(e) => {
+                let detail = format!("本地数据库初始化失败：{}", e);
+                write_startup_log(first_hint.as_deref(), "FATAL", &detail);
+                #[cfg(desktop)]
+                {
+                    let log_hint = first_hint
+                        .as_ref()
+                        .map(|d| d.join("linenmail-startup.log").to_string_lossy().to_string())
+                        .unwrap_or_else(|| {
+                            std::env::temp_dir()
+                                .join("linenmail-startup.log")
+                                .to_string_lossy()
+                                .to_string()
+                        });
+                    app.dialog()
+                        .message(format!(
+                            "{}\n\n如果后台托盘中已有素笺在运行，请先右键托盘退出后重试。\n详细日志：{}",
+                            detail, log_hint
+                        ))
+                        .title("素笺 LinenMail 启动失败")
+                        .kind(MessageDialogKind::Error)
+                        .blocking_show();
                 }
-                let _tray = tray_builder.build(app)?;
+                return Err(detail.into());
+            }
+        };
 
-                // Background scheduler: periodic IMAP sync + scheduled email dispatch (desktop only;
-                // mobile uses foreground-triggered incremental sync to preserve battery).
-                let bg_handle = app.handle().clone();
-                tauri::async_runtime::spawn(async move {
-                    let mut last_sync = Instant::now();
-                    loop {
-                        tokio::time::sleep(Duration::from_secs(30)).await;
+        let db_data_dir = database.data_dir.clone();
+        let db_arc = Arc::new(Mutex::new(database));
+        app.manage(AppState {
+            db: Arc::clone(&db_arc),
+        });
 
-                        // 1. Dispatch due scheduled emails
-                        let due_items = {
-                            let now_ms = Local::now().timestamp_millis();
-                            db_for_bg
-                                .lock()
-                                .ok()
-                                .and_then(|db| db.list_due_scheduled_emails(now_ms).ok())
-                                .unwrap_or_default()
-                        };
-
-                        for item in due_items {
-                            let db_send = Arc::clone(&db_for_bg);
-                            let payload = SendEmailPayload {
-                                account_id: item.account_id.clone(),
-                                recipients: item.recipients.clone(),
-                                cc: item.cc.clone(),
-                                subject: item.subject.clone(),
-                                body: item.body.clone(),
-                                attachments: item.attachments.clone(),
-                            };
-                            let send_res = tokio::task::spawn_blocking(move || {
-                                send_email_blocking(&db_send, &payload)
-                            })
-                            .await;
-                            if let Ok(Ok(_)) = send_res {
-                                if let Ok(db) = db_for_bg.lock() {
-                                    let _ = db.mark_scheduled_status(&item.id, "sent");
-                                }
-                                let _ = bg_handle.emit("linenmail://scheduled-sent", &item.id);
-                            }
-                        }
-
-                        // 2. Check sync frequency and perform incremental background sync
-                        let freq = db_for_bg
-                            .lock()
-                            .ok()
-                            .and_then(|db| db.get_system_settings().ok())
-                            .map(|s| s.sync_frequency)
-                            .unwrap_or_else(|| "每 5 分钟".into());
-
-                        let interval_secs = match freq.as_str() {
-                            "实时推送" => Some(60u64),
-                            "每 5 分钟" => Some(300u64),
-                            "每 15 分钟" => Some(900u64),
-                            _ => None,
-                        };
-
-                        if let Some(secs) = interval_secs {
-                            if last_sync.elapsed() >= Duration::from_secs(secs) {
-                                last_sync = Instant::now();
-                                let _ =
-                                    run_sync_all_internal(&bg_handle, Arc::clone(&db_for_bg), true)
-                                        .await;
-                            }
-                        }
-                    }
-                });
+        #[cfg(desktop)]
+        {
+            // Non-fatal desktop tray initialization: if Shell tray is busy/unavailable, still open window
+            if let Err(err) = setup_desktop_tray(app) {
+                write_startup_log(
+                    Some(&db_data_dir),
+                    "WARN",
+                    &format!("Desktop tray setup skipped: {}", err),
+                );
             }
 
-            Ok(())
-        });
+            if let Some(win) = app.get_webview_window("main") {
+                let _ = win.show();
+                let _ = win.unminimize();
+                let _ = win.set_focus();
+            }
+
+            let db_for_bg = Arc::clone(&db_arc);
+
+            // Background scheduler: periodic IMAP sync + scheduled email dispatch (desktop only;
+            // mobile uses foreground-triggered incremental sync to preserve battery).
+            let bg_handle = app.handle().clone();
+            tauri::async_runtime::spawn(async move {
+                let mut last_sync = Instant::now();
+                loop {
+                    tokio::time::sleep(Duration::from_secs(30)).await;
+
+                    // 1. Dispatch due scheduled emails
+                    let due_items = {
+                        let now_ms = Local::now().timestamp_millis();
+                        db_for_bg
+                            .lock()
+                            .ok()
+                            .and_then(|db| db.list_due_scheduled_emails(now_ms).ok())
+                            .unwrap_or_default()
+                    };
+
+                    for item in due_items {
+                        let db_send = Arc::clone(&db_for_bg);
+                        let payload = SendEmailPayload {
+                            account_id: item.account_id.clone(),
+                            recipients: item.recipients.clone(),
+                            cc: item.cc.clone(),
+                            subject: item.subject.clone(),
+                            body: item.body.clone(),
+                            attachments: item.attachments.clone(),
+                        };
+                        let send_res = tokio::task::spawn_blocking(move || {
+                            send_email_blocking(&db_send, &payload)
+                        })
+                        .await;
+                        if let Ok(Ok(_)) = send_res {
+                            if let Ok(db) = db_for_bg.lock() {
+                                let _ = db.mark_scheduled_status(&item.id, "sent");
+                            }
+                            let _ = bg_handle.emit("linenmail://scheduled-sent", &item.id);
+                        }
+                    }
+
+                    // 2. Check sync frequency and perform incremental background sync
+                    let freq = db_for_bg
+                        .lock()
+                        .ok()
+                        .and_then(|db| db.get_system_settings().ok())
+                        .map(|s| s.sync_frequency)
+                        .unwrap_or_else(|| "每 5 分钟".into());
+
+                    let interval_secs = match freq.as_str() {
+                        "实时推送" => Some(60u64),
+                        "每 5 分钟" => Some(300u64),
+                        "每 15 分钟" => Some(900u64),
+                        _ => None,
+                    };
+
+                    if let Some(secs) = interval_secs {
+                        if last_sync.elapsed() >= Duration::from_secs(secs) {
+                            last_sync = Instant::now();
+                            let _ =
+                                run_sync_all_internal(&bg_handle, Arc::clone(&db_for_bg), true)
+                                    .await;
+                        }
+                    }
+                }
+            });
+        }
+
+        #[cfg(not(desktop))]
+        let _ = db_data_dir;
+
+        Ok(())
+    });
 
     #[cfg(desktop)]
     let builder = builder.on_window_event(|window, event| {

@@ -198,7 +198,7 @@ pub struct LlmProfile {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
+#[serde(rename_all = "camelCase", default)]
 pub struct UserProfile {
     pub name: String,
     pub initial: String,
@@ -210,8 +210,23 @@ pub struct UserProfile {
     pub quiet_night_mode: bool,
 }
 
+impl Default for UserProfile {
+    fn default() -> Self {
+        Self {
+            name: "我的邮箱".into(),
+            initial: "我".into(),
+            primary_email: String::new(),
+            signature: String::new(),
+            undo_seconds: 5,
+            minimal_reading: true,
+            enable_shortcuts: true,
+            quiet_night_mode: false,
+        }
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
+#[serde(rename_all = "camelCase", default)]
 pub struct SystemSettingsState {
     pub vacation_responder: bool,
     pub auto_forward: bool,
@@ -230,6 +245,24 @@ pub struct SystemSettingsState {
     pub translation_engine: String,
     #[serde(default = "default_translation_target_lang")]
     pub translation_target_lang: String,
+}
+
+impl Default for SystemSettingsState {
+    fn default() -> Self {
+        Self {
+            vacation_responder: false,
+            auto_forward: false,
+            blocklist: vec![],
+            sync_frequency: "每 5 分钟".into(),
+            cache_text: "本地附件缓存当前占用 0 KB".into(),
+            minimize_to_tray: true,
+            desktop_notifications: true,
+            cache_bytes: 0,
+            db_size_bytes: 0,
+            translation_engine: default_translation_engine(),
+            translation_target_lang: default_translation_target_lang(),
+        }
+    }
 }
 
 fn default_true() -> bool {

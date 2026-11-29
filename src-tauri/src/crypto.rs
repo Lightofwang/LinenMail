@@ -17,16 +17,18 @@ impl LocalCipher {
     pub fn load_or_create(data_dir: &Path) -> Result<Self, String> {
         let key_path = data_dir.join(KEY_FILE_NAME);
         if key_path.exists() {
-            let encoded = fs::read_to_string(&key_path)
-                .map_err(|e| format!("无法读取本地密钥文件: {}", e))?;
-            let bytes = B64
-                .decode(encoded.trim())
-                .map_err(|e| format!("本地密钥格式无效: {}", e))?;
-            if bytes.len() == 32 {
-                let mut key = [0u8; 32];
-                key.copy_from_slice(&bytes);
-                return Ok(Self { key });
+            if let Ok(encoded) = fs::read_to_string(&key_path) {
+                if let Ok(bytes) = B64.decode(encoded.trim()) {
+                    if bytes.len() == 32 {
+                        let mut key = [0u8; 32];
+                        key.copy_from_slice(&bytes);
+                        return Ok(Self { key });
+                    }
+                }
             }
+            // Key file exists but is unreadable/corrupted/truncated — back it up and regenerate
+            let backup_path = data_dir.join(format!("{}.corrupt", KEY_FILE_NAME));
+            let _ = fs::rename(&key_path, &backup_path);
         }
 
         let mut key = [0u8; 32];

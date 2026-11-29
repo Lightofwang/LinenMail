@@ -36,12 +36,18 @@ pub struct Database {
 impl Database {
     #[allow(dead_code)]
     pub fn initialize() -> Result<Self, String> {
-        Self::initialize_with_dir(None)
+        Self::initialize_with_dirs(vec![])
     }
 
+    #[allow(dead_code)]
     pub fn initialize_with_dir(app_data_dir: Option<PathBuf>) -> Result<Self, String> {
-        let (data_dir, portable_mode) = resolve_data_dir(app_data_dir)?;
-        fs::create_dir_all(&data_dir).map_err(|e| format!("无法创建数据目录: {}", e))?;
+        let candidates = app_data_dir.into_iter().collect();
+        Self::initialize_with_dirs(candidates)
+    }
+
+    pub fn initialize_with_dirs(candidate_dirs: Vec<PathBuf>) -> Result<Self, String> {
+        let (data_dir, portable_mode) = resolve_data_dir_candidates(candidate_dirs)?;
+        fs::create_dir_all(&data_dir).map_err(|e| format!("无法创建数据目录 ({}): {}", data_dir.display(), e))?;
 
         let attachments_dir = data_dir.join("attachments");
         fs::create_dir_all(&attachments_dir).map_err(|e| format!("无法创建附件目录: {}", e))?;
@@ -50,12 +56,14 @@ impl Database {
         let db_path = data_dir.join("linenmail.db");
 
         let conn = Connection::open(&db_path).map_err(|e| format!("无法打开本地 SQLite 数据库: {}", e))?;
-        conn.execute_batch(
+        // Wait up to 8s when another instance (e.g. hidden system tray process) or antivirus touches the DB
+        let _ = conn.busy_timeout(std::time::Duration::from_secs(8));
+        let _ = conn.execute_batch("PRAGMA foreign_keys = ON;");
+        // WAL & synchronous pragmas are best-effort so transient locks or mobile FS quirks never crash startup
+        let _ = conn.execute_batch(
             "PRAGMA journal_mode = WAL;
-             PRAGMA foreign_keys = ON;
              PRAGMA synchronous = NORMAL;",
-        )
-        .map_err(|e| format!("数据库初始化参数失败: {}", e))?;
+        );
 
         let db = Self {
             conn,
@@ -65,11 +73,40 @@ impl Database {
             db_path,
             portable_mode,
         };
-        db.run_migrations()?;
-        db.seed_defaults_if_empty()?;
-        db.cleanup_legacy_seed_data()?;
-        db.cleanup_stored_html_entities()?;
-        db.backfill_directory_contacts()?;
+
+        let mut last_mig_err: Option<String> = None;
+        for attempt in 0..4 {
+            match db.run_migrations() {
+                Ok(()) => {
+                    last_mig_err = None;
+                    break;
+                }
+                Err(e) => {
+                    last_mig_err = Some(e);
+                    if attempt < 3 {
+                        std::thread::sleep(std::time::Duration::from_millis(300));
+                    }
+                }
+            }
+        }
+        if let Some(err) = last_mig_err {
+            return Err(err);
+        }
+
+        // Startup defaults & one-time cleanup migrations should never brick app launch
+        if let Err(e) = db.seed_defaults_if_empty() {
+            append_startup_warning(&db.data_dir, &format!("seed_defaults_if_empty: {}", e));
+        }
+        if let Err(e) = db.cleanup_legacy_seed_data() {
+            append_startup_warning(&db.data_dir, &format!("cleanup_legacy_seed_data: {}", e));
+        }
+        if let Err(e) = db.cleanup_stored_html_entities() {
+            append_startup_warning(&db.data_dir, &format!("cleanup_stored_html_entities: {}", e));
+        }
+        if let Err(e) = db.backfill_directory_contacts() {
+            append_startup_warning(&db.data_dir, &format!("backfill_directory_contacts: {}", e));
+        }
+
         Ok(db)
     }
 
@@ -283,35 +320,17 @@ impl Database {
             );
         }
 
-        if self.get_kv::<UserProfile>("user_profile")?.is_none() {
-            let default_profile = UserProfile {
-                name: "我的邮箱".into(),
-                initial: "我".into(),
-                primary_email: String::new(),
-                signature: String::new(),
-                undo_seconds: 5,
-                minimal_reading: true,
-                enable_shortcuts: true,
-                quiet_night_mode: false,
-            };
-            self.set_kv("user_profile", &default_profile)?;
+        if self.get_kv::<UserProfile>("user_profile").ok().flatten().is_none() {
+            let _ = self.set_kv("user_profile", &UserProfile::default());
         }
 
-        if self.get_kv::<SystemSettingsState>("system_settings")?.is_none() {
-            let default_settings = SystemSettingsState {
-                vacation_responder: false,
-                auto_forward: false,
-                blocklist: vec![],
-                sync_frequency: "每 5 分钟".into(),
-                cache_text: "本地附件缓存当前占用 0 KB".into(),
-                minimize_to_tray: true,
-                desktop_notifications: true,
-                cache_bytes: 0,
-                db_size_bytes: 0,
-                translation_engine: "ai".into(),
-                translation_target_lang: "auto".into(),
-            };
-            self.set_kv("system_settings", &default_settings)?;
+        if self
+            .get_kv::<SystemSettingsState>("system_settings")
+            .ok()
+            .flatten()
+            .is_none()
+        {
+            let _ = self.set_kv("system_settings", &SystemSettingsState::default());
         }
 
         Ok(())
@@ -320,7 +339,12 @@ impl Database {
     /// One-time migration to remove legacy demo/seed records from databases created in v1.0.0
     /// without touching any user-created folders, labels, accounts, or real synced emails.
     fn cleanup_legacy_seed_data(&self) -> Result<(), String> {
-        if self.get_kv::<bool>("cleaned_seed_data_v1")?.unwrap_or(false) {
+        if self
+            .get_kv::<bool>("cleaned_seed_data_v1")
+            .ok()
+            .flatten()
+            .unwrap_or(false)
+        {
             return Ok(());
         }
 
@@ -352,14 +376,19 @@ impl Database {
             }
         }
 
-        self.set_kv("cleaned_seed_data_v1", &true)?;
+        let _ = self.set_kv("cleaned_seed_data_v1", &true);
         Ok(())
     }
 
     /// One-time migration to decode legacy HTML entities (e.g. &nbsp; / &amp;nbsp;)
     /// stored in previously synced emails in SQLite.
     fn cleanup_stored_html_entities(&self) -> Result<(), String> {
-        if self.get_kv::<bool>("cleaned_html_entities_v1")?.unwrap_or(false) {
+        if self
+            .get_kv::<bool>("cleaned_html_entities_v1")
+            .ok()
+            .flatten()
+            .unwrap_or(false)
+        {
             return Ok(());
         }
 
@@ -382,6 +411,7 @@ impl Database {
             iter.flatten().collect()
         };
 
+        let tx_started = !rows.is_empty() && self.conn.execute_batch("BEGIN IMMEDIATE;").is_ok();
         for (id, subject, preview, paragraphs_json, signoff) in rows {
             let needs_clean = subject.contains('&')
                 || preview.contains('&')
@@ -416,8 +446,11 @@ impl Database {
                 params![clean_subject, clean_preview, new_paras_json, clean_signoff, id],
             );
         }
+        if tx_started {
+            let _ = self.conn.execute_batch("COMMIT;");
+        }
 
-        self.set_kv("cleaned_html_entities_v1", &true)?;
+        let _ = self.set_kv("cleaned_html_entities_v1", &true);
         Ok(())
     }
 
@@ -452,34 +485,19 @@ impl Database {
     }
 
     pub fn get_user_profile(&self) -> Result<UserProfile, String> {
-        Ok(self.get_kv::<UserProfile>("user_profile")?.unwrap_or(UserProfile {
-            name: "我的邮箱".into(),
-            initial: "我".into(),
-            primary_email: String::new(),
-            signature: String::new(),
-            undo_seconds: 5,
-            minimal_reading: true,
-            enable_shortcuts: true,
-            quiet_night_mode: false,
-        }))
+        Ok(self
+            .get_kv::<UserProfile>("user_profile")
+            .ok()
+            .flatten()
+            .unwrap_or_default())
     }
 
     pub fn get_system_settings(&self) -> Result<SystemSettingsState, String> {
         let mut settings = self
-            .get_kv::<SystemSettingsState>("system_settings")?
-            .unwrap_or(SystemSettingsState {
-                vacation_responder: false,
-                auto_forward: false,
-                blocklist: vec![],
-                sync_frequency: "每 5 分钟".into(),
-                cache_text: String::new(),
-                minimize_to_tray: true,
-                desktop_notifications: true,
-                cache_bytes: 0,
-                db_size_bytes: 0,
-                translation_engine: "ai".into(),
-                translation_target_lang: "auto".into(),
-            });
+            .get_kv::<SystemSettingsState>("system_settings")
+            .ok()
+            .flatten()
+            .unwrap_or_default();
         let stats = self.get_cache_stats();
         settings.cache_bytes = stats.cache_bytes;
         settings.db_size_bytes = stats.db_size_bytes;
@@ -2210,14 +2228,26 @@ impl Database {
     }
 
     pub fn upsert_directory_contacts_batch(&self, list: &[DirectoryContact]) -> Result<usize, String> {
+        if list.is_empty() {
+            return Ok(0);
+        }
+        let tx_started = self.conn.execute_batch("BEGIN IMMEDIATE;").is_ok();
         let mut count = 0usize;
         for c in list {
             let trimmed = c.email.trim();
             if trimmed.is_empty() || !trimmed.contains('@') {
                 continue;
             }
-            self.upsert_directory_contact(c)?;
+            if let Err(e) = self.upsert_directory_contact(c) {
+                if tx_started {
+                    let _ = self.conn.execute_batch("ROLLBACK;");
+                }
+                return Err(e);
+            }
             count += 1;
+        }
+        if tx_started {
+            let _ = self.conn.execute_batch("COMMIT;");
         }
         Ok(count)
     }
@@ -2247,7 +2277,12 @@ impl Database {
     }
 
     fn backfill_directory_contacts(&self) -> Result<(), String> {
-        if self.get_kv::<bool>("backfilled_directory_contacts_v1")?.unwrap_or(false) {
+        if self
+            .get_kv::<bool>("backfilled_directory_contacts_v1")
+            .ok()
+            .flatten()
+            .unwrap_or(false)
+        {
             return Ok(());
         }
 
@@ -2303,12 +2338,12 @@ impl Database {
         }
 
         let _ = self.upsert_directory_contacts_batch(&extracted);
-        self.set_kv("backfilled_directory_contacts_v1", &true)?;
+        let _ = self.set_kv("backfilled_directory_contacts_v1", &true);
         Ok(())
     }
 
     pub fn get_carddav_config_state(&self) -> Result<CardDavConfigState, String> {
-        let stored = self.get_kv::<CardDavStoredConfig>("carddav_config")?;
+        let stored = self.get_kv::<CardDavStoredConfig>("carddav_config").ok().flatten();
         Ok(match stored {
             Some(c) => CardDavConfigState {
                 server_url: c.server_url,
@@ -2695,7 +2730,8 @@ impl Database {
     }
 }
 
-#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+#[derive(Debug, Clone, Default, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
 struct CardDavStoredConfig {
     server_url: String,
     username: String,
@@ -2767,23 +2803,49 @@ fn extract_llm_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<(LlmProfile, Str
     Ok((profile, enc))
 }
 
-fn resolve_data_dir(app_data_dir: Option<PathBuf>) -> Result<(PathBuf, bool), String> {
+fn append_startup_warning(data_dir: &Path, message: &str) {
+    use std::io::Write;
+    let log_path = data_dir.join("linenmail-startup.log");
+    let ts = Local::now().format("%Y-%m-%d %H:%M:%S");
+    if let Ok(mut file) = fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(&log_path)
+    {
+        let _ = writeln!(file, "[{}] [WARN] {}", ts, message);
+    }
+}
+
+fn resolve_data_dir_candidates(candidates: Vec<PathBuf>) -> Result<(PathBuf, bool), String> {
     #[cfg(not(any(target_os = "android", target_os = "ios")))]
     {
         if let Ok(exe) = std::env::current_exe() {
             if let Some(exe_dir) = exe.parent() {
                 if exe_dir.join("portable.flag").exists() || exe_dir.join("linenmail-data").exists() {
-                    return Ok((exe_dir.join("linenmail-data"), true));
+                    let portable_dir = exe_dir.join("linenmail-data");
+                    if fs::create_dir_all(&portable_dir).is_ok() {
+                        return Ok((portable_dir, true));
+                    }
                 }
             }
         }
         if let Some(proj) = ProjectDirs::from("cn", "LinenMail", "LinenMail") {
-            return Ok((proj.data_local_dir().to_path_buf(), false));
+            let local_dir = proj.data_local_dir().to_path_buf();
+            if fs::create_dir_all(&local_dir).is_ok() {
+                return Ok((local_dir, false));
+            }
         }
     }
 
-    if let Some(dir) = app_data_dir {
-        return Ok((dir, false));
+    for dir in candidates {
+        if !dir.as_os_str().is_empty() && fs::create_dir_all(&dir).is_ok() {
+            return Ok((dir, false));
+        }
+    }
+
+    let temp_fallback = std::env::temp_dir().join("linenmail-data");
+    if fs::create_dir_all(&temp_fallback).is_ok() {
+        return Ok((temp_fallback, true));
     }
 
     let fallback = std::env::current_dir()
