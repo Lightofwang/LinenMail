@@ -39,7 +39,7 @@ import {
   evaluateEmailSearchMatch,
   tokenizeSearchQuery,
 } from '../utils/searchHighlight';
-import { cleanMailText, isMacPlatform } from '../utils/textClean';
+import { cleanMailText, getCleanEmailPreview, isMacPlatform } from '../utils/textClean';
 
 interface MainInboxViewProps {
   emails: EmailItem[];
@@ -1131,7 +1131,7 @@ export const MainInboxView: React.FC<MainInboxViewProps> = ({
                             />
                           </>
                         ) : (
-                          <HighlightText text={cleanMailText(item.preview)} terms={searchTerms} />
+                          <HighlightText text={getCleanEmailPreview(item)} terms={searchTerms} />
                         )}
                       </p>
                       {(item.attachment || (item.attachments && item.attachments.length > 0)) && (

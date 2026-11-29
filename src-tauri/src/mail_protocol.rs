@@ -1006,7 +1006,7 @@ fn fetch_and_store_uids<T: std::io::Read + std::io::Write>(
         let mut paragraphs: Vec<String> = plain_body
             .lines()
             .map(|l| l.trim())
-            .filter(|l| !l.is_empty())
+            .filter(|l| !l.is_empty() && !looks_like_css_or_html_line(l))
             .map(|l| l.to_string())
             .collect();
 
@@ -1015,11 +1015,16 @@ fn fetch_and_store_uids<T: std::io::Read + std::io::Write>(
         }
 
         let preview: String = paragraphs
-            .first()
-            .cloned()
-            .unwrap_or_default()
+            .iter()
+            .take(3)
+            .map(|s| s.as_str())
+            .collect::<Vec<_>>()
+            .join(" ")
+            .split_whitespace()
+            .collect::<Vec<_>>()
+            .join(" ")
             .chars()
-            .take(80)
+            .take(110)
             .collect();
 
         let initials = sender_name
@@ -1668,9 +1673,14 @@ fn classify_imap_folder(raw_name: &str, decoded: &str) -> (String, String) {
 }
 
 /// Picks the cleanest body text between `text/plain` and `text/html`:
-/// if `text/plain` contains U+FFFD replacement chars while `text/html` has fewer, prefers `text/html`.
+/// - `mail-parser` 0.9 auto-converts `text/html` in `body_text(0)` when no `text/plain` part exists,
+///   which can leak raw `<style>` CSS selectors (e.g. `.fix_media, .netease_mail_readhtml ...`).
+/// - Whenever `text/plain` looks like raw CSS/HTML noise or contains more U+FFFD replacement chars
+///   than `text/html`, prefer our hardened `strip_html_safely(&html)`.
 fn extract_clean_body_text(parsed: &mail_parser::Message<'_>) -> String {
-    let text_opt = parsed.body_text(0).map(|t| decode_html_entities(&t));
+    let text_opt = parsed
+        .body_text(0)
+        .map(|t| strip_css_noise_from_text(&decode_html_entities(&t)));
     let html_opt = parsed.body_html(0).map(|h| strip_html_safely(&h));
 
     match (text_opt, html_opt) {
@@ -1680,11 +1690,16 @@ fn extract_clean_body_text(parsed: &mail_parser::Message<'_>) -> String {
             if text_trimmed.is_empty() {
                 return html;
             }
-            let text_bad = text.chars().filter(|&c| c == '\u{FFFD}').count();
-            if text_bad > 0 && !html_trimmed.is_empty() {
-                let html_bad = html.chars().filter(|&c| c == '\u{FFFD}').count();
-                if html_bad < text_bad {
+            if !html_trimmed.is_empty() {
+                if looks_like_css_or_html_blob(text_trimmed) {
                     return html;
+                }
+                let text_bad = text.chars().filter(|&c| c == '\u{FFFD}').count();
+                if text_bad > 0 {
+                    let html_bad = html.chars().filter(|&c| c == '\u{FFFD}').count();
+                    if html_bad < text_bad {
+                        return html;
+                    }
                 }
             }
             text
@@ -2129,53 +2144,267 @@ fn strip_crlf(line: &[u8]) -> &[u8] {
     &line[..end]
 }
 
-/// Safe, zero-dependency HTML-to-plain-text extractor so untrusted HTML emails
-/// are never injected into the DOM as raw HTML.
-fn strip_html_safely(html: &str) -> String {
-    let mut out = String::with_capacity(html.len() / 2);
-    let mut in_tag = false;
-    let mut in_skip_block = false;
-    let mut tag_buf = String::new();
+/// Case-insensitive search for a strictly-ASCII byte needle inside a UTF-8 `&str`.
+/// Because ASCII bytes (< 0x80) never appear inside multi-byte UTF-8 sequences,
+/// any returned index is guaranteed to be a valid UTF-8 character boundary.
+fn find_ascii_ci(haystack: &str, needle_ascii: &[u8]) -> Option<usize> {
+    let h = haystack.as_bytes();
+    let n = needle_ascii.len();
+    if n == 0 || n > h.len() {
+        return None;
+    }
+    for idx in 0..=h.len() - n {
+        if h[idx..idx + n].eq_ignore_ascii_case(needle_ascii) {
+            return Some(idx);
+        }
+    }
+    None
+}
 
-    for ch in html.chars() {
-        if ch == '<' {
-            in_tag = true;
-            tag_buf.clear();
-            continue;
-        }
-        if ch == '>' {
-            in_tag = false;
-            let trimmed = tag_buf.trim();
-            let lower = trimmed.to_lowercase();
-            if lower.starts_with("script") || lower.starts_with("style") {
-                in_skip_block = true;
-            } else if lower.starts_with("/script") || lower.starts_with("/style") {
-                in_skip_block = false;
-            } else if !in_skip_block && lower.starts_with("img") {
-                if let Some(alt_text) = extract_img_emoji_alt(trimmed) {
-                    out.push_str(&alt_text);
+fn matches_open_tag(bytes: &[u8], tag_ascii: &[u8]) -> bool {
+    // Expects `bytes` starting right after `<`
+    let n = tag_ascii.len();
+    if bytes.len() < n || !bytes[..n].eq_ignore_ascii_case(tag_ascii) {
+        return false;
+    }
+    matches!(
+        bytes.get(n),
+        None | Some(b'>') | Some(b'/') | Some(b' ') | Some(b'\t') | Some(b'\r') | Some(b'\n')
+    )
+}
+
+pub(crate) fn looks_like_css_or_html_line(line: &str) -> bool {
+    let trimmed = line.trim();
+    if trimmed.is_empty() {
+        return false;
+    }
+    let lower = trimmed.to_lowercase();
+    if lower.starts_with("@media")
+        || lower.starts_with("@import")
+        || lower.starts_with("@font-face")
+        || lower.starts_with("@keyframes")
+        || lower.starts_with("<!doctype")
+        || lower.starts_with("<html")
+        || lower.starts_with("<style")
+        || lower.starts_with("<head")
+        || lower.starts_with("<!--")
+        || lower.starts_with("/*")
+    {
+        return true;
+    }
+    // CSS rule blocks (e.g. `.fix_media, .netease_mail_readhtml .ntes-edm-desktop { display: none; }`)
+    if (lower.contains('{') || lower.contains('}'))
+        && (lower.contains("display:")
+            || lower.contains("font-size:")
+            || lower.contains("font-family:")
+            || lower.contains("margin:")
+            || lower.contains("padding:")
+            || lower.contains("width:")
+            || lower.contains("height:")
+            || lower.contains("background")
+            || lower.contains("line-height:")
+            || lower.contains("text-align:")
+            || lower.contains("!important")
+            || lower.contains("-webkit-")
+            || lower.contains("-ms-"))
+    {
+        return true;
+    }
+    // Truncated CSS selector lists at the start of a preview (e.g. `.fix_media, .netease_mail_readhtml .ntes-edm-desktop ...`)
+    if lower.starts_with('.') || lower.starts_with('#') {
+        let mut chars = lower[1..].chars();
+        if let Some(first) = chars.next() {
+            if first.is_ascii_alphabetic() || first == '_' || first == '-' {
+                let has_css_clue = lower.contains(", .")
+                    || lower.contains(" .")
+                    || lower.contains('{')
+                    || lower.contains('}')
+                    || lower.contains("netease")
+                    || lower.contains("readhtml")
+                    || lower.contains("edm")
+                    || lower.contains("media")
+                    || lower.contains("wrapper")
+                    || lower.contains("container")
+                    || lower.contains("!important");
+                let has_cjk = trimmed.chars().any(|c| ('\u{4E00}'..='\u{9FFF}').contains(&c));
+                if has_css_clue && !has_cjk {
+                    return true;
                 }
-            } else if lower.starts_with("br")
-                || lower.starts_with("/p")
-                || lower.starts_with("/div")
-                || lower.starts_with("/li")
-                || lower.starts_with("/tr")
-                || lower.starts_with("/h")
-            {
-                out.push('\n');
+            }
+        }
+    }
+    false
+}
+
+pub(crate) fn looks_like_css_or_html_blob(text: &str) -> bool {
+    let first_non_empty = text.lines().map(|l| l.trim()).find(|l| !l.is_empty());
+    if let Some(first) = first_non_empty {
+        if looks_like_css_or_html_line(first) {
+            return true;
+        }
+    }
+    let trimmed = text.trim();
+    let lower = trimmed.to_lowercase();
+    if lower.starts_with("<!doctype") || lower.starts_with("<html") || lower.starts_with("<style") {
+        return true;
+    }
+    false
+}
+
+fn strip_css_noise_from_text(text: &str) -> String {
+    // Also strip inline `<style>...</style>` or `<!--...-->` if a text/plain part literally embedded HTML
+    let cleaned = if text.contains("<style") || text.contains("<STYLE") || text.contains("<!--") {
+        strip_html_safely(text)
+    } else {
+        text.to_string()
+    };
+
+    let mut out_lines: Vec<&str> = Vec::new();
+    let mut brace_depth: i32 = 0;
+
+    for raw_line in cleaned.lines() {
+        let trimmed = raw_line.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+
+        if brace_depth > 0 {
+            let opens = trimmed.bytes().filter(|&b| b == b'{').count() as i32;
+            let closes = trimmed.bytes().filter(|&b| b == b'}').count() as i32;
+            brace_depth = (brace_depth + opens - closes).max(0);
+            continue;
+        }
+
+        if looks_like_css_or_html_line(trimmed) {
+            let opens = trimmed.bytes().filter(|&b| b == b'{').count() as i32;
+            let closes = trimmed.bytes().filter(|&b| b == b'}').count() as i32;
+            if opens > closes {
+                brace_depth = opens - closes;
             }
             continue;
         }
-        if in_tag {
-            if tag_buf.len() < 256 {
-                tag_buf.push(ch);
+
+        // Skip standalone selector lines opening a multi-line CSS block (`body, table, td {`)
+        if trimmed.ends_with('{') && !trimmed.chars().any(|c| ('\u{4E00}'..='\u{9FFF}').contains(&c))
+        {
+            let opens = trimmed.bytes().filter(|&b| b == b'{').count() as i32;
+            let closes = trimmed.bytes().filter(|&b| b == b'}').count() as i32;
+            if opens > closes {
+                brace_depth = opens - closes;
+                continue;
             }
-        } else if !in_skip_block {
+        }
+
+        out_lines.push(trimmed);
+    }
+
+    out_lines.join("\n")
+}
+
+/// Safe, zero-dependency HTML-to-plain-text extractor so untrusted HTML emails
+/// are never injected into the DOM as raw HTML and `<style>`/`<script>`/`<head>`/comments
+/// never leak CSS selectors into email previews.
+pub(crate) fn strip_html_safely(html: &str) -> String {
+    let bytes = html.as_bytes();
+    let len = bytes.len();
+    let mut out = String::with_capacity(len / 2);
+    let mut i = 0usize;
+
+    const SKIP_BLOCKS: &[(&[u8], &[u8])] = &[
+        (b"style", b"</style"),
+        (b"script", b"</script"),
+        (b"head", b"</head"),
+        (b"title", b"</title"),
+        (b"noscript", b"</noscript"),
+        (b"template", b"</template"),
+        (b"svg", b"</svg"),
+    ];
+
+    while i < len {
+        if bytes[i] == b'<' {
+            let after_lt = &bytes[i + 1..];
+
+            // 1. HTML comments (including `<!--[if mso]>...<![endif]-->`)
+            if after_lt.starts_with(b"!--") {
+                if let Some(end_rel) = find_ascii_ci(&html[i + 4..], b"-->") {
+                    i += 4 + end_rel + 3;
+                    continue;
+                } else {
+                    break;
+                }
+            }
+
+            // 2. Non-content blocks (`<style>`, `<script>`, `<head>`, `<title>`, `<svg>`, etc.)
+            let mut skipped_block = false;
+            for &(open_tag, close_tag) in SKIP_BLOCKS {
+                if matches_open_tag(after_lt, open_tag) {
+                    if let Some(close_rel) = find_ascii_ci(&html[i + 1..], close_tag) {
+                        let close_start = i + 1 + close_rel + close_tag.len();
+                        if let Some(gt_rel) = bytes[close_start..].iter().position(|&b| b == b'>') {
+                            i = close_start + gt_rel + 1;
+                        } else {
+                            i = len;
+                        }
+                    } else {
+                        i = len;
+                    }
+                    out.push('\n');
+                    skipped_block = true;
+                    break;
+                }
+            }
+            if skipped_block {
+                continue;
+            }
+
+            // 3. Regular HTML tags
+            if let Some(gt_rel) = bytes[i + 1..].iter().position(|&b| b == b'>') {
+                let tag_inner = html[i + 1..i + 1 + gt_rel].trim();
+                let tag_bytes = tag_inner.as_bytes();
+                if matches_open_tag(tag_bytes, b"img") {
+                    if let Some(alt_text) = extract_img_emoji_alt(tag_inner) {
+                        out.push_str(&alt_text);
+                    }
+                } else if matches_open_tag(tag_bytes, b"br")
+                    || matches_open_tag(tag_bytes, b"hr")
+                    || matches_open_tag(tag_bytes, b"/p")
+                    || matches_open_tag(tag_bytes, b"/div")
+                    || matches_open_tag(tag_bytes, b"/li")
+                    || matches_open_tag(tag_bytes, b"/tr")
+                    || matches_open_tag(tag_bytes, b"/td")
+                    || matches_open_tag(tag_bytes, b"/th")
+                    || matches_open_tag(tag_bytes, b"/blockquote")
+                    || matches_open_tag(tag_bytes, b"/section")
+                    || matches_open_tag(tag_bytes, b"/h1")
+                    || matches_open_tag(tag_bytes, b"/h2")
+                    || matches_open_tag(tag_bytes, b"/h3")
+                    || matches_open_tag(tag_bytes, b"/h4")
+                    || matches_open_tag(tag_bytes, b"/h5")
+                    || matches_open_tag(tag_bytes, b"/h6")
+                {
+                    out.push('\n');
+                }
+                i += 1 + gt_rel + 1;
+                continue;
+            }
+        }
+
+        if let Some(ch) = html[i..].chars().next() {
             out.push(ch);
+            i += ch.len_utf8();
+        } else {
+            break;
         }
     }
 
-    decode_html_entities(&out)
+    let decoded = decode_html_entities(&out);
+    // Final pass to filter out any stray CSS lines (e.g. from broken markup)
+    decoded
+        .lines()
+        .map(|l| l.trim())
+        .filter(|l| !l.is_empty() && !looks_like_css_or_html_line(l))
+        .collect::<Vec<_>>()
+        .join("\n")
 }
 
 /// Preserves short emoji/expression alt text on inline `<img>` tags (e.g. WeCom/QQ emoji images).

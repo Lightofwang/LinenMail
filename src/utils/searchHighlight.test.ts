@@ -142,6 +142,32 @@ async function runServiceTests() {
   assert.equal(empty.total, 0);
   assert.deepEqual(empty.terms, []);
 
+  // 8. CSS preview & plain-text paragraph leakage (e.g. NetEase EDM `<style>.fix_media ...`) falls back to clean prose
+  const { getCleanEmailPreview, getCleanEmailParagraphs, looksLikeCssOrHtmlText } = await import(
+    './textClean'
+  );
+  assert.equal(
+    looksLikeCssOrHtmlText('.fix_media, .netease_mail_readhtml .ntes-edm-desktop ...'),
+    true
+  );
+  assert.equal(looksLikeCssOrHtmlText('您的网易邮箱已开启新设备安全提醒'), false);
+  const cleanedPreview = getCleanEmailPreview({
+    preview: '.fix_media, .netease_mail_readhtml .ntes-edm-desktop ...',
+    paragraphs: ['.fix_media, .netease_mail_readhtml .ntes-edm-desktop { display: none; }'],
+    bodyHtml:
+      '<html><head><style type="text/css">.fix_media, .netease_mail_readhtml .ntes-edm-desktop > td { display: none; }</style></head><body><!-- comment --><div>尊敬的网易邮箱用户：您的账号已完成安全登录验证。</div></body></html>',
+  });
+  assert.equal(cleanedPreview, '尊敬的网易邮箱用户：您的账号已完成安全登录验证。');
+
+  const dirtyNetEasePara =
+    '.fix_media, .netease_mail_readhtml .ntes-edm-desktop { display: block !important; } .fix_media, .netease_mail_readhtml .ntes-edm-mobile { display: none !important; } .ms-outlook-html-content-root div.ntes-edm-mobile{ display: none !important; } 网易邮箱账号安全通知';
+  const cleanedWithoutHtml = getCleanEmailParagraphs(
+    [dirtyNetEasePara, '尊敬的网易邮箱用户：'],
+    null,
+    false
+  );
+  assert.deepEqual(cleanedWithoutHtml, ['网易邮箱账号安全通知', '尊敬的网易邮箱用户：']);
+
   console.log('All searchHighlight & mailService.searchEmails tests passed!');
 }
 

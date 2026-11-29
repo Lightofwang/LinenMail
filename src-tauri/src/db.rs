@@ -148,6 +148,9 @@ impl Database {
         if let Err(e) = db.cleanup_stored_html_entities() {
             append_startup_warning(&db.data_dir, &format!("cleanup_stored_html_entities: {}", e));
         }
+        if let Err(e) = db.cleanup_css_in_stored_previews() {
+            append_startup_warning(&db.data_dir, &format!("cleanup_css_in_stored_previews: {}", e));
+        }
         if let Err(e) = db.backfill_directory_contacts() {
             append_startup_warning(&db.data_dir, &format!("backfill_directory_contacts: {}", e));
         }
@@ -496,6 +499,109 @@ impl Database {
         }
 
         let _ = self.set_kv("cleaned_html_entities_v1", &true);
+        Ok(())
+    }
+
+    /// One-time migration to regenerate clean previews & plain paragraphs for previously synced
+    /// HTML emails whose stored preview leaked raw `<style>` CSS selectors (e.g. `.fix_media`).
+    fn cleanup_css_in_stored_previews(&self) -> Result<(), String> {
+        if self
+            .get_kv::<bool>("cleaned_css_previews_v1")
+            .ok()
+            .flatten()
+            .unwrap_or(false)
+        {
+            return Ok(());
+        }
+
+        let rows: Vec<(String, String, String, Option<String>)> = {
+            let mut stmt = self
+                .conn
+                .prepare("SELECT id, preview, paragraphs_json, body_html FROM emails")
+                .map_err(|e| format!("查询历史邮件摘要失败: {}", e))?;
+            let iter = stmt
+                .query_map([], |r| {
+                    Ok((
+                        r.get::<_, String>(0)?,
+                        r.get::<_, String>(1)?,
+                        r.get::<_, String>(2)?,
+                        r.get::<_, Option<String>>(3)?,
+                    ))
+                })
+                .map_err(|e| format!("读取历史邮件摘要失败: {}", e))?;
+            iter.flatten().collect()
+        };
+
+        let mut updates: Vec<(String, String, String)> = Vec::new();
+        for (id, preview, paragraphs_json, body_html) in rows {
+            let parsed_paras: Vec<String> =
+                serde_json::from_str(&paragraphs_json).unwrap_or_default();
+            let first_para_bad = parsed_paras
+                .first()
+                .map(|p| crate::mail_protocol::looks_like_css_or_html_line(p))
+                .unwrap_or(false);
+            let preview_bad = crate::mail_protocol::looks_like_css_or_html_line(&preview)
+                || crate::mail_protocol::looks_like_css_or_html_blob(&preview);
+            if !preview_bad && !first_para_bad {
+                continue;
+            }
+
+            let mut clean_paras: Vec<String> = if let Some(ref html) = body_html {
+                if !html.trim().is_empty() {
+                    crate::mail_protocol::strip_html_safely(html)
+                        .lines()
+                        .map(|l| l.trim().to_string())
+                        .filter(|l| !l.is_empty() && !crate::mail_protocol::looks_like_css_or_html_line(l))
+                        .collect()
+                } else {
+                    Vec::new()
+                }
+            } else {
+                Vec::new()
+            };
+
+            if clean_paras.is_empty() {
+                clean_paras = parsed_paras
+                    .into_iter()
+                    .filter(|p| !p.trim().is_empty() && !crate::mail_protocol::looks_like_css_or_html_line(p))
+                    .collect();
+            }
+            if clean_paras.is_empty() {
+                clean_paras.push("（此邮件为图文内容，请点击查看详情）".into());
+            }
+
+            let new_preview: String = clean_paras
+                .iter()
+                .take(3)
+                .map(|s| s.as_str())
+                .collect::<Vec<_>>()
+                .join(" ")
+                .split_whitespace()
+                .collect::<Vec<_>>()
+                .join(" ")
+                .chars()
+                .take(110)
+                .collect();
+
+            if let Ok(new_paras_json) = serde_json::to_string(&clean_paras) {
+                updates.push((id, new_preview, new_paras_json));
+            }
+        }
+
+        if !updates.is_empty() {
+            let tx_started = self.conn.execute_batch("BEGIN IMMEDIATE;").is_ok();
+            for (id, new_preview, new_paras_json) in updates {
+                let _ = self.conn.execute(
+                    "UPDATE emails SET preview = ?1, paragraphs_json = ?2 WHERE id = ?3",
+                    params![new_preview, new_paras_json, id],
+                );
+            }
+            if tx_started {
+                let _ = self.conn.execute_batch("COMMIT;");
+            }
+        }
+
+        let _ = self.set_kv("cleaned_css_previews_v1", &true);
         Ok(())
     }
 

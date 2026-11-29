@@ -2,7 +2,7 @@ import React, { useEffect, useMemo, useState } from 'react';
 import { isSafeExternalUrl } from '../services/mailService';
 import { SafeEmailHtml, SmartActionLinkButton } from '../utils/safeHtmlRenderer';
 import { textContainsAnyTerm } from '../utils/searchHighlight';
-import { cleanMailText } from '../utils/textClean';
+import { cleanMailText, getCleanEmailParagraphs } from '../utils/textClean';
 import { parseEmailThread, QuotedMessage } from '../utils/threadParser';
 import { HighlightText } from './HighlightText';
 
@@ -295,9 +295,14 @@ export const EmailBodyRenderer: React.FC<EmailBodyRendererProps> = ({
 
   const hasRichHtml = Boolean(!isTranslated && bodyHtml && bodyHtml.trim().length > 0);
 
+  const cleanedParagraphs = useMemo(
+    () => getCleanEmailParagraphs(paragraphs, bodyHtml, isTranslated),
+    [paragraphs, bodyHtml, isTranslated]
+  );
+
   const parsed = useMemo(
-    () => parseEmailThread(paragraphs, subject),
-    [paragraphs, subject]
+    () => parseEmailThread(cleanedParagraphs, subject),
+    [cleanedParagraphs, subject]
   );
 
   const hasQuoted = parsed.quotedMessages.length > 0;
@@ -331,9 +336,9 @@ export const EmailBodyRenderer: React.FC<EmailBodyRendererProps> = ({
   }
 
   return (
-    <div className="max-w-[82ch] flex flex-col gap-5">
+    <div className="w-full flex flex-col gap-5">
       {(hasRichHtml || loadingHtml) && (
-        <div className="flex items-center justify-between gap-2">
+        <div className="w-full flex items-center justify-between gap-2">
           {loadingHtml && !hasRichHtml ? (
             <span className="inline-flex items-center gap-1.5 font-label text-label-sm text-light-on-surface-variant">
               <span
@@ -363,52 +368,55 @@ export const EmailBodyRenderer: React.FC<EmailBodyRendererProps> = ({
         </div>
       )}
 
-      {/* Primary Sender Message */}
-      {(hasPrimaryProse || parsed.primarySignature.length > 0 || signoff) && (
-        <div className="flex flex-col gap-3">
-          {hasPrimaryProse ? (
-            <div className="font-body text-body-lg text-light-on-surface text-pretty flex flex-col gap-gutter-md leading-relaxed">
-              {parsed.primaryBody.map((p, idx) =>
-                renderPlainParagraph(p, idx, parsed.primaryBody, subject, highlightTerms)
-              )}
-            </div>
-          ) : (
-            hasQuoted && (
-              <div className="inline-flex items-center gap-1.5 font-label text-label-md text-light-on-surface-variant">
-                <span className="material-symbols-outlined text-title-md text-light-primary" aria-hidden="true">
-                  forward
-                </span>
-                <span>发件人直接转发了以下邮件（未附加留言）</span>
+      {/* Centered Plain-Text Reading Column */}
+      <div className="w-full max-w-[82ch] mx-auto flex flex-col gap-5">
+        {/* Primary Sender Message */}
+        {(hasPrimaryProse || parsed.primarySignature.length > 0 || signoff) && (
+          <div className="flex flex-col gap-3">
+            {hasPrimaryProse ? (
+              <div className="font-body text-body-lg text-light-on-surface text-pretty flex flex-col gap-gutter-md leading-relaxed">
+                {parsed.primaryBody.map((p, idx) =>
+                  renderPlainParagraph(p, idx, parsed.primaryBody, subject, highlightTerms)
+                )}
               </div>
-            )
-          )}
+            ) : (
+              hasQuoted && (
+                <div className="inline-flex items-center gap-1.5 font-label text-label-md text-light-on-surface-variant">
+                  <span className="material-symbols-outlined text-title-md text-light-primary" aria-hidden="true">
+                    forward
+                  </span>
+                  <span>发件人直接转发了以下邮件（未附加留言）</span>
+                </div>
+              )
+            )}
 
-          {parsed.primarySignature.length > 0 && (
-            <SignatureBlock lines={parsed.primarySignature} highlightTerms={highlightTerms} />
-          )}
+            {parsed.primarySignature.length > 0 && (
+              <SignatureBlock lines={parsed.primarySignature} highlightTerms={highlightTerms} />
+            )}
 
-          {signoff && (
-            <p className="font-body text-body-md text-light-on-surface-variant whitespace-pre-line">
-              <HighlightText text={cleanMailText(signoff)} terms={highlightTerms} trackHit />
-            </p>
-          )}
-        </div>
-      )}
+            {signoff && (
+              <p className="font-body text-body-md text-light-on-surface-variant whitespace-pre-line">
+                <HighlightText text={cleanMailText(signoff)} terms={highlightTerms} trackHit />
+              </p>
+            )}
+          </div>
+        )}
 
-      {/* Forwarded / Quoted Message Cards */}
-      {hasQuoted && (
-        <div className="flex flex-col gap-4" key={emailId}>
-          {parsed.quotedMessages.map((qm, idx) => (
-            <QuotedMessageCard
-              key={`${emailId}-q-${idx}`}
-              message={qm}
-              index={idx}
-              defaultExpanded={idx === 0}
-              highlightTerms={highlightTerms}
-            />
-          ))}
-        </div>
-      )}
+        {/* Forwarded / Quoted Message Cards */}
+        {hasQuoted && (
+          <div className="flex flex-col gap-4" key={emailId}>
+            {parsed.quotedMessages.map((qm, idx) => (
+              <QuotedMessageCard
+                key={`${emailId}-q-${idx}`}
+                message={qm}
+                index={idx}
+                defaultExpanded={idx === 0}
+                highlightTerms={highlightTerms}
+              />
+            ))}
+          </div>
+        )}
+      </div>
     </div>
   );
 };

@@ -1,5 +1,5 @@
 import { EmailItem, EmailSearchMatch, SearchMatchField } from '../types/mail';
-import { cleanMailText } from './textClean';
+import { cleanMailText, looksLikeCssOrHtmlText } from './textClean';
 
 export interface HighlightSegment {
   text: string;
@@ -41,7 +41,7 @@ export function stripHtmlToSearchText(html?: string | null): string {
 
   const withoutNonText = html
     .replace(/<!--[\s\S]*?-->/g, ' ')
-    .replace(/<(style|script|head|noscript|template)\b[^>]*>[\s\S]*?<\/\1>/gi, ' ')
+    .replace(/<(style|script|head|title|noscript|template|svg)\b[^>]*>[\s\S]*?<\/\1>/gi, ' ')
     .replace(/<(br|hr)\b[^>]*\/?>/gi, ' ')
     .replace(/<\/(p|div|li|tr|td|th|h[1-6]|blockquote|section|article|header|footer)>/gi, ' ')
     .replace(/<[^>]+>/g, ' ');
@@ -56,7 +56,7 @@ export function stripHtmlToSearchText(html?: string | null): string {
 export function getEmailSearchableBodyText(mail: EmailItem): string {
   const paraParts = (mail.paragraphs || [])
     .map((p) => cleanMailText(p).replace(/\s+/g, ' ').trim())
-    .filter(Boolean);
+    .filter((p) => p.length > 0 && !looksLikeCssOrHtmlText(p));
 
   const signoff = mail.signoff ? cleanMailText(mail.signoff).replace(/\s+/g, ' ').trim() : '';
   const plainJoined = [...paraParts, signoff].filter(Boolean).join(' ');
@@ -76,7 +76,8 @@ export function getEmailSearchableBodyText(mail: EmailItem): string {
   }
 
   if (plainJoined) return plainJoined;
-  return cleanMailText(mail.preview || '').replace(/\s+/g, ' ').trim();
+  const fallbackPreview = cleanMailText(mail.preview || '').replace(/\s+/g, ' ').trim();
+  return looksLikeCssOrHtmlText(fallbackPreview) ? '' : fallbackPreview;
 }
 
 function escapeRegExp(value: string): string {
