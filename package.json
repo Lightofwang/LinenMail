@@ -16,7 +16,7 @@
     "tauri:build:portable": "tauri build --no-bundle",
     "tauri:build:dmg": "tauri build --bundles dmg --target universal-apple-darwin",
     "tauri:android:init": "tauri android init --ci",
-    "tauri:build:android": "tauri android build --apk true --target aarch64"
+    "tauri:build:android": "tauri android build --apk --target aarch64 --ci"
   },
   "dependencies": {
     "@google/genai": "^2.4.0",
