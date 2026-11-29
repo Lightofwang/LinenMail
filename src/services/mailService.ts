@@ -916,13 +916,69 @@ export const mailService = {
     apiKey?: string;
     model?: string;
     temperature?: number;
+    apiFormat?: 'openai' | 'anthropic';
     messages: { role: string; content: string }[];
   }): Promise<string> {
     if (isTauriRuntime()) {
       return invoke<string>('invoke_llm_chat', { req });
     }
-    const baseUrl = (req.baseUrl || '').replace(/\/+$/, '');
-    const res = await fetch(`${baseUrl}/chat/completions`, {
+    const baseUrl = (req.baseUrl || '').trim().replace(/\/+$/, '');
+    const lowerBase = baseUrl.toLowerCase();
+    const useAnthropic =
+      req.apiFormat === 'anthropic' ||
+      (!req.apiFormat && (lowerBase.includes('anthropic') || lowerBase.endsWith('/messages')));
+
+    if (useAnthropic) {
+      const endpoint = lowerBase.endsWith('/messages')
+        ? baseUrl
+        : lowerBase.endsWith('/v1')
+        ? `${baseUrl}/messages`
+        : lowerBase.includes('anthropic.com') && !lowerBase.includes('/v1/')
+        ? `${baseUrl}/v1/messages`
+        : `${baseUrl}/messages`;
+      const systemParts = req.messages
+        .filter((m) => m.role === 'system' && m.content.trim())
+        .map((m) => m.content);
+      const chatMessages = req.messages
+        .filter((m) => m.role !== 'system')
+        .map((m) => ({
+          role: m.role === 'assistant' ? 'assistant' : 'user',
+          content: m.content,
+        }));
+      const res = await fetch(endpoint, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'anthropic-version': '2023-06-01',
+          ...(req.apiKey ? { 'x-api-key': req.apiKey } : {}),
+        },
+        body: JSON.stringify({
+          model: req.model || 'claude-sonnet-4-20250514',
+          max_tokens: 4096,
+          temperature: Math.min(1, Math.max(0, req.temperature ?? 0.3)),
+          ...(systemParts.length > 0 ? { system: systemParts.join('\n\n') } : {}),
+          messages: chatMessages.length > 0 ? chatMessages : [{ role: 'user', content: 'ping' }],
+        }),
+      });
+      if (!res.ok) {
+        throw new Error(`HTTP ${res.status}`);
+      }
+      const data = await res.json();
+      const blocks = Array.isArray(data.content)
+        ? data.content
+            .map((b: { text?: string }) => b?.text || '')
+            .filter(Boolean)
+            .join('\n')
+        : '';
+      const content = blocks || data.choices?.[0]?.message?.content;
+      if (!content) throw new Error('Empty Claude response');
+      return content;
+    }
+
+    const endpoint = lowerBase.endsWith('/chat/completions')
+      ? baseUrl
+      : `${baseUrl}/chat/completions`;
+    const res = await fetch(endpoint, {
       method: 'POST',
       headers: {
         'Content-Type': 'application/json',

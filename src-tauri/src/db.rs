@@ -151,6 +151,12 @@ impl Database {
         if let Err(e) = db.cleanup_css_in_stored_previews() {
             append_startup_warning(&db.data_dir, &format!("cleanup_css_in_stored_previews: {}", e));
         }
+        if let Err(e) = db.cleanup_unconfigured_default_llm_profiles() {
+            append_startup_warning(
+                &db.data_dir,
+                &format!("cleanup_unconfigured_default_llm_profiles: {}", e),
+            );
+        }
         if let Err(e) = db.backfill_directory_contacts() {
             append_startup_warning(&db.data_dir, &format!("backfill_directory_contacts: {}", e));
         }
@@ -346,28 +352,14 @@ impl Database {
         let _ = self
             .conn
             .execute("ALTER TABLE emails ADD COLUMN body_html TEXT", []);
+        let _ = self.conn.execute(
+            "ALTER TABLE llm_profiles ADD COLUMN api_format TEXT NOT NULL DEFAULT ''",
+            [],
+        );
         Ok(())
     }
 
     fn seed_defaults_if_empty(&self) -> Result<(), String> {
-        let llm_count: i64 = self
-            .conn
-            .query_row("SELECT COUNT(*) FROM llm_profiles", [], |r| r.get(0))
-            .unwrap_or(0);
-
-        if llm_count == 0 {
-            let _ = self.conn.execute(
-                "INSERT OR IGNORE INTO llm_profiles (id, name, base_url, api_key_enc, model, temperature, active, enable_translate, enable_polish)
-                 VALUES ('llm-1', 'OpenAI 官方 / 默认', 'https://api.openai.com/v1', '', 'gpt-4o-mini', 0.3, 1, 1, 1)",
-                [],
-            );
-            let _ = self.conn.execute(
-                "INSERT OR IGNORE INTO llm_profiles (id, name, base_url, api_key_enc, model, temperature, active, enable_translate, enable_polish)
-                 VALUES ('llm-2', 'DeepSeek V3 (OpenAI 兼容)', 'https://api.deepseek.com/v1', '', 'deepseek-chat', 0.3, 0, 1, 1)",
-                [],
-            );
-        }
-
         if self.get_kv::<UserProfile>("user_profile").ok().flatten().is_none() {
             let _ = self.set_kv("user_profile", &UserProfile::default());
         }
@@ -381,6 +373,27 @@ impl Database {
             let _ = self.set_kv("system_settings", &SystemSettingsState::default());
         }
 
+        Ok(())
+    }
+
+    /// One-time migration to remove legacy unconfigured default LLM profiles (`llm-1`, `llm-2`)
+    /// when they have no API key saved, without affecting any user-configured models.
+    fn cleanup_unconfigured_default_llm_profiles(&self) -> Result<(), String> {
+        if self
+            .get_kv::<bool>("cleaned_default_llm_v1")
+            .ok()
+            .flatten()
+            .unwrap_or(false)
+        {
+            return Ok(());
+        }
+
+        let _ = self.conn.execute(
+            "DELETE FROM llm_profiles WHERE id IN ('llm-1', 'llm-2') AND TRIM(COALESCE(api_key_enc, '')) = ''",
+            [],
+        );
+
+        let _ = self.set_kv("cleaned_default_llm_v1", &true);
         Ok(())
     }
 
@@ -2040,13 +2053,19 @@ impl Database {
         let mut stmt = self
             .conn
             .prepare(
-                "SELECT id, name, base_url, api_key_enc, model, temperature, active, enable_translate, enable_polish
+                "SELECT id, name, base_url, api_key_enc, model, temperature, active, enable_translate, enable_polish, COALESCE(api_format, '')
                  FROM llm_profiles ORDER BY active DESC, rowid DESC",
             )
             .map_err(|e| format!("读取 AI 配置失败: {}", e))?;
         let rows = stmt
             .query_map([], |row| {
                 let enc: String = row.get(3)?;
+                let raw_fmt: String = row.get(9)?;
+                let api_format = if raw_fmt.trim().is_empty() {
+                    None
+                } else {
+                    Some(raw_fmt)
+                };
                 Ok(LlmProfile {
                     id: row.get(0)?,
                     name: row.get(1)?,
@@ -2057,6 +2076,7 @@ impl Database {
                     model: row.get(4)?,
                     temperature: row.get::<_, f64>(5)? as f32,
                     active: row.get::<_, i64>(6)? != 0,
+                    api_format,
                     enable_translate: Some(row.get::<_, i64>(7)? != 0),
                     enable_polish: Some(row.get::<_, i64>(8)? != 0),
                 })
@@ -2067,10 +2087,10 @@ impl Database {
 
     pub fn get_llm_profile_secret(&self, profile_id: Option<&str>) -> Result<Option<(LlmProfile, String)>, String> {
         let sql = if profile_id.is_some() {
-            "SELECT id, name, base_url, api_key_enc, model, temperature, active, enable_translate, enable_polish
+            "SELECT id, name, base_url, api_key_enc, model, temperature, active, enable_translate, enable_polish, COALESCE(api_format, '')
              FROM llm_profiles WHERE id = ?1 LIMIT 1"
         } else {
-            "SELECT id, name, base_url, api_key_enc, model, temperature, active, enable_translate, enable_polish
+            "SELECT id, name, base_url, api_key_enc, model, temperature, active, enable_translate, enable_polish, COALESCE(api_format, '')
              FROM llm_profiles ORDER BY active DESC, rowid DESC LIMIT 1"
         };
         let mut stmt = self.conn.prepare(sql).map_err(|e| format!("查询 AI 密钥失败: {}", e))?;
@@ -2102,12 +2122,18 @@ impl Database {
                 )
                 .unwrap_or_default()
         };
+        let api_format = profile
+            .api_format
+            .as_deref()
+            .unwrap_or("")
+            .trim()
+            .to_lowercase();
 
         self.conn
             .execute(
                 "INSERT OR REPLACE INTO llm_profiles
-                 (id, name, base_url, api_key_enc, model, temperature, active, enable_translate, enable_polish)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
+                 (id, name, base_url, api_key_enc, model, temperature, active, enable_translate, enable_polish, api_format)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
                 params![
                     profile.id,
                     profile.name,
@@ -2118,6 +2144,7 @@ impl Database {
                     if profile.active { 1 } else { 0 },
                     if profile.enable_translate.unwrap_or(true) { 1 } else { 0 },
                     if profile.enable_polish.unwrap_or(true) { 1 } else { 0 },
+                    api_format,
                 ],
             )
             .map_err(|e| format!("保存 AI 模型配置失败: {}", e))?;
@@ -2939,6 +2966,12 @@ fn extract_account_secret(row: &rusqlite::Row<'_>) -> rusqlite::Result<(Connecte
 
 fn extract_llm_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<(LlmProfile, String)> {
     let enc: String = row.get(3)?;
+    let raw_fmt: String = row.get(9)?;
+    let api_format = if raw_fmt.trim().is_empty() {
+        None
+    } else {
+        Some(raw_fmt)
+    };
     let profile = LlmProfile {
         id: row.get(0)?,
         name: row.get(1)?,
@@ -2948,6 +2981,7 @@ fn extract_llm_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<(LlmProfile, Str
         model: row.get(4)?,
         temperature: row.get::<_, f64>(5)? as f32,
         active: row.get::<_, i64>(6)? != 0,
+        api_format,
         enable_translate: Some(row.get::<_, i64>(7)? != 0),
         enable_polish: Some(row.get::<_, i64>(8)? != 0),
     };

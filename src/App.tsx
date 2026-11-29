@@ -2,6 +2,11 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { AppHeader } from './components/AppHeader';
 import { MobileBottomNav } from './components/MobileBottomNav';
 import {
+  ANDROID_EXIT_DOUBLE_BACK_WINDOW_MS,
+  dispatchMobileBackInterceptors,
+  resolveAndroidBackAction,
+} from './utils/mobileBackHandler';
+import {
   INITIAL_ACCOUNTS,
   INITIAL_CONTACTS,
   INITIAL_EMAILS,
@@ -57,10 +62,7 @@ import {
   resolveCanonicalFolder,
   UnifiedSystemKind,
 } from './utils/folderMatching';
-import {
-  shouldShowMobileBottomNav,
-  shouldTriggerForegroundSync,
-} from './utils/mobileSync';
+import { shouldTriggerForegroundSync } from './utils/mobileSync';
 import { AccountSettingsView } from './views/AccountSettingsView';
 import { ComposeView } from './views/ComposeView';
 import { ContactsView } from './views/ContactsView';
@@ -71,6 +73,9 @@ import { SystemSettingsView } from './views/SystemSettingsView';
 
 const STORAGE_KEY = 'linenmail_workspace_v2';
 const SELECTED_ACCOUNT_STORAGE_KEY = 'linenmail_selected_account_v1';
+// Mobile touch ergonomics: disable double-tap zoom delay (touch-action: manipulation)
+// and enforce >=44px touch targets on interactive elements for narrow mobile viewports.
+const MOBILE_TOUCH_LAYOUT_CLASS = 'touch-manipulation linen-mobile-touch';
 
 interface PersistedState {
   emails: EmailItem[];
@@ -130,7 +135,12 @@ function loadWebFallbackState(): PersistedState {
         smartFolders: parsed.smartFolders || INITIAL_SMART_FOLDERS,
         labels: parsed.labels || INITIAL_LABELS,
         filters: parsed.filters || INITIAL_FILTERS,
-        llmProfiles: parsed.llmProfiles || INITIAL_LLM_PROFILES,
+        llmProfiles: Array.isArray(parsed.llmProfiles)
+          ? parsed.llmProfiles.filter(
+              (p: LlmProfile) =>
+                !((p.id === 'llm-1' || p.id === 'llm-2') && !p.apiKey?.trim() && !p.hasApiKey)
+            )
+          : INITIAL_LLM_PROFILES,
         accounts: parsed.accounts || INITIAL_ACCOUNTS,
         profile: parsed.profile || INITIAL_PROFILE,
         systemSettings: {
@@ -215,6 +225,9 @@ export default function App() {
   const [tagFilter, setTagFilter] = useState<string | null>(null);
   const [composePrefill, setComposePrefill] = useState<ComposePrefill | null>(null);
   const [mobileDetailOpen, setMobileDetailOpen] = useState<boolean>(false);
+  const [backExitPromptVisible, setBackExitPromptVisible] = useState<boolean>(false);
+  const lastBackExitAttemptRef = useRef<number>(0);
+  const backExitTimerRef = useRef<number | null>(null);
   const lastForegroundSyncRef = useRef<number>(0);
   const startupSyncRanRef = useRef<boolean>(false);
 
@@ -353,8 +366,8 @@ export default function App() {
     return () => window.clearInterval(timer);
   }, [scheduledEmails, profile.initial, profile.name]);
 
-  const activeLlm = useMemo(
-    () => llmProfiles.find((p) => p.active) || llmProfiles[0],
+  const activeLlm = useMemo<LlmProfile | null>(
+    () => llmProfiles.find((p) => p.active) || llmProfiles[0] || null,
     [llmProfiles]
   );
 
@@ -545,18 +558,96 @@ export default function App() {
     };
   }, [accounts, syncing, handleSyncNow]);
 
-  // Android / mobile back gesture & Escape support for closing detail / compose screens
+  // Native Android back-gesture bridge (`window.__linenHandleAndroidBack`) & browser popstate fallback
   useEffect(() => {
+    const handleAndroidBack = (): 'handled' | 'exit' => {
+      const overlayHandled = dispatchMobileBackInterceptors();
+      const nowMs = Date.now();
+      const decision = resolveAndroidBackAction({
+        overlayHandled,
+        activeRoute,
+        mobileDetailOpen,
+        hasSearchQuery: searchQuery.trim().length > 0,
+        activeFolder,
+        hasTagFilter: tagFilter !== null,
+        nowMs,
+        lastExitAttemptMs: lastBackExitAttemptRef.current,
+      });
+
+      switch (decision.type) {
+        case 'overlay-handled':
+          return 'handled';
+        case 'close-compose':
+          setActiveRoute('inbox');
+          return 'handled';
+        case 'close-detail':
+          setMobileDetailOpen(false);
+          return 'handled';
+        case 'clear-search':
+          setSearchQuery('');
+          return 'handled';
+        case 'reset-to-inbox-folder':
+          setTagFilter(null);
+          setActiveFolder('inbox');
+          return 'handled';
+        case 'switch-to-inbox-tab':
+          setMobileDetailOpen(false);
+          setActiveRoute('inbox');
+          return 'handled';
+        case 'prompt-exit':
+          lastBackExitAttemptRef.current = nowMs;
+          setBackExitPromptVisible(true);
+          if (backExitTimerRef.current !== null) {
+            window.clearTimeout(backExitTimerRef.current);
+          }
+          backExitTimerRef.current = window.setTimeout(() => {
+            setBackExitPromptVisible(false);
+            backExitTimerRef.current = null;
+          }, ANDROID_EXIT_DOUBLE_BACK_WINDOW_MS);
+          return 'handled';
+        case 'exit-app':
+          lastBackExitAttemptRef.current = 0;
+          setBackExitPromptVisible(false);
+          return 'exit';
+      }
+    };
+
+    const win = window as Window & {
+      __linenHandleAndroidBack?: () => 'handled' | 'exit';
+    };
+    win.__linenHandleAndroidBack = handleAndroidBack;
+
     const handlePopState = () => {
+      if (dispatchMobileBackInterceptors()) return;
       if (activeRoute === 'compose') {
         setActiveRoute('inbox');
       } else if (mobileDetailOpen) {
         setMobileDetailOpen(false);
+      } else if (
+        activeRoute === 'contacts' ||
+        activeRoute === 'system-settings' ||
+        activeRoute === 'account' ||
+        activeRoute === 'drafts'
+      ) {
+        setActiveRoute('inbox');
       }
     };
     window.addEventListener('popstate', handlePopState);
-    return () => window.removeEventListener('popstate', handlePopState);
-  }, [activeRoute, mobileDetailOpen]);
+    return () => {
+      window.removeEventListener('popstate', handlePopState);
+      if (win.__linenHandleAndroidBack === handleAndroidBack) {
+        delete win.__linenHandleAndroidBack;
+      }
+    };
+  }, [activeRoute, mobileDetailOpen, searchQuery, activeFolder, tagFilter]);
+
+  useEffect(() => {
+    return () => {
+      if (backExitTimerRef.current !== null) {
+        window.clearTimeout(backExitTimerRef.current);
+      }
+    };
+  }, []);
 
   const openMobileDetail = useCallback(() => {
     if (typeof window !== 'undefined' && window.innerWidth < 768) {
@@ -1271,20 +1362,22 @@ export default function App() {
     const composeAccountId = resolveComposeAccountId(selectedAccountId, accounts);
     const composeAccount = accounts.find((a) => a.id === composeAccountId) || defaultAccount;
     return (
-      <ComposeView
-        profile={profile}
-        senderEmail={composeAccount?.email || profile.primaryEmail}
-        accounts={accounts}
-        initialAccountId={composeAccountId}
-        activeLlm={activeLlm}
-        contacts={mergedContacts}
-        prefill={composePrefill}
-        onBackToInbox={() => setActiveRoute('inbox')}
-        onSendEmail={handleSendFullEmail}
-        onScheduleEmail={handleScheduleEmail}
-        onSaveDraft={handleSaveDraft}
-        onDeleteDraft={handleDeleteDraft}
-      />
+      <div className={`h-[100dvh] w-full ${MOBILE_TOUCH_LAYOUT_CLASS}`}>
+        <ComposeView
+          profile={profile}
+          senderEmail={composeAccount?.email || profile.primaryEmail}
+          accounts={accounts}
+          initialAccountId={composeAccountId}
+          activeLlm={activeLlm}
+          contacts={mergedContacts}
+          prefill={composePrefill}
+          onBackToInbox={() => setActiveRoute('inbox')}
+          onSendEmail={handleSendFullEmail}
+          onScheduleEmail={handleScheduleEmail}
+          onSaveDraft={handleSaveDraft}
+          onDeleteDraft={handleDeleteDraft}
+        />
+      </div>
     );
   }
 
@@ -1307,7 +1400,7 @@ export default function App() {
 
   if (activeRoute === 'account') {
     return (
-      <>
+      <div className={`w-full ${MOBILE_TOUCH_LAYOUT_CLASS}`}>
         <AccountSettingsView
           profile={profile}
           accounts={accounts}
@@ -1323,21 +1416,20 @@ export default function App() {
           }}
           onNavigate={handleNavigateRoute}
         />
-        {shouldShowMobileBottomNav(activeRoute, false) && (
-          <MobileBottomNav
-            activeRoute={activeRoute}
-            unreadCount={inboxUnreadCount}
-            onSelectMailWorkspace={handleSelectMailWorkspace}
-            onNavigate={handleNavigateRoute}
-          />
-        )}
-      </>
+        <MobileBottomNav
+          activeRoute={activeRoute}
+          unreadCount={inboxUnreadCount}
+          mobileDetailOpen={mobileDetailOpen}
+          onSelectMailWorkspace={handleSelectMailWorkspace}
+          onNavigate={handleNavigateRoute}
+        />
+      </div>
     );
   }
 
   if (activeRoute === 'system-settings') {
     return (
-      <>
+      <div className={`w-full ${MOBILE_TOUCH_LAYOUT_CLASS}`}>
         <SystemSettingsView
           emails={emails}
           imapFolders={imapFolders}
@@ -1412,28 +1504,29 @@ export default function App() {
           onUpdateSystemSettings={handleUpdateSystemSettings}
           onClearCache={handleClearCache}
         />
-        {shouldShowMobileBottomNav(activeRoute, false) && (
-          <MobileBottomNav
-            activeRoute={activeRoute}
-            unreadCount={inboxUnreadCount}
-            onSelectMailWorkspace={handleSelectMailWorkspace}
-            onNavigate={handleNavigateRoute}
-          />
-        )}
-      </>
+        <MobileBottomNav
+          activeRoute={activeRoute}
+          unreadCount={inboxUnreadCount}
+          mobileDetailOpen={mobileDetailOpen}
+          onSelectMailWorkspace={handleSelectMailWorkspace}
+          onNavigate={handleNavigateRoute}
+        />
+      </div>
     );
   }
 
   if (activeRoute === 'onboarding') {
     return (
-      <OnboardingView
-        onComplete={async (config) => {
-          if (config) {
-            await handleAddAccount(config);
-          }
-          setActiveRoute('inbox');
-        }}
-      />
+      <div className={`min-h-[100dvh] w-full ${MOBILE_TOUCH_LAYOUT_CLASS}`}>
+        <OnboardingView
+          onComplete={async (config) => {
+            if (config) {
+              await handleAddAccount(config);
+            }
+            setActiveRoute('inbox');
+          }}
+        />
+      </div>
     );
   }
 
@@ -1447,18 +1540,16 @@ export default function App() {
   const isSplitPaneRoute =
     activeRoute === 'inbox' || activeRoute === 'drafts' || activeRoute === 'contacts';
 
-  const showBottomNav = shouldShowMobileBottomNav(activeRoute, mobileDetailOpen);
-
   return (
     <div
       className={
         isSplitPaneRoute
-          ? `h-[100dvh] w-full overflow-hidden bg-light-surface flex flex-col ${
+          ? `${MOBILE_TOUCH_LAYOUT_CLASS} h-[100dvh] w-full overflow-hidden bg-light-surface flex flex-col ${
               mobileDetailOpen
                 ? 'p-0 md:px-6 md:py-4 gap-0 md:gap-4'
                 : 'px-3 pt-[calc(0.625rem+env(safe-area-inset-top,0px))] pb-0 md:px-6 md:py-4 gap-2.5 md:gap-4'
             }`
-          : 'min-h-[100dvh] w-full bg-light-surface flex flex-col px-3 pt-[calc(0.75rem+env(safe-area-inset-top,0px))] pb-3 md:px-6 md:py-4 gap-4 md:gap-5'
+          : `${MOBILE_TOUCH_LAYOUT_CLASS} min-h-[100dvh] w-full bg-light-surface flex flex-col px-3 pt-[calc(0.75rem+env(safe-area-inset-top,0px))] pb-3 md:px-6 md:py-4 gap-4 md:gap-5`
       }
     >
       <div className={mobileDetailOpen ? 'hidden md:block shrink-0' : 'shrink-0'}>
@@ -1677,13 +1768,22 @@ export default function App() {
         />
       )}
 
-      {showBottomNav && (
-        <MobileBottomNav
-          activeRoute={activeRoute}
-          unreadCount={inboxUnreadCount}
-          onSelectMailWorkspace={handleSelectMailWorkspace}
-          onNavigate={handleNavigateRoute}
-        />
+      <MobileBottomNav
+        activeRoute={activeRoute}
+        unreadCount={inboxUnreadCount}
+        mobileDetailOpen={mobileDetailOpen}
+        onSelectMailWorkspace={handleSelectMailWorkspace}
+        onNavigate={handleNavigateRoute}
+      />
+
+      {backExitPromptVisible && (
+        <div
+          role="status"
+          aria-live="polite"
+          className="md:hidden fixed left-1/2 -translate-x-1/2 bottom-20 z-50 px-4 py-2 rounded-full bg-light-inverse-surface/92 text-light-inverse-on-surface font-label text-label-md shadow-lg whitespace-nowrap pointer-events-none"
+        >
+          再按一次返回桌面
+        </div>
       )}
     </div>
   );

@@ -68,13 +68,27 @@ import android.graphics.Color
 import android.os.Build
 import android.os.Bundle
 import android.view.View
+import android.view.ViewGroup
 import android.view.WindowManager
+import android.webkit.WebView
+import androidx.activity.OnBackPressedCallback
 import androidx.core.view.ViewCompat
 import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
 
 class MainActivity : TauriActivity() {
+  private fun findWebView(root: View?): WebView? {
+    if (root is WebView) return root
+    if (root is ViewGroup) {
+      for (i in 0 until root.childCount) {
+        val found = findWebView(root.getChildAt(i))
+        if (found != null) return found
+      }
+    }
+    return null
+  }
+
   override fun onCreate(savedInstanceState: Bundle?) {
     super.onCreate(savedInstanceState)
 
@@ -116,12 +130,33 @@ class MainActivity : TauriActivity() {
       WindowInsetsCompat.CONSUMED
     }
     ViewCompat.requestApplyInsets(contentView)
+
+    // Route Android edge-swipe & hardware Back events into the WebView navigation stack
+    onBackPressedDispatcher.addCallback(this, object : OnBackPressedCallback(true) {
+      override fun handleOnBackPressed() {
+        val webView = findWebView(findViewById(android.R.id.content))
+        if (webView == null) {
+          moveTaskToBack(true)
+          return
+        }
+        webView.evaluateJavascript(
+          "(function(){ try { return typeof window.__linenHandleAndroidBack === 'function' ? window.__linenHandleAndroidBack() : 'exit'; } catch(e) { return 'exit'; } })()"
+        ) { rawResult ->
+          val result = rawResult?.trim()?.trim('"')
+          if (result == "exit") {
+            moveTaskToBack(true)
+          }
+        }
+      }
+    })
   }
 }
 `;
 
   fs.writeFileSync(mainActivityPath, patched, 'utf8');
-  console.log(`[patch-android] Patched ${mainActivityPath} with WindowInsets & cutout safe-area handling`);
+  console.log(
+    `[patch-android] Patched ${mainActivityPath} with WindowInsets, cutout safe-area & Android back-gesture bridge`
+  );
 }
 
 patchManifest();

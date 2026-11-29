@@ -192,6 +192,8 @@ pub struct LlmProfile {
     pub temperature: f32,
     pub active: bool,
     #[serde(default)]
+    pub api_format: Option<String>,
+    #[serde(default)]
     pub enable_translate: Option<bool>,
     #[serde(default)]
     pub enable_polish: Option<bool>,
@@ -445,6 +447,8 @@ pub struct LlmChatRequest {
     pub api_key: Option<String>,
     pub model: Option<String>,
     pub temperature: Option<f32>,
+    #[serde(default)]
+    pub api_format: Option<String>,
     pub messages: Vec<LlmChatMessage>,
 }
 

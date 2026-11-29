@@ -1,5 +1,6 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { AppRoute } from '../types/mail';
+import { useMobileBackHandler } from '../utils/mobileBackHandler';
 
 interface AppHeaderProps {
   activeRoute: AppRoute;
@@ -54,6 +55,11 @@ export const AppHeader: React.FC<AppHeaderProps> = ({
       mobileSearchInputRef.current?.focus();
     }
   }, [mobileSearchOpen]);
+
+  useMobileBackHandler(mobileSearchOpen, () => {
+    onSearchChange('');
+    setMobileSearchOpen(false);
+  });
 
   const isMailActive = activeRoute === 'inbox' || activeRoute === 'drafts';
 
@@ -274,16 +280,18 @@ export const AppHeader: React.FC<AppHeaderProps> = ({
 
         {/* Zone 3: Compose CTA + Utility Actions */}
         <div className="flex items-center gap-gutter-sm shrink-0">
-          <button
-            type="button"
-            onClick={onCompose}
-            className="inline-flex items-center justify-center gap-gutter-sm px-gutter-lg py-gutter-sm rounded-full bg-light-primary text-light-on-primary transition-colors duration-state-change ease-state-change hover:bg-light-primary-container focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-light-primary focus-visible:ring-offset-2 whitespace-nowrap cursor-pointer"
-          >
-            <span className="material-symbols-outlined text-title-lg" aria-hidden="true">
-              edit_square
-            </span>
-            <span className="font-label text-label-lg">写邮件</span>
-          </button>
+          {activeRoute !== 'contacts' && (
+            <button
+              type="button"
+              onClick={onCompose}
+              className="inline-flex items-center justify-center gap-gutter-sm px-gutter-lg py-gutter-sm rounded-full bg-light-primary text-light-on-primary transition-colors duration-state-change ease-state-change hover:bg-light-primary-container focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-light-primary focus-visible:ring-offset-2 whitespace-nowrap cursor-pointer"
+            >
+              <span className="material-symbols-outlined text-title-lg" aria-hidden="true">
+                edit_square
+              </span>
+              <span className="font-label text-label-lg">写邮件</span>
+            </button>
+          )}
 
           {onSyncNow && (
             <button

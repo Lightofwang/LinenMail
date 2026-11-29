@@ -1,9 +1,11 @@
 import React from 'react';
 import { AppRoute } from '../types/mail';
+import { shouldShowMobileBottomNav } from '../utils/mobileSync';
 
 interface MobileBottomNavProps {
   activeRoute: AppRoute;
   unreadCount: number;
+  mobileDetailOpen?: boolean;
   onSelectMailWorkspace: () => void;
   onNavigate: (route: AppRoute) => void;
 }
@@ -11,9 +13,16 @@ interface MobileBottomNavProps {
 export const MobileBottomNav: React.FC<MobileBottomNavProps> = ({
   activeRoute,
   unreadCount,
+  mobileDetailOpen = false,
   onSelectMailWorkspace,
   onNavigate,
 }) => {
+  // Automatically hide bottom navigation in detail reading mode or non-tab routes
+  // to provide a full-screen immersive reading experience on mobile.
+  if (mobileDetailOpen || !shouldShowMobileBottomNav(activeRoute, mobileDetailOpen)) {
+    return null;
+  }
+
   const isMailActive = activeRoute === 'inbox' || activeRoute === 'drafts';
 
   const items: {

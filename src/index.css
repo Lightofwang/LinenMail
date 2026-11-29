@@ -160,6 +160,48 @@ body,
   background-color: #FFF8F6;
   -webkit-tap-highlight-color: transparent;
   overscroll-behavior-y: none;
+  touch-action: manipulation;
+}
+
+.linen-mobile-touch,
+.linen-mobile-touch button,
+.linen-mobile-touch a,
+.linen-mobile-touch select,
+.linen-mobile-touch input,
+.linen-mobile-touch textarea,
+.linen-mobile-touch summary,
+.linen-mobile-touch [role="button"],
+.linen-mobile-touch [role="tab"],
+.linen-mobile-touch [role="menuitem"],
+.linen-mobile-touch [role="switch"] {
+  touch-action: manipulation;
+}
+
+@media (max-width: 767.98px) {
+  .linen-mobile-touch button:not([role="switch"]),
+  .linen-mobile-touch a[href],
+  .linen-mobile-touch select,
+  .linen-mobile-touch summary,
+  .linen-mobile-touch [role="button"],
+  .linen-mobile-touch [role="tab"],
+  .linen-mobile-touch [role="menuitem"],
+  .linen-mobile-touch label:has(input[type="checkbox"]),
+  .linen-mobile-touch label:has(input[type="radio"]) {
+    min-height: 44px;
+    min-width: 44px;
+  }
+
+  .linen-mobile-touch [role="switch"] {
+    position: relative;
+  }
+
+  .linen-mobile-touch [role="switch"]::after {
+    content: "";
+    position: absolute;
+    inset: -10px 0;
+    min-width: 44px;
+    min-height: 44px;
+  }
 }
 
 @utility pt-safe {

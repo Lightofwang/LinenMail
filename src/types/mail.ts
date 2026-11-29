@@ -159,6 +159,8 @@ export interface FilterRuleItem {
   actionStar?: boolean;
 }
 
+export type LlmApiFormat = 'openai' | 'anthropic';
+
 export interface LlmProfile {
   id: string;
   name: string;
@@ -168,6 +170,7 @@ export interface LlmProfile {
   model: string;
   temperature: number;
   active: boolean;
+  apiFormat?: LlmApiFormat;
   enableTranslate?: boolean;
   enablePolish?: boolean;
 }
@@ -231,7 +234,7 @@ export interface UserProfile {
 
 export type TranslationEngine = 'ai';
 
-export type TranslationTargetLang = 'zh-CN' | 'en' | 'ja' | 'ko';
+export type TranslationTargetLang = 'zh-CN' | 'en' | 'ja';
 
 export type TranslationTargetPreference = 'auto' | TranslationTargetLang;
 

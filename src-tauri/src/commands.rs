@@ -1028,16 +1028,17 @@ pub async fn invoke_llm_chat(
     state: State<'_, AppState>,
     req: LlmChatRequest,
 ) -> Result<String, String> {
-    let (base_url, api_key, model, temperature) = {
+    let (base_url, api_key, model, temperature, api_format) = {
         let db = state.db.lock().map_err(|_| "数据库锁异常".to_string())?;
         let stored = db.get_llm_profile_secret(req.profile_id.as_deref())?;
-        let (s_url, s_key, s_model, s_temp) = match stored {
-            Some((p, k)) => (p.base_url, k, p.model, p.temperature),
+        let (s_url, s_key, s_model, s_temp, s_fmt) = match stored {
+            Some((p, k)) => (p.base_url, k, p.model, p.temperature, p.api_format),
             None => (
-                "https://api.openai.com/v1".into(),
                 String::new(),
-                "gpt-4o-mini".into(),
+                String::new(),
+                String::new(),
                 0.3,
+                None,
             ),
         };
         (
@@ -1045,45 +1046,171 @@ pub async fn invoke_llm_chat(
             req.api_key.filter(|s| !s.trim().is_empty()).unwrap_or(s_key),
             req.model.filter(|s| !s.trim().is_empty()).unwrap_or(s_model),
             req.temperature.unwrap_or(s_temp),
+            req.api_format.filter(|s| !s.trim().is_empty()).or(s_fmt),
         )
     };
 
+    if base_url.trim().is_empty() {
+        return Err("尚未配置 AI 模型接口地址，请先在系统设置中添加模型".to_string());
+    }
+    if model.trim().is_empty() {
+        return Err("尚未配置模型名称 (Model ID)".to_string());
+    }
+
     validate_llm_endpoint(&base_url)?;
-    let endpoint = format!("{}/chat/completions", base_url.trim_end_matches('/'));
+    let trimmed_base = base_url.trim().trim_end_matches('/');
+    let lower_base = trimmed_base.to_lowercase();
+    let use_anthropic = match api_format.as_deref().map(|s| s.trim().to_lowercase()) {
+        Some(ref f) if f == "anthropic" || f == "claude" => true,
+        Some(ref f) if f == "openai" => false,
+        _ => lower_base.contains("anthropic") || lower_base.ends_with("/messages"),
+    };
 
     let client = reqwest::Client::builder()
         .timeout(std::time::Duration::from_secs(45))
         .build()
         .map_err(|e| format!("初始化 HTTP 客户端失败: {}", e))?;
 
-    let mut request_builder = client.post(&endpoint).json(&serde_json::json!({
-        "model": model,
-        "temperature": temperature,
-        "messages": req.messages,
-    }));
+    let resp = if use_anthropic {
+        let endpoint = if lower_base.ends_with("/messages") {
+            trimmed_base.to_string()
+        } else if lower_base.ends_with("/v1") {
+            format!("{}/messages", trimmed_base)
+        } else if lower_base.contains("anthropic.com") && !lower_base.contains("/v1/") {
+            format!("{}/v1/messages", trimmed_base)
+        } else {
+            format!("{}/messages", trimmed_base)
+        };
 
-    if !api_key.is_empty() {
-        request_builder = request_builder.bearer_auth(&api_key);
-    }
+        let mut system_parts: Vec<String> = Vec::new();
+        let mut chat_messages: Vec<serde_json::Value> = Vec::new();
+        for msg in &req.messages {
+            if msg.role.eq_ignore_ascii_case("system") {
+                if !msg.content.trim().is_empty() {
+                    system_parts.push(msg.content.clone());
+                }
+            } else {
+                let role = if msg.role.eq_ignore_ascii_case("assistant") {
+                    "assistant"
+                } else {
+                    "user"
+                };
+                chat_messages.push(serde_json::json!({
+                    "role": role,
+                    "content": msg.content,
+                }));
+            }
+        }
+        if chat_messages.is_empty() {
+            chat_messages.push(serde_json::json!({
+                "role": "user",
+                "content": "ping",
+            }));
+        }
 
-    let resp = request_builder
-        .send()
-        .await
-        .map_err(|e| format!("请求 AI 接口失败: {}", e))?;
+        let clamped_temp = temperature.clamp(0.0, 1.0);
+        let mut payload = serde_json::json!({
+            "model": model,
+            "max_tokens": 4096,
+            "temperature": clamped_temp,
+            "messages": chat_messages,
+        });
+        if !system_parts.is_empty() {
+            if let Some(obj) = payload.as_object_mut() {
+                obj.insert(
+                    "system".to_string(),
+                    serde_json::Value::String(system_parts.join("\n\n")),
+                );
+            }
+        }
+
+        let mut request_builder = client
+            .post(&endpoint)
+            .header("anthropic-version", "2023-06-01")
+            .json(&payload);
+        if !api_key.is_empty() {
+            request_builder = request_builder.header("x-api-key", &api_key);
+        }
+
+        request_builder
+            .send()
+            .await
+            .map_err(|e| format!("请求 Claude 接口失败: {}", e))?
+    } else {
+        let endpoint = if lower_base.ends_with("/chat/completions") {
+            trimmed_base.to_string()
+        } else {
+            format!("{}/chat/completions", trimmed_base)
+        };
+
+        let mut request_builder = client.post(&endpoint).json(&serde_json::json!({
+            "model": model,
+            "temperature": temperature,
+            "messages": req.messages,
+        }));
+        if !api_key.is_empty() {
+            request_builder = request_builder.bearer_auth(&api_key);
+        }
+
+        request_builder
+            .send()
+            .await
+            .map_err(|e| format!("请求 AI 接口失败: {}", e))?
+    };
 
     if !resp.status().is_success() {
         let status = resp.status();
-        return Err(format!("AI 接口返回错误状态码 {}", status));
+        let err_snippet: String = resp
+            .text()
+            .await
+            .unwrap_or_default()
+            .chars()
+            .take(160)
+            .collect();
+        if err_snippet.trim().is_empty() {
+            return Err(format!("AI 接口返回错误状态码 {}", status));
+        }
+        return Err(format!("AI 接口返回错误 {}：{}", status, err_snippet.trim()));
     }
 
     let body: serde_json::Value = resp
         .json()
         .await
         .map_err(|e| format!("解析 AI 响应失败: {}", e))?;
-    let content = body["choices"][0]["message"]["content"]
-        .as_str()
-        .ok_or_else(|| "AI 返回内容为空".to_string())?;
-    Ok(content.to_string())
+
+    if use_anthropic {
+        if let Some(blocks) = body["content"].as_array() {
+            let text = blocks
+                .iter()
+                .filter_map(|b| b["text"].as_str())
+                .collect::<Vec<_>>()
+                .join("\n");
+            if !text.trim().is_empty() {
+                return Ok(text);
+            }
+        }
+        if let Some(fallback) = body["choices"][0]["message"]["content"].as_str() {
+            if !fallback.trim().is_empty() {
+                return Ok(fallback.to_string());
+            }
+        }
+        return Err("Claude 返回内容为空".to_string());
+    }
+
+    if let Some(content) = body["choices"][0]["message"]["content"].as_str() {
+        return Ok(content.to_string());
+    }
+    if let Some(blocks) = body["content"].as_array() {
+        let text = blocks
+            .iter()
+            .filter_map(|b| b["text"].as_str())
+            .collect::<Vec<_>>()
+            .join("\n");
+        if !text.trim().is_empty() {
+            return Ok(text);
+        }
+    }
+    Err("AI 返回内容为空".to_string())
 }
 
 #[tauri::command]

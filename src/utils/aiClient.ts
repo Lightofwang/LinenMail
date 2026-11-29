@@ -18,7 +18,6 @@ export const TRANSLATION_LANG_OPTIONS: TranslationLangOption[] = [
   { id: 'zh-CN', label: '简体中文', promptName: 'natural, fluent Simplified Chinese (简体中文)' },
   { id: 'en', label: 'English', promptName: 'natural, professional English' },
   { id: 'ja', label: '日本語', promptName: 'natural, polite Japanese (日本語)' },
-  { id: 'ko', label: '한국어', promptName: 'natural, polite Korean (한국어)' },
 ];
 
 export function getLangLabel(lang: TranslationTargetLang | string): string {
@@ -27,10 +26,14 @@ export function getLangLabel(lang: TranslationTargetLang | string): string {
 
 export function detectDefaultTargetLang(
   email: EmailItem,
-  preference?: TranslationTargetPreference
+  preference?: TranslationTargetPreference | string
 ): TranslationTargetLang {
-  if (preference && preference !== 'auto') {
-    return preference;
+  if (
+    preference &&
+    preference !== 'auto' &&
+    TRANSLATION_LANG_OPTIONS.some((opt) => opt.id === preference)
+  ) {
+    return preference as TranslationTargetLang;
   }
   const sample = `${email.subject} ${email.paragraphs.slice(0, 5).join(' ')}`;
   const cjkCount = (sample.match(/[\u4e00-\u9fff]/g) || []).length;
@@ -104,6 +107,7 @@ export async function translateEmailUnified(params: {
       apiKey: llmProfile.apiKey,
       model: modelName,
       temperature: llmProfile.temperature ?? 0.3,
+      apiFormat: llmProfile.apiFormat,
       messages: [
         {
           role: 'system',
@@ -174,11 +178,11 @@ export async function translateEmailUnified(params: {
 
 export async function polishEmailDraftWithAi(
   currentText: string,
-  cfg: LlmProfile
+  cfg?: LlmProfile | null
 ): Promise<{ text: string; model: string }> {
-  const modelName = cfg.model || 'gpt-4o-mini';
+  const modelName = cfg?.model || '本地润色';
 
-  if (isLlmProfileConfigured(cfg)) {
+  if (cfg && isLlmProfileConfigured(cfg)) {
     try {
       const polished = (
         await mailService.invokeLlmChat({
@@ -187,6 +191,7 @@ export async function polishEmailDraftWithAi(
           apiKey: cfg.apiKey,
           model: modelName,
           temperature: cfg.temperature ?? 0.3,
+          apiFormat: cfg.apiFormat,
           messages: [
             {
               role: 'system',

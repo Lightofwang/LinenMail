@@ -8,9 +8,11 @@ import {
   FilterRuleItem,
   ImapFolderItem,
   LabelItem,
+  LlmApiFormat,
   LlmProfile,
   SystemSettingsState,
 } from '../types/mail';
+import { useMobileBackHandler } from '../utils/mobileBackHandler';
 
 interface SystemSettingsViewProps {
   emails: EmailItem[];
@@ -37,12 +39,21 @@ interface SystemSettingsViewProps {
 }
 
 const LLM_PRESETS = {
+  claude: {
+    label: 'Claude (Anthropic)',
+    name: 'Claude Sonnet · Anthropic',
+    url: 'https://api.anthropic.com/v1',
+    model: 'claude-sonnet-4-20250514',
+    temp: 0.3,
+    apiFormat: 'anthropic' as LlmApiFormat,
+  },
   deepseek: {
     label: 'DeepSeek',
     name: 'DeepSeek V3 · 个人工作区',
     url: 'https://api.deepseek.com/v1',
     model: 'deepseek-chat',
     temp: 0.3,
+    apiFormat: 'openai' as LlmApiFormat,
   },
   openai: {
     label: 'OpenAI 官方',
@@ -50,27 +61,23 @@ const LLM_PRESETS = {
     url: 'https://api.openai.com/v1',
     model: 'gpt-4o-mini',
     temp: 0.3,
-  },
-  qwen: {
-    label: '通义千问 DashScope',
-    name: '通义千问 DashScope',
-    url: 'https://dashscope.aliyuncs.com/compatible-mode/v1',
-    model: 'qwen-plus',
-    temp: 0.4,
+    apiFormat: 'openai' as LlmApiFormat,
   },
   ollama: {
     label: '本地 Ollama',
     name: '本地 Ollama 私有模型',
     url: 'http://localhost:11434/v1',
-    model: 'qwen2.5:14b',
+    model: 'llama3.1:8b',
     temp: 0.2,
+    apiFormat: 'openai' as LlmApiFormat,
   },
   custom: {
     label: '自定义网关',
-    name: '自定义 OpenAI 兼容网关',
+    name: '自定义模型网关',
     url: 'https://',
     model: '',
     temp: 0.3,
+    apiFormat: 'openai' as LlmApiFormat,
   },
 } as const;
 
@@ -146,12 +153,17 @@ export const SystemSettingsView: React.FC<SystemSettingsViewProps> = ({
 
   // Add Custom LLM Modal State
   const [llmModalOpen, setLlmModalOpen] = useState(false);
-  const [activePreset, setActivePreset] = useState<keyof typeof LLM_PRESETS>('deepseek');
-  const [llmName, setLlmName] = useState('DeepSeek V3 · 个人工作区');
-  const [llmUrl, setLlmUrl] = useState('https://api.deepseek.com/v1');
+
+  useMobileBackHandler(ruleModalOpen, () => setRuleModalOpen(false));
+  useMobileBackHandler(labelModalOpen, () => setLabelModalOpen(false));
+  useMobileBackHandler(llmModalOpen, () => setLlmModalOpen(false));
+  const [activePreset, setActivePreset] = useState<keyof typeof LLM_PRESETS>('claude');
+  const [llmApiFormat, setLlmApiFormat] = useState<LlmApiFormat>('anthropic');
+  const [llmName, setLlmName] = useState('Claude Sonnet · Anthropic');
+  const [llmUrl, setLlmUrl] = useState('https://api.anthropic.com/v1');
   const [llmKey, setLlmKey] = useState('');
   const [showKey, setShowKey] = useState(false);
-  const [llmModel, setLlmModel] = useState('deepseek-chat');
+  const [llmModel, setLlmModel] = useState('claude-sonnet-4-20250514');
   const [llmTemp, setLlmTemp] = useState('0.3');
   const [enableTranslate, setEnableTranslate] = useState(true);
   const [enablePolish, setEnablePolish] = useState(true);
@@ -400,6 +412,7 @@ export const SystemSettingsView: React.FC<SystemSettingsViewProps> = ({
     setLlmUrl(p.url);
     setLlmModel(p.model);
     setLlmTemp(String(p.temp));
+    setLlmApiFormat(p.apiFormat);
     setLlmConnStatus('待验证');
   };
 
@@ -408,15 +421,18 @@ export const SystemSettingsView: React.FC<SystemSettingsViewProps> = ({
     setLlmConnStatus('正在测试连通性...');
     const start = performance.now();
     try {
+      const defaultModel =
+        llmApiFormat === 'anthropic' ? 'claude-sonnet-4-20250514' : 'gpt-4o-mini';
       await mailService.invokeLlmChat({
         baseUrl: llmUrl.trim(),
         apiKey: llmKey.trim(),
-        model: llmModel.trim() || 'gpt-4o-mini',
+        model: llmModel.trim() || defaultModel,
         temperature: parseFloat(llmTemp) || 0.3,
+        apiFormat: llmApiFormat,
         messages: [{ role: 'user', content: 'ping' }],
       });
       const ms = Math.round(performance.now() - start);
-      setLlmConnStatus(`连接正常 · ${llmModel.trim() || 'model'} (${ms}ms)`);
+      setLlmConnStatus(`连接正常 · ${llmModel.trim() || defaultModel} (${ms}ms)`);
     } catch (e) {
       setLlmConnStatus(`连接失败：${String(e).slice(0, 48)}`);
     } finally {
@@ -425,15 +441,24 @@ export const SystemSettingsView: React.FC<SystemSettingsViewProps> = ({
   };
 
   const handleSaveLlmProfile = () => {
+    const defaultUrl =
+      llmApiFormat === 'anthropic'
+        ? 'https://api.anthropic.com/v1'
+        : 'https://api.openai.com/v1';
+    const defaultModel =
+      llmApiFormat === 'anthropic' ? 'claude-sonnet-4-20250514' : 'gpt-4o-mini';
     onAddLlm({
       id: `llm-${Date.now()}`,
-      name: llmName.trim() || '自定义 OpenAI 模型',
-      baseUrl: llmUrl.trim() || 'https://api.openai.com/v1',
+      name:
+        llmName.trim() ||
+        (llmApiFormat === 'anthropic' ? '自定义 Claude 模型' : '自定义 OpenAI 模型'),
+      baseUrl: llmUrl.trim() || defaultUrl,
       apiKey: llmKey.trim(),
       hasApiKey: Boolean(llmKey.trim()),
-      model: llmModel.trim() || 'gpt-4o-mini',
+      model: llmModel.trim() || defaultModel,
       temperature: parseFloat(llmTemp) || 0.3,
       active: true,
+      apiFormat: llmApiFormat,
       enableTranslate,
       enablePolish,
     });
@@ -441,8 +466,20 @@ export const SystemSettingsView: React.FC<SystemSettingsViewProps> = ({
     setLlmModalOpen(false);
   };
 
-  const basePreview = (llmUrl.trim() || 'https://api.openai.com/v1').replace(/\/+$/, '');
-  const modelPreview = llmModel.trim() || 'gpt-4o-mini';
+  const basePreview = (
+    llmUrl.trim() ||
+    (llmApiFormat === 'anthropic' ? 'https://api.anthropic.com/v1' : 'https://api.openai.com/v1')
+  ).replace(/\/+$/, '');
+  const endpointSuffixPreview =
+    llmApiFormat === 'anthropic'
+      ? basePreview.toLowerCase().endsWith('/messages')
+        ? ''
+        : '/messages'
+      : basePreview.toLowerCase().endsWith('/chat/completions')
+      ? ''
+      : '/chat/completions';
+  const modelPreview =
+    llmModel.trim() || (llmApiFormat === 'anthropic' ? 'claude-sonnet-4-20250514' : 'gpt-4o-mini');
 
   return (
     <div className="min-h-[100dvh] w-full overflow-x-clip bg-light-surface flex flex-col px-3 pt-0 pb-[calc(6rem+env(safe-area-inset-bottom,0px))] md:px-6 md:pb-8 gap-4 md:gap-6 max-w-[1720px] mx-auto">
@@ -453,18 +490,17 @@ export const SystemSettingsView: React.FC<SystemSettingsViewProps> = ({
           <button
             type="button"
             onClick={onBackToInbox}
-            className="inline-flex items-center gap-gutter-xs min-h-[40px] px-3 md:px-gutter-md py-gutter-xs rounded-full bg-light-surface-container-low text-light-on-surface hover:bg-light-surface-container font-label text-label-md transition-colors duration-state-change focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-light-primary shrink-0 whitespace-nowrap cursor-pointer"
+            className="hidden md:inline-flex items-center gap-gutter-xs min-h-[40px] px-3 md:px-gutter-md py-gutter-xs rounded-full bg-light-surface-container-low text-light-on-surface hover:bg-light-surface-container font-label text-label-md transition-colors duration-state-change focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-light-primary shrink-0 whitespace-nowrap cursor-pointer"
           >
             <span className="material-symbols-outlined text-title-md" aria-hidden="true">
               arrow_back
             </span>
-            <span className="hidden sm:inline">返回收件箱</span>
-            <span className="sm:hidden">返回</span>
+            <span>返回收件箱</span>
           </button>
 
-          <span className="h-5 w-px bg-light-outline-variant/50 shrink-0" aria-hidden="true" />
+          <span className="hidden md:block h-5 w-px bg-light-outline-variant/50 shrink-0" aria-hidden="true" />
 
-          <h1 className="font-headline text-title-md md:text-title-lg text-light-on-surface truncate">
+          <h1 className="font-headline text-title-lg text-light-on-surface truncate pl-1 md:pl-0">
             系统设置
           </h1>
         </div>
@@ -876,11 +912,11 @@ export const SystemSettingsView: React.FC<SystemSettingsViewProps> = ({
                     邮件翻译与 AI 大模型配置
                   </h2>
                   <span className="font-mono text-mono-sm text-light-secondary">
-                    OpenAI 兼容
+                    OpenAI / Claude 兼容
                   </span>
                 </div>
                 <p className="font-body text-body-sm text-light-on-surface-variant">
-                  使用自定义 OpenAI 兼容大模型进行整封邮件翻译（结果自动本地缓存），同时支持写信一键美化。
+                  支持接入自定义 OpenAI 兼容或 Claude (Anthropic) 网关，用于整封邮件翻译（结果自动本地缓存）与写信一键美化。
                 </p>
               </div>
 
@@ -918,10 +954,14 @@ export const SystemSettingsView: React.FC<SystemSettingsViewProps> = ({
                       { id: 'zh-CN', label: '简体中文' },
                       { id: 'en', label: 'English' },
                       { id: 'ja', label: '日本語' },
-                      { id: 'ko', label: '한국어' },
                     ] as const
                   ).map((opt) => {
-                    const active = (systemSettings.translationTargetLang || 'auto') === opt.id;
+                    const currentPref = systemSettings.translationTargetLang || 'auto';
+                    const normalizedPref =
+                      currentPref === 'zh-CN' || currentPref === 'en' || currentPref === 'ja'
+                        ? currentPref
+                        : 'auto';
+                    const active = normalizedPref === opt.id;
                     return (
                       <button
                         key={opt.id}
@@ -941,44 +981,65 @@ export const SystemSettingsView: React.FC<SystemSettingsViewProps> = ({
               </div>
             </div>
 
-            <ul className="flex flex-col gap-gutter-sm min-w-0">
-              {llmProfiles.map((p) => (
-                <li
-                  key={p.id}
-                  className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2.5 p-3.5 sm:p-gutter-md rounded-lg bg-light-surface-container-low/70 min-w-0"
-                >
-                  <div className="flex flex-col gap-gutter-xs min-w-0 flex-1">
-                    <div className="flex flex-wrap items-center gap-gutter-sm">
-                      <span className="font-title text-title-md text-light-on-surface">
-                        {p.name}
-                      </span>
-                      <span className="font-mono text-mono-sm text-light-on-surface-variant break-all">
-                        · {p.model}
-                      </span>
-                      {p.active && (
-                        <span className="font-label text-label-sm text-light-secondary whitespace-nowrap">
-                          · 当前启用
-                        </span>
-                      )}
-                    </div>
-                    <p className="font-mono text-mono-sm text-light-on-surface-variant truncate">
-                      {p.baseUrl} · Temperature {p.temperature}
-                    </p>
-                  </div>
-                  <div className="flex items-center gap-gutter-xs shrink-0 self-end sm:self-auto">
-                    {!p.active && (
-                      <button
-                        type="button"
-                        onClick={() => onActivateLlm(p.id)}
-                        className="px-gutter-md py-gutter-xs rounded-full bg-light-surface-container-lowest text-light-on-surface hover:bg-light-surface-container font-label text-label-md transition-colors duration-state-change whitespace-nowrap cursor-pointer"
-                      >
-                        设为默认
-                      </button>
-                    )}
-                  </div>
-                </li>
-              ))}
-            </ul>
+            {llmProfiles.length === 0 ? (
+              <div className="rounded-lg bg-light-surface-container-low/55 px-4 py-5 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                <div className="flex flex-col gap-0.5 min-w-0">
+                  <span className="font-title text-title-sm text-light-on-surface">
+                    尚未配置 AI 大模型
+                  </span>
+                  <span className="font-body text-body-sm text-light-on-surface-variant">
+                    点击「添加自定义模型」接入 Claude、OpenAI、DeepSeek、本地 Ollama 或自建中转网关。
+                  </span>
+                </div>
+              </div>
+            ) : (
+              <ul className="flex flex-col gap-gutter-sm min-w-0">
+                {llmProfiles.map((p) => {
+                  const isClaudeFmt =
+                    p.apiFormat === 'anthropic' ||
+                    p.baseUrl.toLowerCase().includes('anthropic');
+                  return (
+                    <li
+                      key={p.id}
+                      className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2.5 p-3.5 sm:p-gutter-md rounded-lg bg-light-surface-container-low/70 min-w-0"
+                    >
+                      <div className="flex flex-col gap-gutter-xs min-w-0 flex-1">
+                        <div className="flex flex-wrap items-center gap-gutter-sm">
+                          <span className="font-title text-title-md text-light-on-surface">
+                            {p.name}
+                          </span>
+                          <span className="font-mono text-mono-sm text-light-on-surface-variant break-all">
+                            · {p.model}
+                          </span>
+                          <span className="font-mono text-label-sm text-light-on-surface-variant whitespace-nowrap">
+                            · {isClaudeFmt ? 'Claude 协议' : 'OpenAI 协议'}
+                          </span>
+                          {p.active && (
+                            <span className="font-label text-label-sm text-light-secondary whitespace-nowrap">
+                              · 当前启用
+                            </span>
+                          )}
+                        </div>
+                        <p className="font-mono text-mono-sm text-light-on-surface-variant truncate">
+                          {p.baseUrl} · Temperature {p.temperature}
+                        </p>
+                      </div>
+                      <div className="flex items-center gap-gutter-xs shrink-0 self-end sm:self-auto">
+                        {!p.active && (
+                          <button
+                            type="button"
+                            onClick={() => onActivateLlm(p.id)}
+                            className="px-gutter-md py-gutter-xs rounded-full bg-light-surface-container-lowest text-light-on-surface hover:bg-light-surface-container font-label text-label-md transition-colors duration-state-change whitespace-nowrap cursor-pointer"
+                          >
+                            启用此模型
+                          </button>
+                        )}
+                      </div>
+                    </li>
+                  );
+                })}
+              </ul>
+            )}
           </section>
 
           {/* Section 4: Auto-Forwarding & Vacation Responder */}
@@ -1700,11 +1761,11 @@ export const SystemSettingsView: React.FC<SystemSettingsViewProps> = ({
                     添加自定义大模型
                   </h2>
                   <span className="font-mono text-mono-sm text-light-secondary">
-                    OpenAI 兼容格式
+                    OpenAI / Claude 协议
                   </span>
                 </div>
                 <p className="font-body text-body-sm text-light-on-surface-variant">
-                  支持接入任何兼容 /v1/chat/completions 协议的大语言模型，用于收件箱翻译与写信一键美化。
+                  支持接入 OpenAI (/v1/chat/completions) 或 Anthropic Claude (/v1/messages) 协议的大模型与自定义中转网关，用于收件箱翻译与写信一键美化。
                 </p>
               </div>
               <button
@@ -1745,6 +1806,40 @@ export const SystemSettingsView: React.FC<SystemSettingsViewProps> = ({
               </div>
             </div>
 
+            {/* Gateway Protocol Selector (Supports Claude & OpenAI on Custom Gateways) */}
+            <div className="flex flex-col gap-gutter-xs">
+              <span className="font-label text-label-md text-light-on-surface-variant">
+                接口协议格式（自定义网关可按需切换）
+              </span>
+              <div className="inline-flex flex-wrap items-center gap-1 p-1 rounded-xl bg-light-surface-container-low w-fit" role="group" aria-label="接口协议格式">
+                {(
+                  [
+                    { id: 'openai' as const, label: 'OpenAI 兼容 (/chat/completions)' },
+                    { id: 'anthropic' as const, label: 'Claude 原生 (/messages)' },
+                  ]
+                ).map((fmt) => {
+                  const active = llmApiFormat === fmt.id;
+                  return (
+                    <button
+                      key={fmt.id}
+                      type="button"
+                      onClick={() => {
+                        setLlmApiFormat(fmt.id);
+                        setLlmConnStatus('待验证');
+                      }}
+                      className={`px-3 py-1.5 rounded-lg font-label text-label-md transition-colors duration-state-change cursor-pointer ${
+                        active
+                          ? 'bg-light-surface-container-lowest text-light-on-surface shadow-sm'
+                          : 'text-light-on-surface-variant hover:text-light-on-surface'
+                      }`}
+                    >
+                      {fmt.label}
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+
             {/* Form Fields */}
             <div className="flex flex-col gap-gutter-sm">
               <label className="flex flex-col gap-gutter-xs">
@@ -1755,20 +1850,33 @@ export const SystemSettingsView: React.FC<SystemSettingsViewProps> = ({
                   type="text"
                   value={llmName}
                   onChange={(e) => setLlmName(e.target.value)}
-                  placeholder="例如：我的 OpenAI 兼容网关"
+                  placeholder="例如：我的 Claude / OpenAI 自定义网关"
                   className="w-full px-gutter-md py-gutter-sm rounded-lg bg-light-surface-container-low border-0 font-body text-body-md text-light-on-surface focus:ring-1 focus:ring-light-primary focus:outline-none"
                 />
               </label>
 
               <label className="flex flex-col gap-gutter-xs">
                 <span className="font-label text-label-md text-light-on-surface-variant">
-                  API Base URL（不含 /chat/completions 后缀）
+                  {llmApiFormat === 'anthropic'
+                    ? 'API Base URL（不含 /messages 后缀）'
+                    : 'API Base URL（不含 /chat/completions 后缀）'}
                 </span>
                 <input
                   type="url"
                   value={llmUrl}
-                  onChange={(e) => setLlmUrl(e.target.value)}
-                  placeholder="https://api.openai.com/v1"
+                  onChange={(e) => {
+                    const nextUrl = e.target.value;
+                    setLlmUrl(nextUrl);
+                    const lower = nextUrl.toLowerCase();
+                    if (lower.includes('anthropic') || lower.endsWith('/messages')) {
+                      setLlmApiFormat('anthropic');
+                    }
+                  }}
+                  placeholder={
+                    llmApiFormat === 'anthropic'
+                      ? 'https://api.anthropic.com/v1'
+                      : 'https://api.openai.com/v1'
+                  }
                   className="w-full px-gutter-md py-gutter-sm rounded-lg bg-light-surface-container-low border-0 font-mono text-mono-sm text-light-on-surface focus:ring-1 focus:ring-light-primary focus:outline-none"
                 />
               </label>
@@ -1782,7 +1890,9 @@ export const SystemSettingsView: React.FC<SystemSettingsViewProps> = ({
                     type={showKey ? 'text' : 'password'}
                     value={llmKey}
                     onChange={(e) => setLlmKey(e.target.value)}
-                    placeholder="输入 sk-... 密钥"
+                    placeholder={
+                      llmApiFormat === 'anthropic' ? '输入 sk-ant-... 密钥' : '输入 sk-... 密钥'
+                    }
                     className="w-full pl-gutter-md pr-12 py-gutter-sm rounded-lg bg-light-surface-container-low border-0 font-mono text-mono-sm text-light-on-surface focus:ring-1 focus:ring-light-primary focus:outline-none"
                   />
                   <button
@@ -1807,7 +1917,11 @@ export const SystemSettingsView: React.FC<SystemSettingsViewProps> = ({
                     type="text"
                     value={llmModel}
                     onChange={(e) => setLlmModel(e.target.value)}
-                    placeholder="例如：gpt-4o-mini / deepseek-chat"
+                    placeholder={
+                      llmApiFormat === 'anthropic'
+                        ? '例如：claude-sonnet-4-20250514'
+                        : '例如：gpt-4o-mini / claude-sonnet-4 / deepseek-chat'
+                    }
                     className="w-full px-gutter-md py-gutter-sm rounded-lg bg-light-surface-container-low border-0 font-mono text-mono-sm text-light-on-surface focus:ring-1 focus:ring-light-primary focus:outline-none"
                   />
                 </label>
@@ -1819,7 +1933,7 @@ export const SystemSettingsView: React.FC<SystemSettingsViewProps> = ({
                     type="number"
                     step="0.1"
                     min="0"
-                    max="2"
+                    max={llmApiFormat === 'anthropic' ? '1' : '2'}
                     value={llmTemp}
                     onChange={(e) => setLlmTemp(e.target.value)}
                     className="w-full px-gutter-md py-gutter-sm rounded-lg bg-light-surface-container-low border-0 font-mono text-mono-sm tabular-nums text-light-on-surface focus:ring-1 focus:ring-light-primary focus:outline-none"
@@ -1867,7 +1981,8 @@ export const SystemSettingsView: React.FC<SystemSettingsViewProps> = ({
             {/* Live Endpoint Preview Strip */}
             <div className="bg-light-secondary-container/40 rounded-lg px-gutter-md py-gutter-sm flex items-center justify-between gap-gutter-md">
               <p className="font-mono text-mono-sm text-light-on-surface truncate">
-                POST {basePreview}/chat/completions · model: {modelPreview} · temp: {llmTemp || '0.3'}
+                POST {basePreview}
+                {endpointSuffixPreview} · model: {modelPreview} · temp: {llmTemp || '0.3'}
               </p>
               <span className="font-label text-label-sm text-light-secondary shrink-0">
                 {llmConnStatus}

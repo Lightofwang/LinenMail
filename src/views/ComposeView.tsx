@@ -54,7 +54,7 @@ interface ComposeViewProps {
   senderEmail: string;
   accounts?: ConnectedAccount[];
   initialAccountId?: string;
-  activeLlm: LlmProfile;
+  activeLlm: LlmProfile | null;
   contacts: ContactItem[];
   prefill: ComposePrefill | null;
   onBackToInbox: () => void;

@@ -8,6 +8,7 @@ import {
   TestConnectionResult,
   UserProfile,
 } from '../types/mail';
+import { useMobileBackHandler } from '../utils/mobileBackHandler';
 
 interface AccountSettingsViewProps {
   profile: UserProfile;
@@ -48,6 +49,9 @@ export const AccountSettingsView: React.FC<AccountSettingsViewProps> = ({
 
   // Add Account Modal
   const [accountModalOpen, setAccountModalOpen] = useState(false);
+
+  useMobileBackHandler(profileModalOpen, () => setProfileModalOpen(false));
+  useMobileBackHandler(accountModalOpen, () => setAccountModalOpen(false));
   const [selectedProvider, setSelectedProvider] = useState<ProviderKey>('qq');
   const [newEmail, setNewEmail] = useState('');
   const [newLabel, setNewLabel] = useState('');
@@ -150,19 +154,18 @@ export const AccountSettingsView: React.FC<AccountSettingsViewProps> = ({
           <button
             type="button"
             onClick={onBackToInbox}
-            className="inline-flex items-center gap-gutter-xs min-h-[40px] px-3 md:px-gutter-md py-gutter-xs rounded-full bg-light-surface-container-low text-light-on-surface hover:bg-light-surface-container font-label text-label-md transition-colors duration-state-change focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-light-primary shrink-0 whitespace-nowrap cursor-pointer"
+            className="hidden md:inline-flex items-center gap-gutter-xs min-h-[40px] px-3 md:px-gutter-md py-gutter-xs rounded-full bg-light-surface-container-low text-light-on-surface hover:bg-light-surface-container font-label text-label-md transition-colors duration-state-change focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-light-primary shrink-0 whitespace-nowrap cursor-pointer"
           >
             <span className="material-symbols-outlined text-title-md" aria-hidden="true">
               arrow_back
             </span>
-            <span className="hidden sm:inline">返回收件箱</span>
-            <span className="sm:hidden">返回</span>
+            <span>返回收件箱</span>
           </button>
 
-          <span className="h-5 w-px bg-light-outline-variant/50 shrink-0" aria-hidden="true" />
+          <span className="hidden md:block h-5 w-px bg-light-outline-variant/50 shrink-0" aria-hidden="true" />
 
-          <h1 className="font-headline text-title-md md:text-title-lg text-light-on-surface truncate">
-            用户与账户管理
+          <h1 className="font-headline text-title-lg text-light-on-surface truncate pl-1 md:pl-0">
+            账户与管理
           </h1>
         </div>
 

@@ -5,6 +5,12 @@ import {
   shouldShowMobileBottomNav,
   shouldTriggerForegroundSync,
 } from './mobileSync';
+import {
+  ANDROID_EXIT_DOUBLE_BACK_WINDOW_MS,
+  dispatchMobileBackInterceptors,
+  registerMobileBackInterceptor,
+  resolveAndroidBackAction,
+} from './mobileBackHandler';
 
 let passed = 0;
 function test(name: string, fn: () => void) {
@@ -121,6 +127,82 @@ test('hides mobile bottom nav during detail drill-down, compose, and onboarding'
   assert.equal(shouldShowMobileBottomNav('onboarding', false), false);
   assert.equal(shouldShowMobileBottomNav('system-settings', false), true);
   assert.equal(shouldShowMobileBottomNav('account', false), true);
+});
+
+test('dispatches mobile back interceptors in LIFO order and cleans up on unregister', () => {
+  const closed: string[] = [];
+  const offFirst = registerMobileBackInterceptor(() => {
+    closed.push('first');
+    return true;
+  });
+  const offSecond = registerMobileBackInterceptor(() => {
+    closed.push('second');
+    return true;
+  });
+
+  assert.equal(dispatchMobileBackInterceptors(), true);
+  assert.deepEqual(closed, ['second']);
+
+  offSecond();
+  assert.equal(dispatchMobileBackInterceptors(), true);
+  assert.deepEqual(closed, ['second', 'first']);
+
+  offFirst();
+  assert.equal(dispatchMobileBackInterceptors(), false);
+});
+
+test('resolves Android back gesture priority stack cleanly without accidentally exiting from tabs', () => {
+  const base = {
+    overlayHandled: false,
+    activeRoute: 'inbox' as const,
+    mobileDetailOpen: false,
+    hasSearchQuery: false,
+    activeFolder: 'inbox',
+    hasTagFilter: false,
+    nowMs: 10_000,
+    lastExitAttemptMs: 0,
+  };
+
+  assert.equal(resolveAndroidBackAction({ ...base, overlayHandled: true }).type, 'overlay-handled');
+  assert.equal(resolveAndroidBackAction({ ...base, activeRoute: 'compose' }).type, 'close-compose');
+  assert.equal(resolveAndroidBackAction({ ...base, mobileDetailOpen: true }).type, 'close-detail');
+  assert.equal(resolveAndroidBackAction({ ...base, hasSearchQuery: true }).type, 'clear-search');
+  assert.equal(
+    resolveAndroidBackAction({ ...base, activeFolder: 'sent' }).type,
+    'reset-to-inbox-folder'
+  );
+  assert.equal(
+    resolveAndroidBackAction({ ...base, activeRoute: 'account' }).type,
+    'switch-to-inbox-tab'
+  );
+  assert.equal(
+    resolveAndroidBackAction({ ...base, activeRoute: 'system-settings' }).type,
+    'switch-to-inbox-tab'
+  );
+  assert.equal(
+    resolveAndroidBackAction({ ...base, activeRoute: 'contacts' }).type,
+    'switch-to-inbox-tab'
+  );
+
+  // Inbox root: first back prompts, second back within 2s exits
+  const first = resolveAndroidBackAction(base);
+  assert.equal(first.type, 'prompt-exit');
+  assert.equal(first.result, 'handled');
+
+  const secondWithinWindow = resolveAndroidBackAction({
+    ...base,
+    lastExitAttemptMs: 10_000,
+    nowMs: 10_000 + ANDROID_EXIT_DOUBLE_BACK_WINDOW_MS - 100,
+  });
+  assert.equal(secondWithinWindow.type, 'exit-app');
+  assert.equal(secondWithinWindow.result, 'exit');
+
+  const secondExpired = resolveAndroidBackAction({
+    ...base,
+    lastExitAttemptMs: 10_000,
+    nowMs: 10_000 + ANDROID_EXIT_DOUBLE_BACK_WINDOW_MS + 500,
+  });
+  assert.equal(secondExpired.type, 'prompt-exit');
 });
 
 console.log(`All ${passed} mobileSync tests passed.`);

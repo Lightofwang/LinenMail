@@ -22,6 +22,7 @@ import {
   TranslationTargetPreference,
 } from '../types/mail';
 import { AccountScope, getAccountCompactLabel } from '../utils/accountScope';
+import { useMobileBackHandler } from '../utils/mobileBackHandler';
 import {
   detectDefaultTargetLang,
   getCachedEmailTranslation,
@@ -61,7 +62,7 @@ interface MainInboxViewProps {
   searchQuery: string;
   onClearSearch?: () => void;
   tagFilter: string | null;
-  activeLlm: LlmProfile;
+  activeLlm: LlmProfile | null;
   translationTargetLang?: TranslationTargetPreference;
   enableShortcuts: boolean;
   minimalReading: boolean;
@@ -215,6 +216,13 @@ export const MainInboxView: React.FC<MainInboxViewProps> = ({
   const [loadingHtmlEmailId, setLoadingHtmlEmailId] = useState<string | null>(null);
   const [emptyTrashConfirmOpen, setEmptyTrashConfirmOpen] = useState(false);
   const [emptyingTrash, setEmptyingTrash] = useState(false);
+
+  useMobileBackHandler(snoozeOpen, () => setSnoozeOpen(false));
+  useMobileBackHandler(emptyTrashConfirmOpen, () => setEmptyTrashConfirmOpen(false));
+  useMobileBackHandler(mobileSheetId !== null, () => {
+    setMobileSheetId(null);
+    setMobileSheetView('main');
+  });
 
   // Local full-text search state powered by mailService.searchEmails
   const [searchScope, setSearchScope] = useState<'all' | 'folder'>('all');

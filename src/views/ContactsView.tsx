@@ -11,6 +11,7 @@ import {
   DirectoryContact,
 } from '../types/mail';
 import { matchesContactQuery, parseClientContactsFile } from '../utils/pinyinSearch';
+import { useMobileBackHandler } from '../utils/mobileBackHandler';
 import { cleanMailText } from '../utils/textClean';
 
 interface ContactsViewProps {
@@ -30,7 +31,7 @@ interface ContactsViewProps {
   onCloseMobileDetail?: () => void;
 }
 
-type ContactGroup = 'all' | 'starred' | 'team' | 'partner';
+type ContactGroup = 'all' | 'starred' | 'team';
 
 export const ContactsView: React.FC<ContactsViewProps> = ({
   contacts,
@@ -56,6 +57,7 @@ export const ContactsView: React.FC<ContactsViewProps> = ({
 
   // CardDAV Sync Modal state
   const [cardDavOpen, setCardDavOpen] = useState(false);
+  useMobileBackHandler(cardDavOpen, () => setCardDavOpen(false));
   const [selectedPresetId, setSelectedPresetId] = useState('exmail_qq');
   const [serverUrl, setServerUrl] = useState('https://dav.exmail.qq.com');
   const [useDefaultAccount, setUseDefaultAccount] = useState(true);
@@ -92,7 +94,6 @@ export const ContactsView: React.FC<ContactsViewProps> = ({
     return contacts.filter((c) => {
       if (currentGroup === 'starred' && !c.starred) return false;
       if (currentGroup === 'team' && c.group !== 'team') return false;
-      if (currentGroup === 'partner' && c.group !== 'partner') return false;
       if (searchQuery.trim()) {
         return matchesContactQuery(c, searchQuery);
       }
@@ -261,7 +262,6 @@ export const ContactsView: React.FC<ContactsViewProps> = ({
                 { id: 'all', label: '全部联系人' },
                 { id: 'starred', label: '星标常用' },
                 { id: 'team', label: '企业 / 团队' },
-                { id: 'partner', label: '外部往来' },
               ] as { id: ContactGroup; label: string }[]
             ).map((grp) => {
               const active = currentGroup === grp.id;
@@ -412,12 +412,13 @@ export const ContactsView: React.FC<ContactsViewProps> = ({
                       body: `${activeContact.name}，你好：\n\n`,
                     })
                   }
+                  title={`给 ${activeContact.name} 写邮件`}
                   className="inline-flex items-center gap-1 min-h-[40px] px-3.5 rounded-full bg-light-primary text-light-on-primary font-label text-label-md whitespace-nowrap cursor-pointer"
                 >
                   <span className="material-symbols-outlined text-title-md" aria-hidden="true">
-                    send
+                    edit_square
                   </span>
-                  <span>发邮件</span>
+                  <span>写邮件</span>
                 </button>
               </div>
             </div>
@@ -473,12 +474,13 @@ export const ContactsView: React.FC<ContactsViewProps> = ({
                       body: `${activeContact.name}，你好：\n\n`,
                     })
                   }
-                  className="inline-flex items-center justify-center gap-gutter-xs px-gutter-md py-gutter-sm rounded-full bg-light-primary text-light-on-primary hover:bg-light-primary-container transition-colors duration-state-change whitespace-nowrap cursor-pointer"
+                  title={`给 ${activeContact.name} 写邮件`}
+                  className="inline-flex items-center justify-center gap-gutter-sm px-gutter-lg py-gutter-sm rounded-full bg-light-primary text-light-on-primary hover:bg-light-primary-container transition-colors duration-state-change whitespace-nowrap cursor-pointer"
                 >
-                  <span className="material-symbols-outlined text-title-md" aria-hidden="true">
-                    send
+                  <span className="material-symbols-outlined text-title-lg" aria-hidden="true">
+                    edit_square
                   </span>
-                  <span className="font-label text-label-lg">发邮件</span>
+                  <span className="font-label text-label-lg">写邮件</span>
                 </button>
               </div>
             </div>
@@ -638,6 +640,22 @@ export const ContactsView: React.FC<ContactsViewProps> = ({
             <p className="font-body text-body-md max-w-md">
               支持通过 CardDAV 一键拉取企业微信 / 腾讯企业邮、网易企业邮等组织通讯录，也支持直接导入 Foxmail / 企业微信导出的 .vcf 或 .csv 通讯录文件。
             </p>
+            <button
+              type="button"
+              onClick={() =>
+                onComposeToContact({
+                  recipients: [],
+                  subject: '',
+                  body: '',
+                })
+              }
+              className="mt-1 inline-flex items-center justify-center gap-gutter-sm px-gutter-lg py-gutter-sm rounded-full bg-light-primary text-light-on-primary hover:bg-light-primary-container transition-colors duration-state-change whitespace-nowrap cursor-pointer"
+            >
+              <span className="material-symbols-outlined text-title-lg" aria-hidden="true">
+                edit_square
+              </span>
+              <span className="font-label text-label-lg">写邮件</span>
+            </button>
           </div>
         )}
       </article>

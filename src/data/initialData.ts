@@ -339,30 +339,7 @@ export const INITIAL_LABELS: LabelItem[] = [];
 
 export const INITIAL_FILTERS: FilterRuleItem[] = [];
 
-export const INITIAL_LLM_PROFILES: LlmProfile[] = [
-  {
-    id: 'llm-1',
-    name: 'OpenAI 官方 / 默认',
-    baseUrl: 'https://api.openai.com/v1',
-    apiKey: '',
-    model: 'gpt-4o-mini',
-    temperature: 0.3,
-    active: true,
-    enableTranslate: true,
-    enablePolish: true,
-  },
-  {
-    id: 'llm-2',
-    name: 'DeepSeek V3 (OpenAI 兼容)',
-    baseUrl: 'https://api.deepseek.com/v1',
-    apiKey: '',
-    model: 'deepseek-chat',
-    temperature: 0.3,
-    active: false,
-    enableTranslate: true,
-    enablePolish: true,
-  },
-];
+export const INITIAL_LLM_PROFILES: LlmProfile[] = [];
 
 export const INITIAL_ACCOUNTS: ConnectedAccount[] = [
   {
