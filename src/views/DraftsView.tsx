@@ -88,13 +88,31 @@ export const DraftsView: React.FC<DraftsViewProps> = ({
   }, [filteredDrafts, activeDraftId]);
 
   return (
-    <main className="flex-1 min-h-0 flex flex-col md:flex-row gap-4 lg:gap-5 overflow-hidden">
-      {/* Left Column: Unified Folder Strip + Drafts List */}
+    <main className="flex-1 min-h-0 flex flex-col md:flex-row gap-3 lg:gap-4 overflow-hidden">
+      {/* Desktop Left Column: Vertical Collapsible Folder Sidebar */}
+      <MailFolderStrip
+        layout="sidebar"
+        activeFolder={activeFolder}
+        isDraftsActive={true}
+        inboxUnreadCount={inboxUnreadCount}
+        draftCount={drafts.length}
+        trashCount={trashCount}
+        junkCount={junkCount}
+        imapFolders={imapFolders}
+        refreshingFolders={refreshingFolders}
+        onSelectFolder={onSelectFolder}
+        onSelectDrafts={onSelectDrafts}
+        onSelectImapFolder={onSelectImapFolder}
+        onRefreshFolders={onRefreshFolders}
+        onCreateFolder={onCreateFolder}
+      />
+
+      {/* Middle Column: Account Switcher + Drafts List */}
       <section
         aria-label="草稿列表"
         className={`${
           mobileDetailOpen ? 'hidden md:flex' : 'flex'
-        } w-full md:w-[310px] lg:w-[340px] xl:w-[420px] 2xl:w-[460px] shrink-0 flex-col gap-2.5 md:gap-3 min-h-0 h-full`}
+        } w-full md:w-[290px] lg:w-[320px] xl:w-[370px] 2xl:w-[410px] shrink-0 flex-col gap-2.5 md:gap-3 min-h-0 h-full`}
       >
         <AccountSwitcher
           accounts={accounts}
@@ -106,6 +124,7 @@ export const DraftsView: React.FC<DraftsViewProps> = ({
         />
 
         <MailFolderStrip
+          layout="mobile-inline"
           activeFolder={activeFolder}
           isDraftsActive={true}
           inboxUnreadCount={inboxUnreadCount}

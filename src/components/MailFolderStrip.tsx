@@ -1,8 +1,14 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { ImapFolderItem, MailFolder } from '../types/mail';
 import { getCustomImapFolders } from '../utils/folderMatching';
+import { useMobileBackHandler } from '../utils/mobileBackHandler';
+
+const SIDEBAR_COLLAPSED_STORAGE_KEY = 'linenmail_folder_sidebar_collapsed_v1';
+
+export type MailFolderStripLayout = 'sidebar' | 'mobile-inline';
 
 interface MailFolderStripProps {
+  layout?: MailFolderStripLayout;
   activeFolder: MailFolder;
   isDraftsActive: boolean;
   inboxUnreadCount: number;
@@ -18,7 +24,16 @@ interface MailFolderStripProps {
   onCreateFolder?: (folderName: string) => Promise<void>;
 }
 
+interface CoreFolderEntry {
+  key: 'inbox' | 'sent' | 'drafts' | 'archive' | 'trash' | 'junk';
+  label: string;
+  icon: string;
+  count: number;
+  countTone: 'secondary' | 'primary' | 'muted';
+}
+
 export const MailFolderStrip: React.FC<MailFolderStripProps> = ({
+  layout = 'sidebar',
   activeFolder,
   isDraftsActive,
   inboxUnreadCount,
@@ -33,16 +48,31 @@ export const MailFolderStrip: React.FC<MailFolderStripProps> = ({
   onRefreshFolders,
   onCreateFolder,
 }) => {
-  const scrollRef = useRef<HTMLDivElement>(null);
+  const navRef = useRef<HTMLElement>(null);
   const inputRef = useRef<HTMLInputElement>(null);
+
+  const [collapsed, setCollapsed] = useState<boolean>(() => {
+    try {
+      return localStorage.getItem(SIDEBAR_COLLAPSED_STORAGE_KEY) === '1';
+    } catch {
+      return false;
+    }
+  });
+  const [mobileOpen, setMobileOpen] = useState(false);
+  const [folderFilter, setFolderFilter] = useState('');
 
   const [createOpen, setCreateOpen] = useState(false);
   const [newFolderName, setNewFolderName] = useState('');
   const [creating, setCreating] = useState(false);
   const [createError, setCreateError] = useState<string | null>(null);
 
-  // Only show user-created custom folders after the divider; server system folders
-  // (Sent, Drafts, Archive, Trash, Junk) are seamlessly unified into the standard tabs above.
+  useMobileBackHandler(layout === 'mobile-inline' && mobileOpen, () => {
+    setMobileOpen(false);
+    setCreateOpen(false);
+  });
+
+  // Only show user-created custom folders below the system group; server system folders
+  // (Sent, Drafts, Archive, Trash, Junk) are seamlessly unified into the standard entries above.
   const customFolders = useMemo(
     () => getCustomImapFolders(imapFolders),
     [imapFolders]
@@ -53,19 +83,105 @@ export const MailFolderStrip: React.FC<MailFolderStripProps> = ({
     return set.size > 1;
   }, [customFolders]);
 
-  // Smoothly scroll active folder tab into view when changed externally
+  const coreFolders: CoreFolderEntry[] = useMemo(
+    () => [
+      {
+        key: 'inbox',
+        label: '收件箱',
+        icon: 'inbox',
+        count: inboxUnreadCount,
+        countTone: 'secondary',
+      },
+      {
+        key: 'sent',
+        label: '已发送',
+        icon: 'send',
+        count: 0,
+        countTone: 'muted',
+      },
+      {
+        key: 'drafts',
+        label: '草稿箱',
+        icon: 'drafts',
+        count: draftCount,
+        countTone: 'primary',
+      },
+      {
+        key: 'archive',
+        label: '归档',
+        icon: 'archive',
+        count: 0,
+        countTone: 'muted',
+      },
+      {
+        key: 'trash',
+        label: '已删除',
+        icon: 'delete_outline',
+        count: trashCount,
+        countTone: 'muted',
+      },
+      {
+        key: 'junk',
+        label: '垃圾邮件',
+        icon: 'report_gmailerrorred',
+        count: junkCount,
+        countTone: 'muted',
+      },
+    ],
+    [inboxUnreadCount, draftCount, trashCount, junkCount]
+  );
+
+  const normalizedFilter = folderFilter.trim().toLowerCase();
+
+  const visibleCoreFolders = useMemo(() => {
+    if (!normalizedFilter) return coreFolders;
+    return coreFolders.filter((f) => f.label.toLowerCase().includes(normalizedFilter));
+  }, [coreFolders, normalizedFilter]);
+
+  const visibleCustomFolders = useMemo(() => {
+    if (!normalizedFilter) return customFolders;
+    return customFolders.filter(
+      (f) =>
+        f.displayName.toLowerCase().includes(normalizedFilter) ||
+        (f.accountEmail && f.accountEmail.toLowerCase().includes(normalizedFilter))
+    );
+  }, [customFolders, normalizedFilter]);
+
+  const isCoreActive = (key: CoreFolderEntry['key']) =>
+    key === 'drafts' ? isDraftsActive : !isDraftsActive && activeFolder === key;
+
+  const activeSummary = useMemo(() => {
+    if (isDraftsActive) {
+      return { label: '草稿箱', icon: 'drafts', count: draftCount };
+    }
+    const matchedCore = coreFolders.find((f) => f.key === activeFolder);
+    if (matchedCore) {
+      return { label: matchedCore.label, icon: matchedCore.icon, count: matchedCore.count };
+    }
+    const matchedCustom = customFolders.find((f) => f.folderKey === activeFolder);
+    if (matchedCustom) {
+      return {
+        label: matchedCustom.displayName,
+        icon: 'folder_open',
+        count: matchedCustom.unreadCount > 0 ? matchedCustom.unreadCount : matchedCustom.emailCount,
+      };
+    }
+    return { label: '收件箱', icon: 'inbox', count: inboxUnreadCount };
+  }, [isDraftsActive, draftCount, coreFolders, activeFolder, customFolders, inboxUnreadCount]);
+
+  // Smoothly scroll the active folder into view vertically when changed externally
   useEffect(() => {
-    const container = scrollRef.current;
+    const container = navRef.current;
     if (!container) return;
     const activeEl = container.querySelector<HTMLElement>('[aria-current="page"]');
     if (activeEl) {
-      activeEl.scrollIntoView({ behavior: 'smooth', inline: 'nearest', block: 'nearest' });
+      activeEl.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
     }
-  }, [activeFolder, isDraftsActive]);
+  }, [activeFolder, isDraftsActive, mobileOpen]);
 
   useEffect(() => {
     if (!createOpen) return;
-    const timer = setTimeout(() => inputRef.current?.focus(), 30);
+    const timer = window.setTimeout(() => inputRef.current?.focus(), 30);
     const onKey = (e: KeyboardEvent) => {
       if (e.key === 'Escape' && !creating) {
         setCreateOpen(false);
@@ -73,24 +189,42 @@ export const MailFolderStrip: React.FC<MailFolderStripProps> = ({
     };
     window.addEventListener('keydown', onKey);
     return () => {
-      clearTimeout(timer);
+      window.clearTimeout(timer);
       window.removeEventListener('keydown', onKey);
     };
   }, [createOpen, creating]);
 
-  const handleWheel = (e: React.WheelEvent<HTMLDivElement>) => {
-    const el = scrollRef.current;
-    if (!el) return;
-    if (el.scrollWidth <= el.clientWidth) return;
-    if (Math.abs(e.deltaY) > Math.abs(e.deltaX)) {
-      el.scrollLeft += e.deltaY;
-    }
+  const toggleCollapsed = () => {
+    setCollapsed((prev) => {
+      const next = !prev;
+      try {
+        localStorage.setItem(SIDEBAR_COLLAPSED_STORAGE_KEY, next ? '1' : '0');
+      } catch {
+        // ignore
+      }
+      if (next) {
+        setCreateOpen(false);
+        setFolderFilter('');
+      }
+      return next;
+    });
   };
 
-  const openCreateModal = () => {
+  const openInlineCreate = () => {
+    if (layout === 'sidebar' && collapsed) {
+      setCollapsed(false);
+      try {
+        localStorage.setItem(SIDEBAR_COLLAPSED_STORAGE_KEY, '0');
+      } catch {
+        // ignore
+      }
+    }
+    if (layout === 'mobile-inline' && !mobileOpen) {
+      setMobileOpen(true);
+    }
     setNewFolderName('');
     setCreateError(null);
-    setCreateOpen(true);
+    setCreateOpen((prev) => !prev);
   };
 
   const handleConfirmCreate = async () => {
@@ -117,147 +251,332 @@ export const MailFolderStrip: React.FC<MailFolderStripProps> = ({
     }
   };
 
-  const tabBase =
-    'shrink-0 whitespace-nowrap inline-flex items-center gap-1.5 px-2.5 py-2 border-b-2 font-label text-label-md transition-colors duration-state-change focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-light-primary rounded-t-md cursor-pointer';
-  const tabActive = 'border-light-primary text-light-on-surface font-semibold';
-  const tabIdle =
-    'border-transparent text-light-on-surface-variant hover:text-light-on-surface hover:border-light-outline-variant/60';
+  const handlePickCore = (key: CoreFolderEntry['key']) => {
+    if (key === 'drafts') {
+      onSelectDrafts();
+    } else {
+      onSelectFolder(key);
+    }
+    if (layout === 'mobile-inline') {
+      setMobileOpen(false);
+      setFolderFilter('');
+    }
+  };
 
-  const isCoreActive = (key: 'inbox' | 'sent' | 'archive' | 'trash' | 'junk') =>
-    !isDraftsActive && activeFolder === key;
+  const handlePickCustom = (folder: ImapFolderItem) => {
+    onSelectImapFolder(folder);
+    if (layout === 'mobile-inline') {
+      setMobileOpen(false);
+      setFolderFilter('');
+    }
+  };
 
-  return (
-    <>
-      <div className="shrink-0 flex items-center gap-0.5 border-b border-light-outline-variant/30">
-        <nav
-          ref={scrollRef}
-          onWheel={handleWheel}
-          aria-label="邮箱文件夹切换"
-          className="flex-1 min-w-0 flex items-center gap-0.5 overflow-x-auto linen-scroll-x"
-        >
+  const showFilterInput = customFolders.length >= 6;
+  const totalFolderCount = coreFolders.length + customFolders.length;
+
+  const renderInlineCreateForm = () => {
+    if (!createOpen || !onCreateFolder) return null;
+    return (
+      <div className="shrink-0 rounded-lg bg-light-surface-container-lowest border border-light-outline-variant/35 p-2.5 flex flex-col gap-2 shadow-[0_6px_18px_-6px_rgba(35,25,20,0.08)]">
+        <div className="flex items-center justify-between gap-2">
+          <span className="font-label text-label-sm font-medium text-light-on-surface">
+            新建邮箱文件夹
+          </span>
           <button
             type="button"
-            onClick={() => onSelectFolder('inbox')}
-            aria-current={isCoreActive('inbox') ? 'page' : undefined}
-            className={`${tabBase} ${isCoreActive('inbox') ? tabActive : tabIdle}`}
+            disabled={creating}
+            aria-label="关闭新建文件夹"
+            onClick={() => setCreateOpen(false)}
+            className="inline-flex items-center justify-center w-6 h-6 rounded-full text-light-on-surface-variant hover:bg-light-surface-container cursor-pointer disabled:opacity-50"
           >
-            <span>收件箱</span>
-            {inboxUnreadCount > 0 && (
-              <span className="font-mono text-mono-sm tabular-nums text-light-secondary">
-                {inboxUnreadCount}
+            <span className="material-symbols-outlined text-body-md" aria-hidden="true">
+              close
+            </span>
+          </button>
+        </div>
+
+        <input
+          ref={inputRef}
+          type="text"
+          value={newFolderName}
+          disabled={creating}
+          onChange={(e) => {
+            setNewFolderName(e.target.value);
+            if (createError) setCreateError(null);
+          }}
+          onKeyDown={(e) => {
+            if (e.key === 'Enter') {
+              e.preventDefault();
+              void handleConfirmCreate();
+            }
+          }}
+          placeholder="如：项目归档、财务发票"
+          className="w-full px-2.5 py-1.5 rounded-md bg-light-surface-container-low border border-light-outline-variant/30 font-body text-body-sm text-light-on-surface placeholder:text-light-on-surface-variant focus:ring-1 focus:ring-light-primary focus:border-light-primary focus:outline-none disabled:opacity-60"
+        />
+
+        {createError && (
+          <p className="font-body text-label-sm text-light-error leading-snug" role="alert">
+            {createError}
+          </p>
+        )}
+
+        <div className="flex items-center justify-end gap-1.5">
+          <button
+            type="button"
+            disabled={creating}
+            onClick={() => setCreateOpen(false)}
+            className="px-2.5 py-1 rounded-full bg-light-surface-container-low hover:bg-light-surface-container text-light-on-surface-variant font-label text-label-sm transition-colors cursor-pointer disabled:opacity-50"
+          >
+            取消
+          </button>
+          <button
+            type="button"
+            disabled={creating || !newFolderName.trim()}
+            onClick={() => void handleConfirmCreate()}
+            className="inline-flex items-center gap-1 px-3 py-1 rounded-full bg-light-primary text-light-on-primary hover:bg-light-primary-container font-label text-label-sm transition-colors cursor-pointer disabled:opacity-50"
+          >
+            {creating && (
+              <span className="material-symbols-outlined text-body-sm animate-spin" aria-hidden="true">
+                progress_activity
               </span>
             )}
+            <span>{creating ? '创建中...' : '创建'}</span>
           </button>
+        </div>
+      </div>
+    );
+  };
 
-          <button
-            type="button"
-            onClick={() => onSelectFolder('sent')}
-            aria-current={isCoreActive('sent') ? 'page' : undefined}
-            className={`${tabBase} ${isCoreActive('sent') ? tabActive : tabIdle}`}
-          >
-            <span>已发送</span>
-          </button>
+  const renderVerticalFolderList = (isCompactRail: boolean, isMobileList: boolean) => {
+    const rowPadding = isCompactRail
+      ? 'justify-center px-0 py-2'
+      : isMobileList
+      ? 'justify-between px-3 py-2.5 min-h-[44px]'
+      : 'justify-between px-2.5 py-2';
 
-          <button
-            type="button"
-            onClick={onSelectDrafts}
-            aria-current={isDraftsActive ? 'page' : undefined}
-            className={`${tabBase} ${isDraftsActive ? tabActive : tabIdle}`}
-          >
-            <span>草稿箱</span>
-            {draftCount > 0 && (
-              <span className="font-mono text-mono-sm tabular-nums text-light-primary">
-                {draftCount}
+    const activeRowClass =
+      'bg-light-surface-container-lowest text-light-primary font-semibold shadow-[0_2px_10px_-2px_rgba(35,25,20,0.1)] ring-1 ring-light-primary/25';
+    const idleRowClass =
+      'text-light-on-surface-variant hover:bg-light-surface-container/75 hover:text-light-on-surface active:bg-light-surface-container';
+
+    return (
+      <nav
+        ref={navRef}
+        aria-label="邮箱文件夹列表"
+        className="flex-1 min-h-0 overflow-y-auto linen-scroll flex flex-col gap-0.5 pr-0.5"
+      >
+        {visibleCoreFolders.map((folder) => {
+          const selected = isCoreActive(folder.key);
+          const badgeClass = selected
+            ? 'bg-light-primary/12 text-light-primary font-semibold'
+            : folder.countTone === 'secondary'
+            ? 'bg-light-secondary-container/80 text-light-on-secondary-container font-medium'
+            : folder.countTone === 'primary'
+            ? 'bg-light-primary/10 text-light-primary font-medium'
+            : 'text-light-on-surface-variant';
+
+          return (
+            <button
+              key={folder.key}
+              type="button"
+              title={isCompactRail ? `${folder.label}${folder.count > 0 ? ` (${folder.count})` : ''}` : folder.label}
+              onClick={() => handlePickCore(folder.key)}
+              aria-current={selected ? 'page' : undefined}
+              className={`relative shrink-0 w-full flex items-center gap-2 rounded-lg font-label text-label-md transition-all duration-state-change focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-light-primary cursor-pointer ${rowPadding} ${
+                selected ? activeRowClass : idleRowClass
+              }`}
+            >
+              {selected && (
+                <span
+                  aria-hidden="true"
+                  className="absolute left-0 top-1/2 -translate-y-1/2 w-[3px] h-5 rounded-r-full bg-light-primary"
+                />
+              )}
+
+              <span className={`flex items-center gap-2.5 min-w-0 ${isCompactRail ? 'justify-center' : ''}`}>
+                <span
+                  className={`material-symbols-outlined text-title-md shrink-0 ${
+                    selected ? 'text-light-primary material-symbols-filled' : ''
+                  }`}
+                  aria-hidden="true"
+                >
+                  {folder.icon}
+                </span>
+                {!isCompactRail && <span className="truncate">{folder.label}</span>}
               </span>
+
+              {!isCompactRail && folder.count > 0 && (
+                <span
+                  className={`shrink-0 px-1.5 py-0.5 rounded-full font-mono text-mono-sm tabular-nums leading-none ${badgeClass}`}
+                >
+                  {folder.count}
+                </span>
+              )}
+
+              {isCompactRail && folder.count > 0 && (
+                <span
+                  aria-hidden="true"
+                  className={`absolute top-1.5 right-1.5 w-2 h-2 rounded-full ${
+                    selected || folder.countTone === 'primary'
+                      ? 'bg-light-primary'
+                      : 'bg-light-secondary'
+                  }`}
+                />
+              )}
+            </button>
+          );
+        })}
+
+        {customFolders.length > 0 && (
+          <>
+            {isCompactRail ? (
+              <div className="my-1.5 mx-2 h-px bg-light-outline-variant/35 shrink-0" aria-hidden="true" />
+            ) : (
+              <div className="shrink-0 flex items-center justify-between gap-2 px-2.5 pt-3 pb-1 mt-1 border-t border-light-outline-variant/25">
+                <span className="font-label text-label-sm text-light-on-surface-variant/85">
+                  自定义文件夹
+                </span>
+                <span className="font-mono text-mono-sm tabular-nums text-light-on-surface-variant/75">
+                  {visibleCustomFolders.length}
+                </span>
+              </div>
             )}
-          </button>
 
-          <button
-            type="button"
-            onClick={() => onSelectFolder('archive')}
-            aria-current={isCoreActive('archive') ? 'page' : undefined}
-            className={`${tabBase} ${isCoreActive('archive') ? tabActive : tabIdle}`}
-          >
-            <span>归档</span>
-          </button>
+            {visibleCustomFolders.map((folder) => {
+              const selected = !isDraftsActive && activeFolder === folder.folderKey;
+              const badgeCount =
+                folder.unreadCount > 0
+                  ? folder.unreadCount
+                  : folder.emailCount > 0
+                  ? folder.emailCount
+                  : 0;
+              const tooltip =
+                hasMultipleAccounts && folder.accountEmail
+                  ? `${folder.displayName} · ${folder.accountEmail}`
+                  : folder.displayName;
 
-          <button
-            type="button"
-            onClick={() => onSelectFolder('trash')}
-            aria-current={isCoreActive('trash') ? 'page' : undefined}
-            className={`${tabBase} ${isCoreActive('trash') ? tabActive : tabIdle}`}
-          >
-            <span>已删除</span>
-            {trashCount > 0 && (
-              <span className="font-mono text-mono-sm tabular-nums text-light-on-surface-variant">
-                {trashCount}
-              </span>
-            )}
-          </button>
+              return (
+                <button
+                  key={folder.id}
+                  type="button"
+                  title={tooltip}
+                  onClick={() => handlePickCustom(folder)}
+                  aria-current={selected ? 'page' : undefined}
+                  className={`relative shrink-0 w-full flex items-center gap-2 rounded-lg font-label text-label-md transition-all duration-state-change focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-light-primary cursor-pointer ${rowPadding} ${
+                    selected ? activeRowClass : idleRowClass
+                  }`}
+                >
+                  {selected && (
+                    <span
+                      aria-hidden="true"
+                      className="absolute left-0 top-1/2 -translate-y-1/2 w-[3px] h-5 rounded-r-full bg-light-primary"
+                    />
+                  )}
 
-          <button
-            type="button"
-            onClick={() => onSelectFolder('junk')}
-            aria-current={isCoreActive('junk') ? 'page' : undefined}
-            className={`${tabBase} ${isCoreActive('junk') ? tabActive : tabIdle}`}
-          >
-            <span>垃圾邮件</span>
-            {junkCount > 0 && (
-              <span className="font-mono text-mono-sm tabular-nums text-light-on-surface-variant">
-                {junkCount}
-              </span>
-            )}
-          </button>
-
-          {customFolders.length > 0 && (
-            <span
-              className="mx-1 h-3.5 w-px bg-light-outline-variant/45 shrink-0"
-              aria-hidden="true"
-            />
-          )}
-
-          {customFolders.map((folder) => {
-            const selected = !isDraftsActive && activeFolder === folder.folderKey;
-            const badgeCount =
-              folder.unreadCount > 0 ? folder.unreadCount : folder.emailCount > 0 ? folder.emailCount : 0;
-            const tooltip =
-              hasMultipleAccounts && folder.accountEmail
-                ? `${folder.displayName} · ${folder.accountEmail}`
-                : folder.displayName;
-            return (
-              <button
-                key={folder.id}
-                type="button"
-                title={tooltip}
-                onClick={() => onSelectImapFolder(folder)}
-                aria-current={selected ? 'page' : undefined}
-                className={`${tabBase} ${selected ? tabActive : tabIdle}`}
-              >
-                <span className="max-w-[116px] truncate">{folder.displayName}</span>
-                {badgeCount > 0 && (
-                  <span
-                    className={`font-mono text-mono-sm tabular-nums ${
-                      folder.unreadCount > 0
-                        ? 'text-light-secondary'
-                        : 'text-light-on-surface-variant'
-                    }`}
-                  >
-                    {badgeCount}
+                  <span className={`flex items-center gap-2.5 min-w-0 ${isCompactRail ? 'justify-center' : ''}`}>
+                    <span
+                      className={`material-symbols-outlined text-title-md shrink-0 ${
+                        selected ? 'text-light-primary material-symbols-filled' : ''
+                      }`}
+                      aria-hidden="true"
+                    >
+                      {selected ? 'folder_open' : 'folder'}
+                    </span>
+                    {!isCompactRail && (
+                      <span className="flex flex-col min-w-0 text-left">
+                        <span className="truncate leading-snug">{folder.displayName}</span>
+                        {hasMultipleAccounts && folder.accountEmail && (
+                          <span className="font-body text-[11px] leading-tight text-light-on-surface-variant/75 truncate">
+                            {folder.accountEmail}
+                          </span>
+                        )}
+                      </span>
+                    )}
                   </span>
-                )}
-              </button>
-            );
-          })}
-        </nav>
 
-        <div className="shrink-0 flex items-center gap-0.5 pl-1 mb-0.5">
+                  {!isCompactRail && badgeCount > 0 && (
+                    <span
+                      className={`shrink-0 px-1.5 py-0.5 rounded-full font-mono text-mono-sm tabular-nums leading-none ${
+                        selected
+                          ? 'bg-light-primary/12 text-light-primary font-semibold'
+                          : folder.unreadCount > 0
+                          ? 'bg-light-secondary-container/80 text-light-on-secondary-container font-medium'
+                          : 'text-light-on-surface-variant'
+                      }`}
+                    >
+                      {badgeCount}
+                    </span>
+                  )}
+
+                  {isCompactRail && folder.unreadCount > 0 && (
+                    <span
+                      aria-hidden="true"
+                      className={`absolute top-1.5 right-1.5 w-2 h-2 rounded-full ${
+                        selected ? 'bg-light-primary' : 'bg-light-secondary'
+                      }`}
+                    />
+                  )}
+                </button>
+              );
+            })}
+          </>
+        )}
+
+        {normalizedFilter &&
+          visibleCoreFolders.length === 0 &&
+          visibleCustomFolders.length === 0 && (
+            <p className="px-2.5 py-4 text-center font-body text-body-sm text-light-on-surface-variant">
+              未找到匹配“{folderFilter.trim()}”的文件夹
+            </p>
+          )}
+      </nav>
+    );
+  };
+
+  if (layout === 'mobile-inline') {
+    return (
+      <div className="md:hidden shrink-0 flex flex-col gap-1.5">
+        <div className="flex items-center gap-1 rounded-xl bg-light-surface-container-low/80 border border-light-outline-variant/25 px-2 py-1">
+          <button
+            type="button"
+            aria-expanded={mobileOpen}
+            aria-label="切换邮箱文件夹"
+            onClick={() => setMobileOpen((prev) => !prev)}
+            className="flex-1 min-w-0 min-h-[44px] flex items-center justify-between gap-2 px-1.5 rounded-lg active:bg-light-surface-container cursor-pointer"
+          >
+            <div className="flex items-center gap-2 min-w-0">
+              <span
+                className="material-symbols-outlined text-title-md text-light-primary material-symbols-filled shrink-0"
+                aria-hidden="true"
+              >
+                {activeSummary.icon}
+              </span>
+              <span className="font-title text-title-sm font-semibold text-light-on-surface truncate">
+                {activeSummary.label}
+              </span>
+              {activeSummary.count > 0 && (
+                <span className="shrink-0 px-1.5 py-0.5 rounded-full bg-light-primary/12 text-light-primary font-mono text-mono-sm tabular-nums leading-none">
+                  {activeSummary.count}
+                </span>
+              )}
+            </div>
+
+            <div className="flex items-center gap-1 shrink-0 text-light-on-surface-variant">
+              <span className="font-label text-label-sm">
+                全部 {totalFolderCount} 个
+              </span>
+              <span className="material-symbols-outlined text-title-md" aria-hidden="true">
+                {mobileOpen ? 'expand_less' : 'expand_more'}
+              </span>
+            </div>
+          </button>
+
           {onCreateFolder && (
             <button
               type="button"
-              onClick={openCreateModal}
+              onClick={openInlineCreate}
               aria-label="新建邮箱文件夹"
-              title="新建邮箱文件夹（同步到邮箱服务器）"
-              className="inline-flex items-center justify-center w-7 h-7 rounded-full text-light-on-surface-variant hover:bg-light-surface-container-low hover:text-light-primary transition-colors duration-state-change focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-light-primary cursor-pointer"
+              className="inline-flex items-center justify-center w-10 h-10 rounded-full text-light-on-surface-variant active:bg-light-surface-container cursor-pointer shrink-0"
             >
               <span className="material-symbols-outlined text-title-md" aria-hidden="true">
                 create_new_folder
@@ -271,8 +590,7 @@ export const MailFolderStrip: React.FC<MailFolderStripProps> = ({
               disabled={refreshingFolders}
               onClick={onRefreshFolders}
               aria-label="刷新邮箱服务器文件夹"
-              title={refreshingFolders ? '正在拉取服务器文件夹...' : '从邮箱服务器刷新文件夹列表'}
-              className="inline-flex items-center justify-center w-7 h-7 rounded-full text-light-on-surface-variant hover:bg-light-surface-container-low hover:text-light-on-surface transition-colors duration-state-change focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-light-primary cursor-pointer disabled:opacity-50"
+              className="inline-flex items-center justify-center w-10 h-10 rounded-full text-light-on-surface-variant active:bg-light-surface-container cursor-pointer disabled:opacity-50 shrink-0"
             >
               <span
                 className={`material-symbols-outlined text-title-md ${
@@ -285,104 +603,129 @@ export const MailFolderStrip: React.FC<MailFolderStripProps> = ({
             </button>
           )}
         </div>
-      </div>
 
-      {/* Create IMAP Folder Modal */}
-      {createOpen && (
-        <div
-          className="fixed inset-0 z-50 flex items-center justify-center bg-light-scrim/35 p-gutter-lg"
-          role="dialog"
-          aria-modal="true"
-          aria-labelledby="create-folder-modal-title"
-          onClick={() => {
-            if (!creating) setCreateOpen(false);
-          }}
-        >
-          <div
-            onClick={(e) => e.stopPropagation()}
-            className="w-full max-w-md bg-light-surface-container-lowest rounded-xl p-gutter-xl shadow-[0_24px_60px_-12px_rgba(35,25,20,0.2)] flex flex-col gap-gutter-md"
-          >
-            <div className="flex items-center justify-between gap-gutter-md">
-              <div className="flex flex-col gap-0.5">
-                <h2
-                  id="create-folder-modal-title"
-                  className="font-headline text-headline-md text-light-on-surface"
+        {mobileOpen && (
+          <div className="rounded-xl bg-light-surface-container-low/90 border border-light-outline-variant/30 p-2 flex flex-col gap-1.5 max-h-[50dvh] shadow-[0_8px_24px_-8px_rgba(35,25,20,0.1)]">
+            {showFilterInput && (
+              <div className="relative shrink-0">
+                <span
+                  className="material-symbols-outlined text-body-md text-light-on-surface-variant absolute left-2.5 top-1/2 -translate-y-1/2 pointer-events-none"
+                  aria-hidden="true"
                 >
-                  新建邮箱文件夹
-                </h2>
-                <p className="font-body text-body-sm text-light-on-surface-variant">
-                  将在当前默认邮箱服务器同步创建文件夹，支持中文名称。
-                </p>
-              </div>
-              <button
-                type="button"
-                aria-label="关闭弹窗"
-                disabled={creating}
-                onClick={() => setCreateOpen(false)}
-                className="inline-flex items-center justify-center w-8 h-8 rounded-full text-light-on-surface-variant hover:bg-light-surface-container cursor-pointer disabled:opacity-50"
-              >
-                <span className="material-symbols-outlined text-title-lg" aria-hidden="true">
-                  close
+                  search
                 </span>
-              </button>
-            </div>
-
-            <label className="flex flex-col gap-gutter-xs">
-              <span className="font-label text-label-md text-light-on-surface-variant">
-                文件夹名称
-              </span>
-              <input
-                ref={inputRef}
-                type="text"
-                value={newFolderName}
-                disabled={creating}
-                onChange={(e) => {
-                  setNewFolderName(e.target.value);
-                  if (createError) setCreateError(null);
-                }}
-                onKeyDown={(e) => {
-                  if (e.key === 'Enter') {
-                    e.preventDefault();
-                    void handleConfirmCreate();
-                  }
-                }}
-                placeholder="例如：项目归档、财务发票、重要客户"
-                className="w-full px-gutter-md py-gutter-sm rounded-lg bg-light-surface-container-low border-0 font-body text-body-md text-light-on-surface placeholder:text-light-on-surface-variant focus:ring-1 focus:ring-light-primary focus:outline-none disabled:opacity-60"
-              />
-            </label>
-
-            {createError && (
-              <p className="font-body text-body-sm text-light-error" role="alert">
-                {createError}
-              </p>
+                <input
+                  type="search"
+                  value={folderFilter}
+                  onChange={(e) => setFolderFilter(e.target.value)}
+                  placeholder="快速筛选文件夹..."
+                  className="w-full min-h-[38px] pl-8 pr-3 py-1 rounded-lg bg-light-surface-container-lowest border border-light-outline-variant/30 font-body text-body-sm text-light-on-surface placeholder:text-light-on-surface-variant focus:ring-1 focus:ring-light-primary focus:outline-none"
+                />
+              </div>
             )}
 
-            <div className="flex items-center justify-end gap-gutter-sm pt-gutter-xs">
-              <button
-                type="button"
-                disabled={creating}
-                onClick={() => setCreateOpen(false)}
-                className="px-gutter-md py-gutter-sm rounded-full bg-light-surface-container-low text-light-on-surface hover:bg-light-surface-container font-label text-label-md transition-colors cursor-pointer disabled:opacity-50"
-              >
-                取消
-              </button>
-              <button
-                type="button"
-                disabled={creating || !newFolderName.trim()}
-                onClick={() => void handleConfirmCreate()}
-                className="inline-flex items-center gap-gutter-xs px-gutter-lg py-gutter-sm rounded-full bg-light-primary text-light-on-primary hover:bg-light-primary-container font-label text-label-md transition-colors cursor-pointer disabled:opacity-50"
-              >
-                {creating && (
-                  <span className="material-symbols-outlined text-body-md animate-spin" aria-hidden="true">
-                    progress_activity
-                  </span>
-                )}
-                <span>{creating ? '正在创建...' : '创建文件夹'}</span>
-              </button>
-            </div>
+            {renderInlineCreateForm()}
+            {renderVerticalFolderList(false, true)}
           </div>
+        )}
+      </div>
+    );
+  }
+
+  return (
+    <aside
+      aria-label="邮箱文件夹侧边栏"
+      className={`hidden md:flex shrink-0 flex-col gap-2 min-h-0 h-full rounded-xl bg-light-surface-container-low/55 border border-light-outline-variant/25 p-2 transition-[width] duration-200 ${
+        collapsed ? 'w-[56px]' : 'w-[188px] lg:w-[204px] xl:w-[216px]'
+      }`}
+    >
+      {/* Sidebar Header */}
+      <div
+        className={`shrink-0 flex items-center ${
+          collapsed ? 'justify-center' : 'justify-between px-1.5'
+        } pt-0.5`}
+      >
+        {!collapsed && (
+          <span className="font-label text-label-sm font-medium text-light-on-surface-variant tracking-wide">
+            文件夹
+          </span>
+        )}
+
+        <div className="flex items-center gap-0.5">
+          {!collapsed && onCreateFolder && (
+            <button
+              type="button"
+              onClick={openInlineCreate}
+              aria-label="新建邮箱文件夹"
+              title="新建邮箱文件夹（同步到邮箱服务器）"
+              className={`inline-flex items-center justify-center w-7 h-7 rounded-full transition-colors duration-state-change focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-light-primary cursor-pointer ${
+                createOpen
+                  ? 'bg-light-primary/12 text-light-primary'
+                  : 'text-light-on-surface-variant hover:bg-light-surface-container hover:text-light-primary'
+              }`}
+            >
+              <span className="material-symbols-outlined text-title-md" aria-hidden="true">
+                create_new_folder
+              </span>
+            </button>
+          )}
+
+          {!collapsed && onRefreshFolders && (
+            <button
+              type="button"
+              disabled={refreshingFolders}
+              onClick={onRefreshFolders}
+              aria-label="刷新邮箱服务器文件夹"
+              title={refreshingFolders ? '正在拉取服务器文件夹...' : '从邮箱服务器刷新文件夹列表'}
+              className="inline-flex items-center justify-center w-7 h-7 rounded-full text-light-on-surface-variant hover:bg-light-surface-container hover:text-light-on-surface transition-colors duration-state-change focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-light-primary cursor-pointer disabled:opacity-50"
+            >
+              <span
+                className={`material-symbols-outlined text-title-md ${
+                  refreshingFolders ? 'animate-spin' : ''
+                }`}
+                aria-hidden="true"
+              >
+                refresh
+              </span>
+            </button>
+          )}
+
+          <button
+            type="button"
+            onClick={toggleCollapsed}
+            aria-label={collapsed ? '展开文件夹侧边栏' : '收起文件夹侧边栏'}
+            title={collapsed ? '展开文件夹侧边栏' : '收起文件夹侧边栏'}
+            className="inline-flex items-center justify-center w-7 h-7 rounded-full text-light-on-surface-variant hover:bg-light-surface-container hover:text-light-on-surface transition-colors duration-state-change focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-light-primary cursor-pointer"
+          >
+            <span className="material-symbols-outlined text-title-md" aria-hidden="true">
+              {collapsed ? 'left_panel_open' : 'left_panel_close'}
+            </span>
+          </button>
+        </div>
+      </div>
+
+      {/* Quick Filter Input when user has many custom folders */}
+      {!collapsed && showFilterInput && (
+        <div className="relative shrink-0">
+          <span
+            className="material-symbols-outlined text-body-md text-light-on-surface-variant absolute left-2.5 top-1/2 -translate-y-1/2 pointer-events-none"
+            aria-hidden="true"
+          >
+            search
+          </span>
+          <input
+            type="search"
+            value={folderFilter}
+            onChange={(e) => setFolderFilter(e.target.value)}
+            placeholder="筛选文件夹..."
+            className="w-full pl-8 pr-2.5 py-1.5 rounded-lg bg-light-surface-container-lowest/90 border border-light-outline-variant/25 font-body text-body-sm text-light-on-surface placeholder:text-light-on-surface-variant focus:ring-1 focus:ring-light-primary focus:outline-none"
+          />
         </div>
       )}
-    </>
+
+      {!collapsed && renderInlineCreateForm()}
+
+      {renderVerticalFolderList(collapsed, false)}
+    </aside>
   );
 };
