@@ -56,22 +56,25 @@ export const DesktopTitleBar: React.FC<DesktopTitleBarProps> = ({ subtitle }) =>
   }
 
   const handleDragMouseDown = (e: React.MouseEvent<HTMLElement>) => {
-    if (e.button !== 0) return;
+    if (e.button !== 0 || e.buttons !== 1) return;
     const target = e.target as HTMLElement | null;
     if (target?.closest('button, a, input, select, textarea, [data-no-drag="true"]')) {
       return;
     }
 
     if (e.detail === 2) {
+      e.preventDefault();
       void getCurrentWindow()
         .toggleMaximize()
         .catch(() => {});
       return;
     }
 
-    void getCurrentWindow()
-      .startDragging()
-      .catch(() => {});
+    if (e.detail === 1) {
+      void getCurrentWindow()
+        .startDragging()
+        .catch(() => {});
+    }
   };
 
   const handleMinimize = () => {
@@ -95,7 +98,6 @@ export const DesktopTitleBar: React.FC<DesktopTitleBarProps> = ({ subtitle }) =>
   if (isMac) {
     return (
       <div
-        data-tauri-drag-region
         onMouseDown={handleDragMouseDown}
         className="shrink-0 w-full h-[34px] bg-light-surface select-none flex items-center justify-between px-3.5 z-40"
       >
@@ -163,7 +165,6 @@ export const DesktopTitleBar: React.FC<DesktopTitleBarProps> = ({ subtitle }) =>
         </div>
 
         <div
-          data-tauri-drag-region
           className="flex-1 min-w-0 h-full flex items-center justify-center gap-1.5 pointer-events-none"
         >
           <span className="font-headline text-label-md text-light-on-surface-variant/90 tracking-tight">
@@ -174,20 +175,18 @@ export const DesktopTitleBar: React.FC<DesktopTitleBarProps> = ({ subtitle }) =>
           </span>
         </div>
 
-        <div className="w-[52px] shrink-0" data-tauri-drag-region />
+        <div className="w-[52px] shrink-0" />
       </div>
     );
   }
 
   return (
     <div
-      data-tauri-drag-region
       onMouseDown={handleDragMouseDown}
       className="shrink-0 w-full h-[34px] bg-light-surface select-none flex items-center justify-between pl-4 pr-0 z-40"
     >
       {/* Left Brand Signature + Drag Region */}
       <div
-        data-tauri-drag-region
         className="flex items-center gap-2 min-w-0 h-full pointer-events-none"
       >
         <span className="inline-flex items-center justify-center w-[18px] h-[18px] rounded-[5px] bg-light-primary text-light-on-primary shrink-0">
@@ -204,7 +203,7 @@ export const DesktopTitleBar: React.FC<DesktopTitleBarProps> = ({ subtitle }) =>
       </div>
 
       {/* Center Expandable Drag Handle */}
-      <div data-tauri-drag-region className="flex-1 h-full min-w-[24px]" />
+      <div className="flex-1 h-full min-w-[24px]" />
 
       {/* Right Native-Feel Warm Window Controls (Flush to Top-Right Corner) */}
       <div className="flex items-center h-full shrink-0" data-no-drag="true">
