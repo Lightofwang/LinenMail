@@ -1699,12 +1699,13 @@ export const MainInboxView: React.FC<MainInboxViewProps> = ({
             </div>
 
             {/* Pinned Reader Header: Toolbar + Subject + Sender Metadata */}
-            <div className="shrink-0 px-4 pt-3.5 pb-3.5 md:px-7 md:pt-6 md:pb-4 flex flex-col gap-3 md:gap-4 border-b border-light-surface-container-high">
+            <div className="shrink-0 px-4 pt-3.5 pb-3.5 md:px-8 md:pt-6 md:pb-5 border-b border-light-surface-container-high">
+            <div className="w-full max-w-[840px] mx-auto flex flex-col gap-3 md:gap-4">
             {/* Desktop Reader Top Toolbar */}
             <div className="hidden md:flex items-center justify-between gap-gutter-md">
-              <div className="flex items-center gap-gutter-sm">
+              <div className="flex items-center gap-gutter-sm min-w-0">
                 {FORWARD_SUBJECT_RE.test(cleanMailText(activeMail.subject)) && (
-                  <span className="inline-flex items-center gap-1 px-gutter-sm py-gutter-xs rounded-full bg-light-primary/10 text-light-primary font-label text-label-md">
+                  <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-sm bg-light-primary/10 text-light-primary font-label text-label-sm whitespace-nowrap shrink-0">
                     <span className="material-symbols-outlined text-body-md" aria-hidden="true">
                       forward
                     </span>
@@ -1712,12 +1713,12 @@ export const MainInboxView: React.FC<MainInboxViewProps> = ({
                   </span>
                 )}
                 {activeMail.tag && (
-                  <span className="inline-flex items-center px-gutter-md py-gutter-xs rounded-full bg-light-secondary-container text-light-on-secondary-container font-label text-label-md">
+                  <span className="inline-flex items-center px-2.5 py-0.5 rounded-sm bg-light-secondary-container/75 text-light-on-secondary-container font-label text-label-sm whitespace-nowrap shrink-0">
                     {activeMail.tag}
                   </span>
                 )}
                 {readerNotice && (
-                  <span className="font-label text-label-sm text-light-secondary">
+                  <span className="font-label text-label-sm text-light-secondary truncate">
                     {readerNotice}
                   </span>
                 )}
@@ -1920,13 +1921,15 @@ export const MainInboxView: React.FC<MainInboxViewProps> = ({
             </div>
 
             </div>
+            </div>
 
             {/* Compact In-Email Search Highlight Match Bar */}
             {isSearching && (
               <div
                 aria-label="邮件正文匹配定位"
-                className="shrink-0 flex flex-wrap items-center justify-between gap-2 px-4 md:px-7 py-2 bg-light-surface-container-low/75 border-b border-light-surface-container-high"
+                className="shrink-0 px-4 md:px-8 py-2 bg-light-surface-container-low/75 border-b border-light-surface-container-high"
               >
+                <div className="w-full max-w-[840px] mx-auto flex flex-wrap items-center justify-between gap-2">
                 <div className="flex items-center gap-2 min-w-0 font-label text-label-sm text-light-on-surface-variant">
                   <span className="material-symbols-outlined text-body-md text-light-primary shrink-0" aria-hidden="true">
                     find_in_page
@@ -1985,14 +1988,16 @@ export const MainInboxView: React.FC<MainInboxViewProps> = ({
                     </button>
                   )}
                 </div>
+                </div>
               </div>
             )}
 
             {/* Independently Scrollable Email Body + Translation Control Strip + Attachments */}
             <div
               ref={readerBodyRef}
-              className="flex-1 min-h-0 min-w-0 overflow-y-auto overflow-x-hidden px-4 py-4 md:px-7 md:py-6 linen-scroll flex flex-col gap-5 md:gap-6"
+              className="flex-1 min-h-0 min-w-0 overflow-y-auto overflow-x-hidden px-4 py-5 md:px-8 md:py-7 linen-scroll"
             >
+              <div className="w-full max-w-[840px] mx-auto flex flex-col gap-5 md:gap-6">
               {/* Quiet Whole-Email Translation Control Strip */}
               {showTranslation && translation && (
                 <div className="flex flex-wrap items-center justify-between gap-3 px-4 py-2.5 rounded-lg bg-light-surface-container-low/80 border border-light-outline-variant/25">
@@ -2115,68 +2120,79 @@ export const MainInboxView: React.FC<MainInboxViewProps> = ({
                 highlightTerms={searchTerms}
               />
 
-            {/* Attachment Pills (Real Tauri Save As / Browser Download) */}
-            {((activeMail.attachments && activeMail.attachments.length > 0) ||
-              activeMail.attachment) && (
-              <div className="flex flex-wrap items-center gap-gutter-sm">
-                {(activeMail.attachments && activeMail.attachments.length > 0
+            {/* Attachments Section (Real Tauri Save As / Browser Download) */}
+            {(() => {
+              const mailAttachments =
+                activeMail.attachments && activeMail.attachments.length > 0
                   ? activeMail.attachments
                   : activeMail.attachment
                   ? [activeMail.attachment]
-                  : []
-                ).map((att, attIdx) => (
-                  <button
-                    key={att.id || `${att.name}-${attIdx}`}
-                    type="button"
-                    onClick={async () => {
-                      const msg = await onDownloadAttachment(activeMail, att);
-                      showNotice(msg);
-                    }}
-                    className="inline-flex items-center gap-gutter-sm px-gutter-md py-gutter-sm rounded-md bg-light-surface-container-low hover:bg-light-surface-container transition-colors duration-state-change text-light-on-surface cursor-pointer text-left"
-                  >
-                    <span
-                      className="material-symbols-outlined text-title-lg text-light-primary"
-                      aria-hidden="true"
-                    >
-                      description
-                    </span>
-                    <div className="flex flex-col">
-                      <span className="font-label text-label-md text-light-on-surface">
-                        <HighlightText text={att.name} terms={searchTerms} />
-                      </span>
-                      <span className="font-mono text-mono-sm text-light-on-surface-variant tabular-nums">
-                        {att.size}
-                      </span>
-                    </div>
-                    <span
-                      className="material-symbols-outlined text-title-md text-light-on-surface-variant ml-gutter-sm"
-                      aria-hidden="true"
-                    >
-                      download
-                    </span>
-                  </button>
-                ))}
+                  : [];
+              if (mailAttachments.length === 0) return null;
+              return (
+                <div className="pt-5 border-t border-light-outline-variant/25 flex flex-col gap-2.5">
+                  <div className="flex items-center gap-2 font-label text-label-sm text-light-on-surface-variant tabular-nums">
+                    <span>附件</span>
+                    <span aria-hidden="true">·</span>
+                    <span>{mailAttachments.length} 个</span>
+                  </div>
+                  <div className="flex flex-wrap items-center gap-gutter-sm">
+                    {mailAttachments.map((att, attIdx) => (
+                      <button
+                        key={att.id || `${att.name}-${attIdx}`}
+                        type="button"
+                        onClick={async () => {
+                          const msg = await onDownloadAttachment(activeMail, att);
+                          showNotice(msg);
+                        }}
+                        className="inline-flex items-center gap-gutter-sm px-gutter-md py-gutter-sm rounded-md bg-light-surface-container-low/80 hover:bg-light-surface-container border border-light-outline-variant/25 transition-colors duration-state-change text-light-on-surface cursor-pointer text-left"
+                      >
+                        <span
+                          className="material-symbols-outlined text-title-lg text-light-primary shrink-0"
+                          aria-hidden="true"
+                        >
+                          description
+                        </span>
+                        <div className="flex flex-col min-w-0">
+                          <span className="font-label text-label-md text-light-on-surface truncate max-w-[260px]">
+                            <HighlightText text={att.name} terms={searchTerms} />
+                          </span>
+                          <span className="font-mono text-mono-sm text-light-on-surface-variant tabular-nums">
+                            {att.size}
+                          </span>
+                        </div>
+                        <span
+                          className="material-symbols-outlined text-title-md text-light-on-surface-variant ml-gutter-sm shrink-0"
+                          aria-hidden="true"
+                        >
+                          download
+                        </span>
+                      </button>
+                    ))}
+                  </div>
+                </div>
+              );
+            })()}
               </div>
-            )}
-
             </div>
 
             {/* Pinned Inline Quick Reply Composer */}
-            <div className="shrink-0 px-3 pt-2.5 pb-[calc(0.75rem+env(safe-area-inset-bottom,0px))] md:px-7 md:pb-6 md:pt-3 border-t border-light-surface-container-high/60">
-            <div className="bg-light-surface-container-low rounded-lg p-gutter-md flex flex-col gap-gutter-sm">
+            <div className="shrink-0 px-3 pt-2.5 pb-[calc(0.75rem+env(safe-area-inset-bottom,0px))] md:px-8 md:pb-6 md:pt-4 border-t border-light-surface-container-high/70 bg-light-surface-container-lowest">
+            <div className="w-full max-w-[840px] mx-auto">
+            <div className="bg-light-surface-container-low/80 border border-light-outline-variant/25 focus-within:border-light-primary/40 rounded-md p-gutter-md flex flex-col gap-gutter-sm transition-colors">
               <div className="flex items-center justify-between gap-gutter-sm">
                 <div className="flex items-center gap-gutter-sm min-w-0">
                   <span className="font-label text-label-md text-light-on-surface-variant shrink-0">
                     回复
                   </span>
                   {replyRecipientVisible ? (
-                    <span className="inline-flex items-center gap-gutter-xs pl-gutter-md pr-gutter-xs py-gutter-xs rounded-full bg-light-secondary-container text-light-on-secondary-container max-w-full min-w-0">
-                      <span className="font-label text-label-md truncate">{activeMail.email}</span>
+                    <span className="inline-flex items-center gap-1.5 pl-2.5 pr-1 py-0.5 rounded-sm bg-light-surface-container-lowest border border-light-outline-variant/40 text-light-on-surface max-w-full min-w-0">
+                      <span className="font-label text-label-sm truncate">{activeMail.email}</span>
                       <button
                         type="button"
                         aria-label="移除收件人"
                         onClick={() => setReplyRecipientVisible(false)}
-                        className="inline-flex items-center justify-center w-5 h-5 rounded-full hover:bg-light-surface-container-lowest transition-colors duration-state-change shrink-0 cursor-pointer"
+                        className="inline-flex items-center justify-center w-5 h-5 rounded-sm text-light-on-surface-variant hover:bg-light-surface-container hover:text-light-on-surface transition-colors duration-state-change shrink-0 cursor-pointer"
                       >
                         <span className="material-symbols-outlined text-body-sm" aria-hidden="true">
                           close
@@ -2260,6 +2276,7 @@ export const MainInboxView: React.FC<MainInboxViewProps> = ({
                   <span className="font-label text-label-lg">发送回复</span>
                 </button>
               </div>
+            </div>
             </div>
             </div>
           </>

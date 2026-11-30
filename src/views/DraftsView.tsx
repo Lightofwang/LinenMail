@@ -341,7 +341,8 @@ export const DraftsView: React.FC<DraftsViewProps> = ({
             </div>
 
             {/* Pinned Draft Header */}
-            <div className="shrink-0 px-4 pt-4 pb-3.5 md:px-7 md:pt-6 md:pb-4 flex flex-col gap-3 md:gap-4 border-b border-light-surface-container-high">
+            <div className="shrink-0 px-4 pt-4 pb-3.5 md:px-8 md:pt-6 md:pb-5 border-b border-light-surface-container-high">
+              <div className="w-full max-w-[840px] mx-auto flex flex-col gap-3 md:gap-4">
               <div className="hidden md:flex items-center justify-between gap-gutter-md">
                 <div className="flex items-center gap-gutter-sm font-label text-label-md text-light-on-surface-variant">
                   <span className="font-medium text-light-primary">
@@ -409,12 +410,14 @@ export const DraftsView: React.FC<DraftsViewProps> = ({
                   </div>
                 )}
               </dl>
+              </div>
             </div>
 
             {/* Scrollable Draft Body & Attachments */}
-            <div className="flex-1 min-h-0 overflow-y-auto px-7 py-6 linen-scroll flex flex-col gap-6">
+            <div className="flex-1 min-h-0 overflow-y-auto px-4 py-5 md:px-8 md:py-7 linen-scroll">
+              <div className="w-full max-w-[840px] mx-auto flex flex-col gap-6">
               {activeDraft.body.trim() ? (
-                <div className="max-w-[82ch] font-body text-body-lg text-light-on-surface leading-relaxed whitespace-pre-wrap">
+                <div className="w-full font-body text-body-lg text-light-on-surface leading-relaxed whitespace-pre-wrap">
                   {activeDraft.body}
                 </div>
               ) : (
@@ -424,30 +427,38 @@ export const DraftsView: React.FC<DraftsViewProps> = ({
               )}
 
               {activeDraft.attachments.length > 0 && (
-                <div className="flex flex-wrap items-center gap-gutter-sm pt-2">
-                  {activeDraft.attachments.map((att, idx) => (
-                    <div
-                      key={att.id || `${att.name}-${idx}`}
-                      className="inline-flex items-center gap-gutter-sm px-gutter-md py-gutter-sm rounded-md bg-light-surface-container-low text-light-on-surface"
-                    >
-                      <span
-                        className="material-symbols-outlined text-title-lg text-light-primary"
-                        aria-hidden="true"
+                <div className="pt-5 border-t border-light-outline-variant/25 flex flex-col gap-2.5">
+                  <div className="flex items-center gap-2 font-label text-label-sm text-light-on-surface-variant tabular-nums">
+                    <span>附件</span>
+                    <span aria-hidden="true">·</span>
+                    <span>{activeDraft.attachments.length} 个</span>
+                  </div>
+                  <div className="flex flex-wrap items-center gap-gutter-sm">
+                    {activeDraft.attachments.map((att, idx) => (
+                      <div
+                        key={att.id || `${att.name}-${idx}`}
+                        className="inline-flex items-center gap-gutter-sm px-gutter-md py-gutter-sm rounded-md bg-light-surface-container-low/80 border border-light-outline-variant/25 text-light-on-surface"
                       >
-                        description
-                      </span>
-                      <div className="flex flex-col">
-                        <span className="font-label text-label-md text-light-on-surface">
-                          {att.name}
+                        <span
+                          className="material-symbols-outlined text-title-lg text-light-primary shrink-0"
+                          aria-hidden="true"
+                        >
+                          description
                         </span>
-                        <span className="font-mono text-mono-sm text-light-on-surface-variant tabular-nums">
-                          {att.size}
-                        </span>
+                        <div className="flex flex-col min-w-0">
+                          <span className="font-label text-label-md text-light-on-surface truncate max-w-[260px]">
+                            {att.name}
+                          </span>
+                          <span className="font-mono text-mono-sm text-light-on-surface-variant tabular-nums">
+                            {att.size}
+                          </span>
+                        </div>
                       </div>
-                    </div>
-                  ))}
+                    ))}
+                  </div>
                 </div>
               )}
+              </div>
             </div>
           </>
         )}

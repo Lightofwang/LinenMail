@@ -144,15 +144,12 @@ const SignatureBlock: React.FC<{
           : 'mt-6 pt-4 border-t border-dashed border-light-outline-variant/65'
       }
     >
-      <div className="flex items-center gap-1.5 mb-2 text-light-on-surface-variant/75 select-none">
-        <span className="material-symbols-outlined text-[14px] text-light-primary/70" aria-hidden="true">
-          draw
-        </span>
-        <span className="font-label text-[11px] tracking-[0.06em]">落款签名</span>
+      <div className="mb-2 text-light-on-surface-variant/75 select-none">
+        <span className="font-label text-label-sm">落款签名</span>
       </div>
 
       <div
-        className={`rounded-xl bg-light-surface-container-low/55 border border-light-outline-variant/25 border-l-[3px] border-l-light-primary/50 flex flex-col gap-1 text-light-on-surface-variant ${
+        className={`rounded-md bg-light-surface-container-low/50 border border-light-outline-variant/25 flex flex-col gap-1 text-light-on-surface-variant ${
           compact ? 'px-3.5 py-2.5 text-body-sm' : 'px-4 py-3 text-body-sm'
         }`}
       >
@@ -228,7 +225,7 @@ const QuotedMessageCard: React.FC<{
   return (
     <section
       aria-label={message.title}
-      className="rounded-xl bg-light-surface-container-low/80 border-l-[3px] border-light-primary/65 overflow-hidden flex flex-col"
+      className="rounded-md bg-light-surface-container-low/75 border border-light-outline-variant/30 overflow-hidden flex flex-col"
     >
       {/* Card Header Bar (Clickable to collapse/expand) */}
       <button
@@ -389,7 +386,7 @@ export const EmailBodyRenderer: React.FC<EmailBodyRendererProps> = ({
         <SafeEmailHtml html={bodyHtml!} highlightTerms={highlightTerms} />
 
         {signoffLines.length > 0 && (
-          <div className="w-full max-w-[82ch] mx-auto">
+          <div className="w-full">
             <SignatureBlock lines={signoffLines} highlightTerms={highlightTerms} />
           </div>
         )}
@@ -430,8 +427,8 @@ export const EmailBodyRenderer: React.FC<EmailBodyRendererProps> = ({
         </div>
       )}
 
-      {/* Centered Plain-Text Reading Column */}
-      <div className="w-full max-w-[82ch] mx-auto flex flex-col gap-5">
+      {/* Plain-Text Reading Column aligned to parent editorial rail */}
+      <div className="w-full flex flex-col gap-5">
         {/* Primary Sender Message */}
         {(hasPrimaryProse || combinedPrimarySignature.length > 0) && (
           <div className="flex flex-col">
