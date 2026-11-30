@@ -191,6 +191,12 @@ body,
     min-width: 44px;
   }
 
+  .linen-mobile-touch .email-rich-html a[href],
+  .linen-mobile-touch .email-rich-html button {
+    min-height: 0;
+    min-width: 0;
+  }
+
   .linen-mobile-touch [role="switch"] {
     position: relative;
   }
@@ -201,6 +207,48 @@ body,
     inset: -10px 0;
     min-width: 44px;
     min-height: 44px;
+  }
+}
+
+.email-rich-html,
+.email-rich-html * {
+  box-sizing: border-box;
+}
+
+.email-rich-html {
+  overflow-wrap: anywhere;
+  word-break: break-word;
+}
+
+.email-rich-html img {
+  max-width: 100%;
+  height: auto;
+}
+
+@media (max-width: 767.98px) {
+  .email-rich-html:not([data-original-width="true"]) table {
+    max-width: 100% !important;
+  }
+
+  .email-rich-html:not([data-original-width="true"]) col {
+    width: auto !important;
+  }
+
+  .email-rich-html:not([data-original-width="true"]) .email-spacer-cell {
+    width: 8px !important;
+    min-width: 0 !important;
+    padding-left: 0 !important;
+    padding-right: 0 !important;
+  }
+
+  .email-rich-html:not([data-original-width="true"]) *:not(pre):not(code) {
+    white-space: normal !important;
+  }
+
+  .email-rich-html:not([data-original-width="true"]) td,
+  .email-rich-html:not([data-original-width="true"]) th {
+    overflow-wrap: anywhere;
+    word-break: break-word;
   }
 }
 

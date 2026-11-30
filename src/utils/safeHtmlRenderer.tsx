@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { isSafeExternalUrl } from '../services/mailService';
 import { splitTextByHighlightTerms } from './searchHighlight';
 
@@ -199,18 +199,18 @@ export const SmartActionLinkButton: React.FC<{
         target="_blank"
         rel="noopener noreferrer"
         title={url}
-        className="inline-flex items-center gap-1.5 mx-1 px-2.5 py-0.5 rounded-md bg-light-primary/10 hover:bg-light-primary/18 text-light-primary border border-light-primary/25 font-label text-label-md no-underline align-baseline transition-colors duration-state-change"
+        className="inline-flex max-w-full flex-wrap items-center gap-1.5 mx-1 px-2.5 py-0.5 rounded-md bg-light-primary/10 hover:bg-light-primary/18 text-light-primary border border-light-primary/25 font-label text-label-md no-underline align-baseline transition-colors duration-state-change"
       >
-        <span className="material-symbols-outlined text-[15px] leading-none" aria-hidden="true">
+        <span className="material-symbols-outlined text-[15px] leading-none shrink-0" aria-hidden="true">
           {meta.icon}
         </span>
-        <span>{displayLabel}</span>
+        <span className="break-words">{displayLabel}</span>
         {meta.host && (
-          <span className="text-label-sm text-light-on-surface-variant/80 font-normal">
+          <span className="text-label-sm text-light-on-surface-variant/80 font-normal truncate max-w-[22ch]">
             · {meta.host}
           </span>
         )}
-        <span className="material-symbols-outlined text-[14px] leading-none opacity-75" aria-hidden="true">
+        <span className="material-symbols-outlined text-[14px] leading-none opacity-75 shrink-0" aria-hidden="true">
           open_in_new
         </span>
       </a>
@@ -264,6 +264,134 @@ function parseHtmlLength(val?: string | null): string | null {
     return trimmed;
   }
   return null;
+}
+
+function parsePurePxValue(val?: string | number | null): number | null {
+  if (val === undefined || val === null) return null;
+  const str = String(val).trim();
+  const m = str.match(/^(\d+(?:\.\d+)?)px$/i);
+  if (!m) return null;
+  const num = Number(m[1]);
+  return Number.isFinite(num) ? num : null;
+}
+
+function clampSingleHorizontalPx(token: string, minPx: number, vwPercent: number): string {
+  const px = parsePurePxValue(token);
+  if (px === null || px <= 24) return token;
+  return `clamp(${minPx}px, ${vwPercent}vw, ${px}px)`;
+}
+
+/**
+ * Clamps large fixed horizontal padding/margin values (e.g. "30px 48px" in 163/enterprise emails)
+ * using CSS clamp() so desktop keeps its full spacing while mobile viewports stay compact.
+ */
+export function clampHorizontalBoxShorthand(
+  val: string,
+  kind: 'padding' | 'margin'
+): string {
+  const parts = val.trim().split(/\s+/).filter(Boolean);
+  if (parts.length === 0 || parts.length > 4) return val;
+  const minPx = kind === 'padding' ? 12 : 0;
+  const vwPercent = kind === 'padding' ? 4 : 3;
+
+  if (parts.length === 1) {
+    const px = parsePurePxValue(parts[0]);
+    if (px === null || px <= 24) return val;
+    return `${parts[0]} ${clampSingleHorizontalPx(parts[0], minPx, vwPercent)}`;
+  }
+  if (parts.length === 2) {
+    return `${parts[0]} ${clampSingleHorizontalPx(parts[1], minPx, vwPercent)}`;
+  }
+  if (parts.length === 3) {
+    return `${parts[0]} ${clampSingleHorizontalPx(parts[1], minPx, vwPercent)} ${parts[2]}`;
+  }
+  return `${parts[0]} ${clampSingleHorizontalPx(parts[1], minPx, vwPercent)} ${parts[2]} ${clampSingleHorizontalPx(parts[3], minPx, vwPercent)}`;
+}
+
+/**
+ * Converts fixed desktop pixel widths (> thresholdPx) into fluid responsive widths:
+ * width: 100%; max-width: min(100%, Npx) — preserving exact desktop width while shrinking cleanly on phones.
+ */
+export function normalizeResponsiveContainerWidth(
+  style: React.CSSProperties,
+  thresholdPx = 200
+): React.CSSProperties {
+  const next: React.CSSProperties = { ...style };
+  const widthPx = parsePurePxValue(next.width);
+  const maxWidthPx = parsePurePxValue(next.maxWidth);
+
+  if (widthPx !== null && widthPx > thresholdPx) {
+    const capPx = maxWidthPx !== null ? Math.min(widthPx, maxWidthPx) : widthPx;
+    next.width = '100%';
+    next.maxWidth = `min(100%, ${capPx}px)`;
+    next.boxSizing = 'border-box';
+  } else if (maxWidthPx !== null && maxWidthPx > thresholdPx) {
+    next.maxWidth = `min(100%, ${maxWidthPx}px)`;
+    next.boxSizing = 'border-box';
+  } else if (next.width !== undefined && next.maxWidth === undefined) {
+    next.maxWidth = '100%';
+    next.boxSizing = 'border-box';
+  }
+  return next;
+}
+
+function getDirectTableRows(tableEl: Element): Element[] {
+  const rows: Element[] = [];
+  for (let i = 0; i < tableEl.children.length; i++) {
+    const child = tableEl.children[i];
+    const cTag = child.tagName.toLowerCase();
+    if (cTag === 'tr') {
+      rows.push(child);
+    } else if (cTag === 'tbody' || cTag === 'thead' || cTag === 'tfoot') {
+      for (let j = 0; j < child.children.length; j++) {
+        if (child.children[j].tagName.toLowerCase() === 'tr') {
+          rows.push(child.children[j]);
+        }
+      }
+    }
+  }
+  return rows;
+}
+
+function isSpacerTableCell(cellEl: Element): boolean {
+  if (cellEl.querySelector('img, table, a, p, div, h1, h2, h3, h4, h5, h6, ul, ol')) {
+    return false;
+  }
+  const text = (cellEl.textContent || '').replace(/[\s\u00a0\u200b\ufeff]+/g, '');
+  return text.length === 0;
+}
+
+function analyzeRowCells(trEl: Element | null): {
+  cellCount: number;
+  allHavePxWidth: boolean;
+  totalPxWidth: number;
+} {
+  if (!trEl || trEl.tagName.toLowerCase() !== 'tr') {
+    return { cellCount: 0, allHavePxWidth: false, totalPxWidth: 0 };
+  }
+  let cellCount = 0;
+  let allHavePxWidth = true;
+  let totalPxWidth = 0;
+
+  for (let i = 0; i < trEl.children.length; i++) {
+    const child = trEl.children[i];
+    const tag = child.tagName.toLowerCase();
+    if (tag !== 'td' && tag !== 'th') continue;
+    cellCount += 1;
+
+    const attrW = parseHtmlLength(child.getAttribute('width'));
+    const rawStyle = child.getAttribute('style') || '';
+    const styleWidthMatch = rawStyle.match(/(?:^|;)\s*width\s*:\s*([^;]+)/i);
+    const styleW = styleWidthMatch ? styleWidthMatch[1].replace(/!important/gi, '').trim() : null;
+    const px = parsePurePxValue(styleW) ?? parsePurePxValue(attrW);
+    if (px !== null && px > 0) {
+      totalPxWidth += px;
+    } else {
+      allHavePxWidth = false;
+    }
+  }
+
+  return { cellCount, allHavePxWidth: cellCount > 0 && allHavePxWidth, totalPxWidth };
 }
 
 function parseSafeInlineStyle(el: Element): React.CSSProperties {
@@ -340,34 +468,34 @@ function parseSafeInlineStyle(el: Element): React.CSSProperties {
           style.letterSpacing = val;
           break;
         case 'padding':
-          style.padding = val;
+          style.padding = clampHorizontalBoxShorthand(val, 'padding');
           break;
         case 'padding-top':
           style.paddingTop = val;
           break;
         case 'padding-right':
-          style.paddingRight = val;
+          style.paddingRight = clampSingleHorizontalPx(val, 12, 4);
           break;
         case 'padding-bottom':
           style.paddingBottom = val;
           break;
         case 'padding-left':
-          style.paddingLeft = val;
+          style.paddingLeft = clampSingleHorizontalPx(val, 12, 4);
           break;
         case 'margin':
-          style.margin = val;
+          style.margin = clampHorizontalBoxShorthand(val, 'margin');
           break;
         case 'margin-top':
           style.marginTop = val;
           break;
         case 'margin-right':
-          style.marginRight = val;
+          style.marginRight = clampSingleHorizontalPx(val, 0, 3);
           break;
         case 'margin-bottom':
           style.marginBottom = val;
           break;
         case 'margin-left':
-          style.marginLeft = val;
+          style.marginLeft = clampSingleHorizontalPx(val, 0, 3);
           break;
         case 'border':
           style.border = val;
@@ -473,13 +601,22 @@ const SafeEmailImage: React.FC<{
     );
   }
 
+  const styleWidthPx = parsePurePxValue(style?.width);
+  const effectivePxWidth = styleWidthPx ?? (widthAttr && widthAttr > 2 ? widthAttr : null);
+
   const mergedStyle: React.CSSProperties = {
     ...style,
     maxWidth: '100%',
     height: 'auto',
   };
-  if (widthAttr && widthAttr > 2 && !mergedStyle.width) {
-    mergedStyle.width = `${widthAttr}px`;
+
+  if (effectivePxWidth !== null && effectivePxWidth > 180) {
+    // Use fluid width capped at the declared pixel size so wide banners/images
+    // inside <td> cells never force table-layout: auto to stretch past mobile screens.
+    mergedStyle.width = '100%';
+    mergedStyle.maxWidth = `min(100%, ${effectivePxWidth}px)`;
+  } else if (effectivePxWidth !== null && effectivePxWidth > 2 && !mergedStyle.width) {
+    mergedStyle.width = `${effectivePxWidth}px`;
   }
 
   return (
@@ -660,9 +797,10 @@ function convertDomNodeToReact(
 
   if (tag === 'a') {
     const href = el.getAttribute('href')?.trim() || '';
+    const linkStyle = normalizeResponsiveContainerWidth(style, 200);
     if (!isSafeExternalUrl(href)) {
       return (
-        <span key={keyPrefix} style={style}>
+        <span key={keyPrefix} style={linkStyle}>
           {children}
         </span>
       );
@@ -670,7 +808,7 @@ function convertDomNodeToReact(
 
     const rawText = (el.textContent || '').trim();
     const hasChildImg = Boolean(el.querySelector('img'));
-    const hasButtonBg = Boolean(style.backgroundColor);
+    const hasButtonBg = Boolean(linkStyle.backgroundColor);
 
     // If the anchor text itself is a raw URL (e.g. <https://accounts.google.com/...>), render as a crisp button
     if (!hasChildImg && !hasButtonBg && RAW_URL_TEXT_RE.test(rawText) && rawText.length > 36) {
@@ -687,9 +825,9 @@ function convertDomNodeToReact(
     }
 
     const linkClass = hasButtonBg
-      ? 'inline-block no-underline hover:opacity-90 transition-opacity'
+      ? 'inline-block max-w-full no-underline hover:opacity-90 transition-opacity'
       : hasChildImg
-      ? 'inline-block no-underline'
+      ? 'inline-block max-w-full no-underline'
       : 'text-light-primary underline decoration-light-primary/40 hover:decoration-light-primary break-words';
 
     return (
@@ -699,7 +837,7 @@ function convertDomNodeToReact(
         target="_blank"
         rel="noopener noreferrer"
         title={href}
-        style={style}
+        style={linkStyle}
         className={linkClass}
       >
         {children.length > 0 ? children : href}
@@ -708,7 +846,19 @@ function convertDomNodeToReact(
   }
 
   if (tag === 'table') {
-    const hasCustomHorizontalMargin = hasExplicitSideMargin(style);
+    const rows = getDirectTableRows(el);
+    let maxCellsPerRow = 0;
+    for (const row of rows) {
+      let cellsInRow = 0;
+      for (let c = 0; c < row.children.length; c++) {
+        const cTag = row.children[c].tagName.toLowerCase();
+        if (cTag === 'td' || cTag === 'th') cellsInRow += 1;
+      }
+      if (cellsInRow > maxCellsPerRow) maxCellsPerRow = cellsInRow;
+    }
+
+    const responsiveTableBase = normalizeResponsiveContainerWidth(style, 200);
+    const hasCustomHorizontalMargin = hasExplicitSideMargin(responsiveTableBase);
     const shouldAutoCenterTable =
       !hasCustomHorizontalMargin &&
       explicitAlignAttr !== 'left' &&
@@ -717,33 +867,73 @@ function convertDomNodeToReact(
         parentAlign === 'center' ||
         (tableDepth <= 1 && parentAlign !== 'left' && parentAlign !== 'right'));
 
-    let resolvedTableStyle: React.CSSProperties = style;
+    let resolvedTableStyle: React.CSSProperties = responsiveTableBase;
     if (shouldAutoCenterTable) {
-      resolvedTableStyle = applyHorizontalAlignMargin(style, 'center');
+      resolvedTableStyle = applyHorizontalAlignMargin(responsiveTableBase, 'center');
     } else if (!hasCustomHorizontalMargin && (explicitAlignAttr === 'left' || explicitAlignAttr === 'right')) {
-      resolvedTableStyle = applyHorizontalAlignMargin(style, explicitAlignAttr);
+      resolvedTableStyle = applyHorizontalAlignMargin(responsiveTableBase, explicitAlignAttr);
     }
 
     const tableStyle: React.CSSProperties = {
       ...resolvedTableStyle,
-      maxWidth: '100%',
+      maxWidth: resolvedTableStyle.maxWidth || '100%',
       borderCollapse: 'collapse',
+      boxSizing: 'border-box',
     };
+
+    // Single-column layout wrapper tables (common in 163/QQ/enterprise security emails)
+    // can safely use table-layout: fixed so child images/long tokens never blow past viewport width.
+    if (maxCellsPerRow <= 1) {
+      tableStyle.tableLayout = 'fixed';
+      if (!tableStyle.width) {
+        tableStyle.width = '100%';
+      }
+    }
+
     return (
-      <div key={keyPrefix} className="w-full max-w-full overflow-x-auto my-1">
-        <table style={tableStyle} className="max-w-full">
-          {children}
-        </table>
-      </div>
+      <table
+        key={keyPrefix}
+        style={tableStyle}
+        className="max-w-full my-1"
+      >
+        {children}
+      </table>
     );
   }
 
   if (tag === 'td' || tag === 'th') {
     const colSpan = Number(el.getAttribute('colspan'));
     const rowSpan = Number(el.getAttribute('rowspan'));
+    const rowInfo = analyzeRowCells(el.parentElement);
+    const cellStyle: React.CSSProperties = {
+      ...style,
+      boxSizing: 'border-box',
+    };
+
+    const cellWidthPx = parsePurePxValue(cellStyle.width);
+    const isSpacer = rowInfo.cellCount >= 2 && isSpacerTableCell(el);
+
+    if (rowInfo.cellCount <= 1) {
+      // Single-cell layout row: drop fixed desktop pixel widths (e.g. width="680")
+      if (cellWidthPx !== null && cellWidthPx > 200) {
+        delete cellStyle.width;
+        cellStyle.maxWidth = '100%';
+      }
+    } else if (cellWidthPx !== null) {
+      if (rowInfo.allHavePxWidth && rowInfo.totalPxWidth > 300) {
+        // Convert fixed multi-column pixel widths (e.g. 120px + 500px) into proportional percentages
+        const pct = Math.max(4, (cellWidthPx / rowInfo.totalPxWidth) * 100);
+        cellStyle.width = `${pct.toFixed(2)}%`;
+      } else if (cellWidthPx > 200) {
+        delete cellStyle.width;
+        cellStyle.maxWidth = '100%';
+      }
+    }
+
     const cellProps: React.TdHTMLAttributes<HTMLTableCellElement> & React.Attributes = {
       key: keyPrefix,
-      style,
+      style: Object.keys(cellStyle).length > 0 ? cellStyle : undefined,
+      className: isSpacer ? 'email-spacer-cell' : undefined,
       colSpan: Number.isInteger(colSpan) && colSpan > 1 && colSpan <= 20 ? colSpan : undefined,
       rowSpan: Number.isInteger(rowSpan) && rowSpan > 1 && rowSpan <= 50 ? rowSpan : undefined,
     };
@@ -751,11 +941,12 @@ function convertDomNodeToReact(
   }
 
   if (tag === 'blockquote') {
+    const bqStyle = normalizeResponsiveContainerWidth(style, 200);
     return (
       <blockquote
         key={keyPrefix}
-        style={style}
-        className="border-l-2 border-light-outline-variant/60 pl-3.5 my-2 text-light-on-surface-variant"
+        style={Object.keys(bqStyle).length > 0 ? bqStyle : undefined}
+        className="max-w-full border-l-2 border-light-outline-variant/60 pl-3.5 my-2 text-light-on-surface-variant"
       >
         {children}
       </blockquote>
@@ -763,11 +954,12 @@ function convertDomNodeToReact(
   }
 
   if (tag === 'pre') {
+    const preStyle = normalizeResponsiveContainerWidth(style, 200);
     return (
       <pre
         key={keyPrefix}
-        style={style}
-        className="my-2 p-3 rounded-lg bg-light-surface-container-low font-mono text-mono-sm overflow-x-auto whitespace-pre-wrap break-words"
+        style={Object.keys(preStyle).length > 0 ? preStyle : undefined}
+        className="max-w-full my-2 p-3 rounded-lg bg-light-surface-container-low font-mono text-mono-sm overflow-x-auto whitespace-pre-wrap break-words"
       >
         {children}
       </pre>
@@ -775,16 +967,26 @@ function convertDomNodeToReact(
   }
 
   if (tag === 'ul') {
+    const ulStyle = normalizeResponsiveContainerWidth(style, 200);
     return (
-      <ul key={keyPrefix} style={style} className="list-disc pl-5 my-2 space-y-1">
+      <ul
+        key={keyPrefix}
+        style={Object.keys(ulStyle).length > 0 ? ulStyle : undefined}
+        className="max-w-full list-disc pl-5 my-2 space-y-1"
+      >
         {children}
       </ul>
     );
   }
 
   if (tag === 'ol') {
+    const olStyle = normalizeResponsiveContainerWidth(style, 200);
     return (
-      <ol key={keyPrefix} style={style} className="list-decimal pl-5 my-2 space-y-1">
+      <ol
+        key={keyPrefix}
+        style={Object.keys(olStyle).length > 0 ? olStyle : undefined}
+        className="max-w-full list-decimal pl-5 my-2 space-y-1"
+      >
         {children}
       </ol>
     );
@@ -799,14 +1001,16 @@ function convertDomNodeToReact(
   // Prevent overly wide fixed container divs from forcing horizontal scroll
   // and center fixed-width/max-width top-level card divs (whose <style> margin: 0 auto may have been stripped)
   if (safeTag === 'div') {
-    if (style.width && !style.maxWidth) {
-      style.maxWidth = '100%';
-    }
+    const responsiveDivBase = normalizeResponsiveContainerWidth(style, 200);
     const hasConstrainedWidth =
-      (style.width && style.width !== '100%' && style.width !== 'auto') ||
-      (style.maxWidth && style.maxWidth !== '100%' && style.maxWidth !== 'none');
-    const hasCustomHorizontalMargin = hasExplicitSideMargin(style);
-    let divStyle = style;
+      (responsiveDivBase.width &&
+        responsiveDivBase.width !== '100%' &&
+        responsiveDivBase.width !== 'auto') ||
+      (responsiveDivBase.maxWidth &&
+        responsiveDivBase.maxWidth !== '100%' &&
+        responsiveDivBase.maxWidth !== 'none');
+    const hasCustomHorizontalMargin = hasExplicitSideMargin(responsiveDivBase);
+    let divStyle = responsiveDivBase;
     if (
       hasConstrainedWidth &&
       !hasCustomHorizontalMargin &&
@@ -816,7 +1020,7 @@ function convertDomNodeToReact(
         explicitAlignAttr === 'center' ||
         (tableDepth === 0 && depth <= 2 && parentAlign !== 'left' && parentAlign !== 'right'))
     ) {
-      divStyle = applyHorizontalAlignMargin(style, 'center');
+      divStyle = applyHorizontalAlignMargin(responsiveDivBase, 'center');
     }
     return React.createElement(
       safeTag,
@@ -827,6 +1031,8 @@ function convertDomNodeToReact(
       ...children
     );
   }
+
+  const normalizedStyle = normalizeResponsiveContainerWidth(style, 200);
 
   const extraClass =
     safeTag === 'p'
@@ -843,7 +1049,7 @@ function convertDomNodeToReact(
     safeTag,
     {
       key: keyPrefix,
-      style: Object.keys(style).length > 0 ? style : undefined,
+      style: Object.keys(normalizedStyle).length > 0 ? normalizedStyle : undefined,
       className: extraClass,
     },
     ...children
@@ -855,6 +1061,25 @@ export const SafeEmailHtml: React.FC<{ html: string; highlightTerms?: string[] }
   highlightTerms,
 }) => {
   const highlightKey = highlightTerms?.join('\u0001') || '';
+  const outerRef = useRef<HTMLDivElement | null>(null);
+  const contentRef = useRef<HTMLDivElement | null>(null);
+  const [preferOriginalWidth, setPreferOriginalWidth] = useState(false);
+  const [fitMetrics, setFitMetrics] = useState<{
+    scale: number;
+    naturalWidth: number | null;
+    scaledHeight: number | null;
+    hasOverflow: boolean;
+  }>({
+    scale: 1,
+    naturalWidth: null,
+    scaledHeight: null,
+    hasOverflow: false,
+  });
+
+  useEffect(() => {
+    setPreferOriginalWidth(false);
+  }, [html]);
+
   const renderedNodes = useMemo(() => {
     if (!html || !html.trim() || typeof DOMParser === 'undefined') {
       return null;
@@ -882,11 +1107,145 @@ export const SafeEmailHtml: React.FC<{ html: string; highlightTerms?: string[] }
     }
   }, [html, highlightKey]);
 
+  const measureAndFit = useCallback(() => {
+    const outer = outerRef.current;
+    const inner = contentRef.current;
+    if (!outer || !inner) return;
+
+    const availableWidth = Math.floor(outer.clientWidth);
+    if (availableWidth <= 0) return;
+
+    // Synchronously measure natural unscaled dimensions without flicker
+    const prevTransform = inner.style.transform;
+    const prevWidth = inner.style.width;
+    inner.style.transform = '';
+    inner.style.width = '';
+
+    const naturalW = Math.ceil(inner.scrollWidth);
+    const naturalH = Math.ceil(inner.scrollHeight);
+
+    inner.style.transform = prevTransform;
+    inner.style.width = prevWidth;
+
+    const overflows = naturalW > availableWidth + 4;
+    if (!overflows) {
+      setFitMetrics((prev) =>
+        prev.scale === 1 && !prev.hasOverflow && prev.naturalWidth === null
+          ? prev
+          : { scale: 1, naturalWidth: null, scaledHeight: null, hasOverflow: false }
+      );
+      return;
+    }
+
+    if (preferOriginalWidth) {
+      setFitMetrics((prev) =>
+        prev.scale === 1 && prev.hasOverflow && prev.naturalWidth === null
+          ? prev
+          : { scale: 1, naturalWidth: null, scaledHeight: null, hasOverflow: true }
+      );
+      return;
+    }
+
+    const nextScale = Math.max(0.42, Math.min(1, availableWidth / naturalW));
+    const nextHeight = Math.ceil(naturalH * nextScale);
+
+    setFitMetrics((prev) => {
+      if (
+        Math.abs(prev.scale - nextScale) < 0.005 &&
+        prev.naturalWidth === naturalW &&
+        prev.scaledHeight !== null &&
+        Math.abs(prev.scaledHeight - nextHeight) <= 2 &&
+        prev.hasOverflow
+      ) {
+        return prev;
+      }
+      return {
+        scale: nextScale,
+        naturalWidth: naturalW,
+        scaledHeight: nextHeight,
+        hasOverflow: true,
+      };
+    });
+  }, [preferOriginalWidth]);
+
+  useEffect(() => {
+    if (!renderedNodes) return;
+    let rafId = requestAnimationFrame(() => {
+      measureAndFit();
+    });
+
+    const outer = outerRef.current;
+    if (!outer || typeof ResizeObserver === 'undefined') {
+      return () => cancelAnimationFrame(rafId);
+    }
+
+    const observer = new ResizeObserver(() => {
+      cancelAnimationFrame(rafId);
+      rafId = requestAnimationFrame(() => {
+        measureAndFit();
+      });
+    });
+    observer.observe(outer);
+
+    return () => {
+      cancelAnimationFrame(rafId);
+      observer.disconnect();
+    };
+  }, [renderedNodes, measureAndFit]);
+
   if (!renderedNodes) return null;
 
+  const isScaled = !preferOriginalWidth && fitMetrics.scale < 0.995 && fitMetrics.naturalWidth !== null;
+
   return (
-    <div className="email-rich-html w-full font-body text-body-md text-light-on-surface leading-relaxed break-words overflow-x-auto max-w-full">
-      {renderedNodes}
+    <div className="w-full max-w-full flex flex-col gap-2">
+      {fitMetrics.hasOverflow && (
+        <div className="flex items-center justify-between gap-2 px-3 py-1.5 rounded-lg bg-light-surface-container-low/75 border border-light-outline-variant/25 text-label-sm font-label text-light-on-surface-variant">
+          <span className="truncate">
+            {isScaled
+              ? `原邮件排版较宽，已自动缩放适配屏幕（${Math.round(fitMetrics.scale * 100)}%）`
+              : '当前按原始宽度展示，可左右滑动查看'}
+          </span>
+          <button
+            type="button"
+            onClick={() => setPreferOriginalWidth((prev) => !prev)}
+            className="shrink-0 px-2 py-0.5 rounded-md text-light-primary hover:bg-light-surface-container transition-colors cursor-pointer"
+          >
+            {isScaled ? '查看原宽' : '自适应屏幕'}
+          </button>
+        </div>
+      )}
+
+      <div
+        ref={outerRef}
+        data-original-width={preferOriginalWidth ? 'true' : undefined}
+        onLoadCapture={() => {
+          requestAnimationFrame(() => measureAndFit());
+        }}
+        style={
+          isScaled && fitMetrics.scaledHeight !== null
+            ? { height: `${fitMetrics.scaledHeight}px` }
+            : undefined
+        }
+        className={`email-rich-html w-full max-w-full font-body text-body-md text-light-on-surface leading-relaxed break-words ${
+          preferOriginalWidth ? 'overflow-x-auto linen-scroll' : 'overflow-x-hidden'
+        }`}
+      >
+        <div
+          ref={contentRef}
+          style={
+            isScaled && fitMetrics.naturalWidth !== null
+              ? {
+                  width: `${fitMetrics.naturalWidth}px`,
+                  transform: `scale(${fitMetrics.scale})`,
+                  transformOrigin: 'top left',
+                }
+              : undefined
+          }
+        >
+          {renderedNodes}
+        </div>
+      </div>
     </div>
   );
 };

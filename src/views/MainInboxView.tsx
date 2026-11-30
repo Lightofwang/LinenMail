@@ -1680,7 +1680,7 @@ export const MainInboxView: React.FC<MainInboxViewProps> = ({
             {/* Independently Scrollable Email Body + Translation Control Strip + Attachments */}
             <div
               ref={readerBodyRef}
-              className="flex-1 min-h-0 overflow-y-auto px-4 py-4 md:px-7 md:py-6 linen-scroll flex flex-col gap-5 md:gap-6"
+              className="flex-1 min-h-0 min-w-0 overflow-y-auto overflow-x-hidden px-4 py-4 md:px-7 md:py-6 linen-scroll flex flex-col gap-5 md:gap-6"
             >
               {/* Quiet Whole-Email Translation Control Strip */}
               {showTranslation && translation && (
