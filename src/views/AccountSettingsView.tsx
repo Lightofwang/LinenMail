@@ -469,7 +469,7 @@ export const AccountSettingsView: React.FC<AccountSettingsViewProps> = ({
                     启用单键快捷键
                   </span>
                   <span className="font-body text-body-sm text-light-on-surface-variant">
-                    使用 J/K 切换邮件、E 快速归档、R 立即回复
+                    使用 J/K 切换邮件、E 快速归档、R 立即回复、F 快捷转发
                   </span>
                 </div>
                 <div className="shrink-0">

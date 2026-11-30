@@ -394,12 +394,365 @@ function analyzeRowCells(trEl: Element | null): {
   return { cellCount, allHavePxWidth: cellCount > 0 && allHavePxWidth, totalPxWidth };
 }
 
-function parseSafeInlineStyle(el: Element): React.CSSProperties {
+interface ParsedCssRule {
+  selector: string;
+  specificity: number;
+  order: number;
+  declarations: string;
+}
+
+interface TableRenderContext {
+  isDataTable: boolean;
+  colCount: number;
+  defaultCellBorder?: string;
+  defaultCellPadding?: string;
+}
+
+const CSS_BG_NON_COLOR_KEYWORDS = new Set([
+  'none',
+  'transparent',
+  'inherit',
+  'initial',
+  'unset',
+  'revert',
+  'repeat',
+  'no-repeat',
+  'repeat-x',
+  'repeat-y',
+  'space',
+  'round',
+  'scroll',
+  'fixed',
+  'local',
+  'left',
+  'right',
+  'top',
+  'bottom',
+  'center',
+  'cover',
+  'contain',
+  'auto',
+  'border-box',
+  'padding-box',
+  'content-box',
+]);
+
+function normalizeExcelCssValue(val: string): string {
+  return val
+    .replace(/\bwindowtext\b/gi, '#262626')
+    .replace(/\bwindow\b/gi, '#ffffff');
+}
+
+export function extractSafeSolidBackgroundColor(val: string): string | null {
+  if (!val || UNSAFE_CSS_VALUE_RE.test(val)) return null;
+  const normalized = normalizeExcelCssValue(val);
+  // 1. Hex / rgb() / rgba() / hsl() / hsla() anywhere in shorthand (e.g. "#FFFF00 none repeat scroll 0% 0%")
+  const funcOrHex = normalized.match(
+    /(#[0-9a-f]{3,8}\b|rgba?\([^)]+\)|hsla?\([^)]+\))/i
+  );
+  if (funcOrHex) {
+    return funcOrHex[1];
+  }
+  // 2. Named CSS color token (e.g. "yellow", "lightblue", "white")
+  for (const token of normalized.split(/\s+/)) {
+    const lower = token.trim().toLowerCase();
+    if (
+      /^[a-z]{3,24}$/.test(lower) &&
+      !CSS_BG_NON_COLOR_KEYWORDS.has(lower)
+    ) {
+      return lower;
+    }
+  }
+  return null;
+}
+
+function computeSelectorSpecificity(selector: string): number {
+  const ids = (selector.match(/#[a-zA-Z0-9_-]+/g) || []).length;
+  const classes = (selector.match(/\.[a-zA-Z0-9_-]+|\[[^\]]+\]/g) || []).length;
+  const stripped = selector
+    .replace(/#[a-zA-Z0-9_-]+/g, ' ')
+    .replace(/\.[a-zA-Z0-9_-]+/g, ' ')
+    .replace(/\[[^\]]+\]/g, ' ');
+  const tags = (stripped.match(/\b[a-zA-Z][a-zA-Z0-9-]*\b/g) || []).length;
+  return ids * 10000 + classes * 100 + tags;
+}
+
+/**
+ * Safely parses top-level CSS rules from `<style>` tags inside an email HTML document
+ * (stripping comments, `<!-- -->` wrappers, and `@media`/`@page`/`@font-face` blocks).
+ * All declarations are later filtered through our strict React CSSProperties whitelist.
+ */
+export function extractSafeCssRulesFromText(rawCssText: string): ParsedCssRule[] {
+  if (!rawCssText || !rawCssText.trim()) return [];
+  const capped = rawCssText.slice(0, 150_000);
+  const cleaned = capped
+    .replace(/\/\*[\s\S]*?\*\//g, '')
+    .replace(/<!--/g, '')
+    .replace(/-->/g, '');
+
+  const rules: ParsedCssRule[] = [];
+  let i = 0;
+  const len = cleaned.length;
+  let order = 0;
+
+  while (i < len && rules.length < 600) {
+    while (i < len && /\s/.test(cleaned[i])) i += 1;
+    if (i >= len) break;
+
+    // Skip @-rules (@media, @page, @font-face, @keyframes, @import, @charset)
+    if (cleaned[i] === '@') {
+      const semi = cleaned.indexOf(';', i);
+      const brace = cleaned.indexOf('{', i);
+      if (semi !== -1 && (brace === -1 || semi < brace)) {
+        i = semi + 1;
+        continue;
+      }
+      if (brace !== -1) {
+        let depth = 1;
+        i = brace + 1;
+        while (i < len && depth > 0) {
+          if (cleaned[i] === '{') depth += 1;
+          else if (cleaned[i] === '}') depth -= 1;
+          i += 1;
+        }
+        continue;
+      }
+      break;
+    }
+
+    const braceStart = cleaned.indexOf('{', i);
+    if (braceStart === -1) break;
+    const selectorChunk = cleaned.slice(i, braceStart).trim();
+
+    let depth = 1;
+    let j = braceStart + 1;
+    while (j < len && depth > 0) {
+      if (cleaned[j] === '{') depth += 1;
+      else if (cleaned[j] === '}') depth -= 1;
+      j += 1;
+    }
+    const declChunk = cleaned.slice(braceStart + 1, Math.max(braceStart + 1, j - 1)).trim();
+    i = j;
+
+    if (!selectorChunk || !declChunk) continue;
+
+    for (const rawSel of selectorChunk.split(',')) {
+      const sel = rawSel.trim();
+      if (
+        !sel ||
+        sel.length > 140 ||
+        sel.includes(':') ||
+        sel.includes('@') ||
+        sel === '*'
+      ) {
+        continue;
+      }
+      rules.push({
+        selector: sel,
+        specificity: computeSelectorSpecificity(sel),
+        order: order++,
+        declarations: declChunk,
+      });
+      if (rules.length >= 600) break;
+    }
+  }
+
+  return rules;
+}
+
+function extractSafeCssRulesFromDoc(doc: Document): ParsedCssRule[] {
+  const styleEls = doc.querySelectorAll('style');
+  if (styleEls.length === 0) return [];
+  let combined = '';
+  styleEls.forEach((sEl) => {
+    if (combined.length < 150_000 && sEl.textContent) {
+      combined += '\n' + sEl.textContent;
+    }
+  });
+  return extractSafeCssRulesFromText(combined);
+}
+
+function applySafeCssDeclarations(
+  rawDecls: string,
+  style: React.CSSProperties,
+  tag: string,
+  clampSpacing: boolean
+): void {
+  for (const decl of rawDecls.split(';')) {
+    const colonIdx = decl.indexOf(':');
+    if (colonIdx <= 0) continue;
+    const prop = decl.slice(0, colonIdx).trim().toLowerCase();
+    const rawVal = sanitizeCssValue(decl.slice(colonIdx + 1));
+    if (!rawVal) continue;
+    const val = normalizeExcelCssValue(rawVal);
+
+    switch (prop) {
+      case 'color':
+        style.color = val;
+        break;
+      case 'background-color': {
+        const bgColor = extractSafeSolidBackgroundColor(val) || val;
+        style.backgroundColor = bgColor;
+        break;
+      }
+      case 'background': {
+        const bgColor = extractSafeSolidBackgroundColor(val);
+        if (bgColor) {
+          style.backgroundColor = bgColor;
+        }
+        break;
+      }
+      case 'font-size':
+        style.fontSize = val;
+        break;
+      case 'font-weight':
+        style.fontWeight = val;
+        break;
+      case 'font-style':
+        style.fontStyle = val;
+        break;
+      case 'text-align':
+        if (val === 'left' || val === 'center' || val === 'right' || val === 'justify') {
+          style.textAlign = val;
+        }
+        break;
+      case 'text-decoration':
+        style.textDecoration = val;
+        break;
+      case 'line-height':
+        style.lineHeight = val;
+        break;
+      case 'letter-spacing':
+        style.letterSpacing = val;
+        break;
+      case 'padding':
+        style.padding = clampSpacing ? clampHorizontalBoxShorthand(val, 'padding') : val;
+        break;
+      case 'padding-top':
+        style.paddingTop = val;
+        break;
+      case 'padding-right':
+        style.paddingRight = clampSpacing ? clampSingleHorizontalPx(val, 12, 4) : val;
+        break;
+      case 'padding-bottom':
+        style.paddingBottom = val;
+        break;
+      case 'padding-left':
+        style.paddingLeft = clampSpacing ? clampSingleHorizontalPx(val, 12, 4) : val;
+        break;
+      case 'margin':
+        style.margin = clampSpacing ? clampHorizontalBoxShorthand(val, 'margin') : val;
+        break;
+      case 'margin-top':
+        style.marginTop = val;
+        break;
+      case 'margin-right':
+        style.marginRight = clampSpacing ? clampSingleHorizontalPx(val, 0, 3) : val;
+        break;
+      case 'margin-bottom':
+        style.marginBottom = val;
+        break;
+      case 'margin-left':
+        style.marginLeft = clampSpacing ? clampSingleHorizontalPx(val, 0, 3) : val;
+        break;
+      case 'border':
+        style.border = val;
+        break;
+      case 'border-top':
+        style.borderTop = val;
+        break;
+      case 'border-right':
+        style.borderRight = val;
+        break;
+      case 'border-bottom':
+        style.borderBottom = val;
+        break;
+      case 'border-left':
+        style.borderLeft = val;
+        break;
+      case 'border-color':
+        style.borderColor = val;
+        break;
+      case 'border-width':
+        style.borderWidth = val;
+        break;
+      case 'border-style':
+        style.borderStyle = val;
+        break;
+      case 'border-collapse':
+        if (val === 'collapse' || val === 'separate') {
+          style.borderCollapse = val;
+        }
+        break;
+      case 'border-radius':
+        style.borderRadius = val;
+        break;
+      case 'width':
+        style.width = val;
+        break;
+      case 'max-width':
+        style.maxWidth = val;
+        break;
+      case 'height':
+        if (tag !== 'img') {
+          style.height = val;
+        }
+        break;
+      case 'display':
+        if (ALLOWED_DISPLAY_VALUES.has(val.toLowerCase())) {
+          style.display = val;
+        }
+        break;
+      case 'vertical-align':
+        style.verticalAlign = val;
+        break;
+      case 'white-space':
+        style.whiteSpace = val;
+        break;
+      case 'word-break':
+        style.wordBreak = val as React.CSSProperties['wordBreak'];
+        break;
+      case 'overflow-wrap':
+        style.overflowWrap = val as React.CSSProperties['overflowWrap'];
+        break;
+      case 'list-style-type':
+        style.listStyleType = val;
+        break;
+      default:
+        break;
+    }
+  }
+}
+
+function parseSafeInlineStyle(
+  el: Element,
+  cssRules: ParsedCssRule[] = [],
+  clampSpacing = true
+): React.CSSProperties {
   const style: React.CSSProperties = {};
   const tag = el.tagName.toLowerCase();
-  const rawStyle = el.getAttribute('style') || '';
 
-  // Map safe legacy HTML email presentation attributes first
+  // 1. Apply matched <style> rules in ascending specificity + source order
+  if (cssRules.length > 0 && typeof el.matches === 'function') {
+    const matched: ParsedCssRule[] = [];
+    for (const rule of cssRules) {
+      try {
+        if (el.matches(rule.selector)) {
+          matched.push(rule);
+        }
+      } catch {
+        // Ignore unsupported CSS selectors
+      }
+    }
+    if (matched.length > 1) {
+      matched.sort((a, b) => a.specificity - b.specificity || a.order - b.order);
+    }
+    for (const rule of matched) {
+      applySafeCssDeclarations(rule.declarations, style, tag, clampSpacing);
+    }
+  }
+
+  // 2. Map safe legacy HTML email presentation attributes
   const bgcolor = el.getAttribute('bgcolor');
   if (bgcolor && /^#[0-9a-f]{3,8}$|^[a-z]{3,20}$/i.test(bgcolor.trim())) {
     style.backgroundColor = bgcolor.trim();
@@ -423,142 +776,10 @@ function parseSafeInlineStyle(el: Element): React.CSSProperties {
     }
   }
 
+  // 3. Apply inline style="" last so inline rules always take precedence
+  const rawStyle = el.getAttribute('style') || '';
   if (rawStyle) {
-    for (const decl of rawStyle.split(';')) {
-      const colonIdx = decl.indexOf(':');
-      if (colonIdx <= 0) continue;
-      const prop = decl.slice(0, colonIdx).trim().toLowerCase();
-      const val = sanitizeCssValue(decl.slice(colonIdx + 1));
-      if (!val) continue;
-
-      switch (prop) {
-        case 'color':
-          style.color = val;
-          break;
-        case 'background-color':
-          style.backgroundColor = val;
-          break;
-        case 'background':
-          // Allow solid colors only (never url() gradients/images)
-          if (/^(?:#[0-9a-f]{3,8}|rgb\([^)]+\)|rgba\([^)]+\)|hsl\([^)]+\)|[a-z]{3,20})$/i.test(val)) {
-            style.backgroundColor = val;
-          }
-          break;
-        case 'font-size':
-          style.fontSize = val;
-          break;
-        case 'font-weight':
-          style.fontWeight = val;
-          break;
-        case 'font-style':
-          style.fontStyle = val;
-          break;
-        case 'text-align':
-          if (val === 'left' || val === 'center' || val === 'right' || val === 'justify') {
-            style.textAlign = val;
-          }
-          break;
-        case 'text-decoration':
-          style.textDecoration = val;
-          break;
-        case 'line-height':
-          style.lineHeight = val;
-          break;
-        case 'letter-spacing':
-          style.letterSpacing = val;
-          break;
-        case 'padding':
-          style.padding = clampHorizontalBoxShorthand(val, 'padding');
-          break;
-        case 'padding-top':
-          style.paddingTop = val;
-          break;
-        case 'padding-right':
-          style.paddingRight = clampSingleHorizontalPx(val, 12, 4);
-          break;
-        case 'padding-bottom':
-          style.paddingBottom = val;
-          break;
-        case 'padding-left':
-          style.paddingLeft = clampSingleHorizontalPx(val, 12, 4);
-          break;
-        case 'margin':
-          style.margin = clampHorizontalBoxShorthand(val, 'margin');
-          break;
-        case 'margin-top':
-          style.marginTop = val;
-          break;
-        case 'margin-right':
-          style.marginRight = clampSingleHorizontalPx(val, 0, 3);
-          break;
-        case 'margin-bottom':
-          style.marginBottom = val;
-          break;
-        case 'margin-left':
-          style.marginLeft = clampSingleHorizontalPx(val, 0, 3);
-          break;
-        case 'border':
-          style.border = val;
-          break;
-        case 'border-top':
-          style.borderTop = val;
-          break;
-        case 'border-right':
-          style.borderRight = val;
-          break;
-        case 'border-bottom':
-          style.borderBottom = val;
-          break;
-        case 'border-left':
-          style.borderLeft = val;
-          break;
-        case 'border-color':
-          style.borderColor = val;
-          break;
-        case 'border-width':
-          style.borderWidth = val;
-          break;
-        case 'border-style':
-          style.borderStyle = val;
-          break;
-        case 'border-radius':
-          style.borderRadius = val;
-          break;
-        case 'width':
-          style.width = val;
-          break;
-        case 'max-width':
-          style.maxWidth = val;
-          break;
-        case 'height':
-          if (el.tagName.toLowerCase() !== 'img') {
-            style.height = val;
-          }
-          break;
-        case 'display':
-          if (ALLOWED_DISPLAY_VALUES.has(val.toLowerCase())) {
-            style.display = val;
-          }
-          break;
-        case 'vertical-align':
-          style.verticalAlign = val;
-          break;
-        case 'white-space':
-          style.whiteSpace = val;
-          break;
-        case 'word-break':
-          style.wordBreak = val as React.CSSProperties['wordBreak'];
-          break;
-        case 'overflow-wrap':
-          style.overflowWrap = val as React.CSSProperties['overflowWrap'];
-          break;
-        case 'list-style-type':
-          style.listStyleType = val;
-          break;
-        default:
-          break;
-      }
-    }
+    applySafeCssDeclarations(rawStyle, style, tag, clampSpacing);
   }
 
   return style;
@@ -689,7 +910,9 @@ function convertDomNodeToReact(
   depth: number,
   parentAlign: AlignmentContext = 'none',
   tableDepth = 0,
-  highlightTerms?: string[]
+  highlightTerms?: string[],
+  cssRules: ParsedCssRule[] = [],
+  tableCtx: TableRenderContext | null = null
 ): React.ReactNode {
   if (depth > 48) return null;
 
@@ -746,7 +969,7 @@ function convertDomNodeToReact(
       return null;
     }
     const alt = el.getAttribute('alt') || '';
-    const style = parseSafeInlineStyle(el);
+    const style = parseSafeInlineStyle(el, cssRules, !tableCtx?.isDataTable);
     const widthAttr = parsePixelHint(el.getAttribute('width')) ?? parsePixelHint(String(style.width || ''));
     const heightAttr = parsePixelHint(el.getAttribute('height')) ?? parsePixelHint(String(style.height || ''));
     return (
@@ -761,7 +984,44 @@ function convertDomNodeToReact(
     );
   }
 
-  const style = parseSafeInlineStyle(el);
+  // Pre-compute table context BEFORE rendering children so td/th inherit data-table & legacy border/padding rules
+  let nextTableCtx: TableRenderContext | null = tableCtx;
+  let tableMaxCellsPerRow = 0;
+  if (tag === 'table') {
+    const rows = getDirectTableRows(el);
+    for (const row of rows) {
+      let cellsInRow = 0;
+      for (let c = 0; c < row.children.length; c++) {
+        const cTag = row.children[c].tagName.toLowerCase();
+        if (cTag === 'td' || cTag === 'th') cellsInRow += 1;
+      }
+      if (cellsInRow > tableMaxCellsPerRow) tableMaxCellsPerRow = cellsInRow;
+    }
+
+    const borderAttr = el.getAttribute('border');
+    const borderNum = borderAttr !== null ? Number(borderAttr.trim() || '1') : 0;
+    const defaultCellBorder =
+      Number.isFinite(borderNum) && borderNum > 0
+        ? `${Math.min(borderNum, 2)}px solid #8c8c8c`
+        : undefined;
+
+    const cpNum = parsePixelHint(el.getAttribute('cellpadding'));
+    const defaultCellPadding =
+      cpNum !== null && cpNum >= 0 ? `${Math.min(cpNum, 16)}px` : undefined;
+
+    nextTableCtx = {
+      isDataTable: tableMaxCellsPerRow >= 4,
+      colCount: tableMaxCellsPerRow,
+      defaultCellBorder,
+      defaultCellPadding,
+    };
+  }
+
+  const style = parseSafeInlineStyle(
+    el,
+    cssRules,
+    !(tag === 'table' ? nextTableCtx?.isDataTable : tableCtx?.isDataTable)
+  );
   const explicitAlignAttr = el.getAttribute('align')?.trim().toLowerCase();
   const nextParentAlign: AlignmentContext =
     tag === 'center' || explicitAlignAttr === 'center' || style.textAlign === 'center'
@@ -783,7 +1043,9 @@ function convertDomNodeToReact(
       depth + 1,
       nextParentAlign,
       nextTableDepth,
-      highlightTerms
+      highlightTerms,
+      cssRules,
+      nextTableCtx
     );
     if (rendered !== null && rendered !== undefined && rendered !== false) {
       children.push(rendered);
@@ -846,15 +1108,28 @@ function convertDomNodeToReact(
   }
 
   if (tag === 'table') {
-    const rows = getDirectTableRows(el);
-    let maxCellsPerRow = 0;
-    for (const row of rows) {
-      let cellsInRow = 0;
-      for (let c = 0; c < row.children.length; c++) {
-        const cTag = row.children[c].tagName.toLowerCase();
-        if (cTag === 'td' || cTag === 'th') cellsInRow += 1;
+    const isDataTable = Boolean(nextTableCtx?.isDataTable);
+
+    if (isDataTable) {
+      const dataTableStyle: React.CSSProperties = {
+        ...style,
+        borderCollapse: 'collapse',
+        boxSizing: 'border-box',
+        maxWidth: 'none',
+      };
+      if (nextTableCtx?.defaultCellBorder && !dataTableStyle.border) {
+        dataTableStyle.border = nextTableCtx.defaultCellBorder;
       }
-      if (cellsInRow > maxCellsPerRow) maxCellsPerRow = cellsInRow;
+      return (
+        <div
+          key={keyPrefix}
+          className="email-data-table-wrap w-full max-w-full overflow-x-auto my-2 linen-scroll"
+        >
+          <table style={dataTableStyle} className="email-data-table">
+            {children}
+          </table>
+        </div>
+      );
     }
 
     const responsiveTableBase = normalizeResponsiveContainerWidth(style, 200);
@@ -880,10 +1155,13 @@ function convertDomNodeToReact(
       borderCollapse: 'collapse',
       boxSizing: 'border-box',
     };
+    if (nextTableCtx?.defaultCellBorder && !tableStyle.border) {
+      tableStyle.border = nextTableCtx.defaultCellBorder;
+    }
 
     // Single-column layout wrapper tables (common in 163/QQ/enterprise security emails)
     // can safely use table-layout: fixed so child images/long tokens never blow past viewport width.
-    if (maxCellsPerRow <= 1) {
+    if (tableMaxCellsPerRow <= 1) {
       tableStyle.tableLayout = 'fixed';
       if (!tableStyle.width) {
         tableStyle.width = '100%';
@@ -910,30 +1188,70 @@ function convertDomNodeToReact(
       boxSizing: 'border-box',
     };
 
-    const cellWidthPx = parsePurePxValue(cellStyle.width);
-    const isSpacer = rowInfo.cellCount >= 2 && isSpacerTableCell(el);
+    const hasOwnBorder = Boolean(
+      cellStyle.border ||
+        cellStyle.borderTop ||
+        cellStyle.borderRight ||
+        cellStyle.borderBottom ||
+        cellStyle.borderLeft
+    );
+    if (!hasOwnBorder && tableCtx?.defaultCellBorder) {
+      cellStyle.border = tableCtx.defaultCellBorder;
+    }
 
-    if (rowInfo.cellCount <= 1) {
-      // Single-cell layout row: drop fixed desktop pixel widths (e.g. width="680")
-      if (cellWidthPx !== null && cellWidthPx > 200) {
-        delete cellStyle.width;
-        cellStyle.maxWidth = '100%';
+    const hasOwnPadding = Boolean(
+      cellStyle.padding ||
+        cellStyle.paddingTop ||
+        cellStyle.paddingRight ||
+        cellStyle.paddingBottom ||
+        cellStyle.paddingLeft
+    );
+    if (!hasOwnPadding && tableCtx?.defaultCellPadding) {
+      cellStyle.padding = tableCtx.defaultCellPadding;
+    }
+
+    let cellClassName: string | undefined;
+
+    if (tableCtx?.isDataTable) {
+      // Preserve crisp grid layout for wide Excel/OA data tables without crushing dates/numbers
+      if (!hasOwnPadding && (hasOwnBorder || tableCtx.defaultCellBorder || cellStyle.backgroundColor)) {
+        cellStyle.padding = '4px 8px';
       }
-    } else if (cellWidthPx !== null) {
-      if (rowInfo.allHavePxWidth && rowInfo.totalPxWidth > 300) {
-        // Convert fixed multi-column pixel widths (e.g. 120px + 500px) into proportional percentages
-        const pct = Math.max(4, (cellWidthPx / rowInfo.totalPxWidth) * 100);
-        cellStyle.width = `${pct.toFixed(2)}%`;
-      } else if (cellWidthPx > 200) {
-        delete cellStyle.width;
-        cellStyle.maxWidth = '100%';
+      const trimmedText = (el.textContent || '').trim();
+      const isCompactSingleValue =
+        trimmedText.length <= 24 && !el.querySelector('table, p, div, br');
+      cellClassName = isCompactSingleValue
+        ? 'email-data-cell email-data-cell-nowrap'
+        : 'email-data-cell';
+    } else {
+      const cellWidthPx = parsePurePxValue(cellStyle.width);
+      const isSpacer = rowInfo.cellCount >= 2 && isSpacerTableCell(el);
+      if (isSpacer) {
+        cellClassName = 'email-spacer-cell';
+      }
+
+      if (rowInfo.cellCount <= 1) {
+        // Single-cell layout row: drop fixed desktop pixel widths (e.g. width="680")
+        if (cellWidthPx !== null && cellWidthPx > 200) {
+          delete cellStyle.width;
+          cellStyle.maxWidth = '100%';
+        }
+      } else if (cellWidthPx !== null) {
+        if (rowInfo.allHavePxWidth && rowInfo.totalPxWidth > 300) {
+          // Convert fixed multi-column pixel widths (e.g. 120px + 500px) into proportional percentages
+          const pct = Math.max(4, (cellWidthPx / rowInfo.totalPxWidth) * 100);
+          cellStyle.width = `${pct.toFixed(2)}%`;
+        } else if (cellWidthPx > 200) {
+          delete cellStyle.width;
+          cellStyle.maxWidth = '100%';
+        }
       }
     }
 
     const cellProps: React.TdHTMLAttributes<HTMLTableCellElement> & React.Attributes = {
       key: keyPrefix,
       style: Object.keys(cellStyle).length > 0 ? cellStyle : undefined,
-      className: isSpacer ? 'email-spacer-cell' : undefined,
+      className: cellClassName,
       colSpan: Number.isInteger(colSpan) && colSpan > 1 && colSpan <= 20 ? colSpan : undefined,
       rowSpan: Number.isInteger(rowSpan) && rowSpan > 1 && rowSpan <= 50 ? rowSpan : undefined,
     };
@@ -1087,6 +1405,7 @@ export const SafeEmailHtml: React.FC<{ html: string; highlightTerms?: string[] }
     try {
       const parser = new DOMParser();
       const doc = parser.parseFromString(html, 'text/html');
+      const cssRules = extractSafeCssRulesFromDoc(doc);
       const out: React.ReactNode[] = [];
       doc.body.childNodes.forEach((child, idx) => {
         const node = convertDomNodeToReact(
@@ -1095,7 +1414,9 @@ export const SafeEmailHtml: React.FC<{ html: string; highlightTerms?: string[] }
           0,
           'none',
           0,
-          highlightTerms
+          highlightTerms,
+          cssRules,
+          null
         );
         if (node !== null && node !== undefined && node !== false) {
           out.push(node);

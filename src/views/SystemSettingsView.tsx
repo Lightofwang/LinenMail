@@ -435,7 +435,8 @@ export const SystemSettingsView: React.FC<SystemSettingsViewProps> = ({
       const ms = Math.round(performance.now() - start);
       setLlmConnStatus(`连接正常 · ${llmModel.trim() || defaultModel} (${ms}ms)`);
     } catch (e) {
-      setLlmConnStatus(`连接失败：${String(e).slice(0, 48)}`);
+      const cleanErr = String(e).replace(/^Error:\s*/i, '').trim();
+      setLlmConnStatus(`连接失败：${cleanErr.slice(0, 120)}`);
     } finally {
       setTestingLlm(false);
     }
@@ -1711,37 +1712,51 @@ export const SystemSettingsView: React.FC<SystemSettingsViewProps> = ({
         subtitle="支持接入 OpenAI (/v1/chat/completions) 或 Anthropic Claude (/v1/messages) 协议的大模型与自定义中转网关，用于收件箱翻译与写信一键美化。"
         maxWidthClass="md:max-w-3xl"
         footer={
-          <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2.5">
-            <button
-              type="button"
-              disabled={testingLlm}
-              onClick={() => void handleTestLlm()}
-              className="w-full sm:w-auto inline-flex items-center justify-center gap-gutter-xs px-gutter-md py-gutter-sm rounded-full bg-light-surface-container-low text-light-on-surface hover:bg-light-surface-container font-label text-label-md transition-colors duration-state-change cursor-pointer disabled:opacity-60"
-            >
-              <span className="material-symbols-outlined text-title-md" aria-hidden="true">
-                bolt
-              </span>
-              <span>{testingLlm ? '测试中...' : '测试连通性'}</span>
-            </button>
+          <div className="flex flex-col gap-2.5 min-w-0 w-full">
+            {llmConnStatus !== '待验证' && (
+              <div
+                className={`md:hidden w-full min-w-0 rounded-lg px-3 py-2 font-label text-label-sm leading-relaxed break-words [overflow-wrap:anywhere] whitespace-normal ${
+                  llmConnStatus.startsWith('连接失败')
+                    ? 'bg-light-error-container/50 text-light-on-error-container'
+                    : 'bg-light-secondary-container/45 text-light-secondary'
+                }`}
+              >
+                {llmConnStatus}
+              </div>
+            )}
 
-            <div className="flex items-center gap-gutter-sm shrink-0">
+            <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2.5 min-w-0 w-full">
               <button
                 type="button"
-                onClick={() => setLlmModalOpen(false)}
-                className="hidden md:inline-flex items-center justify-center px-gutter-md py-gutter-sm rounded-full bg-light-surface-container-low text-light-on-surface hover:bg-light-surface-container font-label text-label-lg transition-colors duration-state-change cursor-pointer"
+                disabled={testingLlm}
+                onClick={() => void handleTestLlm()}
+                className="w-full sm:w-auto inline-flex items-center justify-center gap-gutter-xs px-gutter-md py-gutter-sm rounded-full bg-light-surface-container-low text-light-on-surface hover:bg-light-surface-container font-label text-label-md transition-colors duration-state-change cursor-pointer disabled:opacity-60"
               >
-                取消
-              </button>
-              <button
-                type="button"
-                onClick={handleSaveLlmProfile}
-                className="w-full sm:w-auto inline-flex items-center justify-center gap-gutter-xs px-gutter-lg py-gutter-sm rounded-full bg-light-primary text-light-on-primary hover:bg-light-primary-container transition-colors duration-state-change cursor-pointer"
-              >
-                <span className="material-symbols-outlined text-title-md" aria-hidden="true">
-                  check
+                <span className="material-symbols-outlined text-title-md shrink-0" aria-hidden="true">
+                  bolt
                 </span>
-                <span className="font-label text-label-lg">保存并启用模型</span>
+                <span>{testingLlm ? '测试中...' : '测试连通性'}</span>
               </button>
+
+              <div className="flex items-center gap-gutter-sm shrink-0">
+                <button
+                  type="button"
+                  onClick={() => setLlmModalOpen(false)}
+                  className="hidden md:inline-flex items-center justify-center px-gutter-md py-gutter-sm rounded-full bg-light-surface-container-low text-light-on-surface hover:bg-light-surface-container font-label text-label-lg transition-colors duration-state-change cursor-pointer"
+                >
+                  取消
+                </button>
+                <button
+                  type="button"
+                  onClick={handleSaveLlmProfile}
+                  className="w-full sm:w-auto inline-flex items-center justify-center gap-gutter-xs px-gutter-lg py-gutter-sm rounded-full bg-light-primary text-light-on-primary hover:bg-light-primary-container transition-colors duration-state-change cursor-pointer"
+                >
+                  <span className="material-symbols-outlined text-title-md shrink-0" aria-hidden="true">
+                    check
+                  </span>
+                  <span className="font-label text-label-lg">保存并启用模型</span>
+                </button>
+              </div>
             </div>
           </div>
         }
@@ -1949,12 +1964,18 @@ export const SystemSettingsView: React.FC<SystemSettingsViewProps> = ({
         </div>
 
         {/* Live Endpoint Preview Strip */}
-        <div className="bg-light-secondary-container/40 rounded-lg px-gutter-md py-gutter-sm flex flex-wrap items-center justify-between gap-2">
-          <p className="font-mono text-mono-sm text-light-on-surface break-all sm:truncate">
+        <div className="w-full min-w-0 overflow-hidden bg-light-secondary-container/40 rounded-lg px-gutter-md py-gutter-sm flex flex-col sm:flex-row sm:items-center sm:justify-between gap-1.5 sm:gap-3">
+          <p className="min-w-0 flex-1 font-mono text-mono-sm text-light-on-surface leading-relaxed break-all whitespace-normal">
             POST {basePreview}
             {endpointSuffixPreview} · model: {modelPreview} · temp: {llmTemp || '0.3'}
           </p>
-          <span className="font-label text-label-sm text-light-secondary shrink-0">
+          <span
+            className={`w-full sm:w-auto sm:max-w-[46%] min-w-0 font-label text-label-sm leading-relaxed break-words [overflow-wrap:anywhere] whitespace-normal sm:text-right ${
+              llmConnStatus.startsWith('连接失败')
+                ? 'text-light-error'
+                : 'text-light-secondary'
+            }`}
+          >
             {llmConnStatus}
           </span>
         </div>

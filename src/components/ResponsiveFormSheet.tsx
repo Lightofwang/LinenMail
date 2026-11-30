@@ -117,12 +117,12 @@ export const ResponsiveFormSheet: React.FC<ResponsiveFormSheetProps> = ({
         </div>
 
         {/* Independently Scrollable Form Content */}
-        <div className="flex-1 min-h-0 overflow-y-auto overscroll-contain linen-scroll px-4 py-4 md:px-gutter-xl md:py-2 flex flex-col gap-4 md:gap-gutter-md">
+        <div className="flex-1 min-h-0 min-w-0 overflow-y-auto overflow-x-hidden overscroll-contain linen-scroll px-4 py-4 md:px-gutter-xl md:py-2 flex flex-col gap-4 md:gap-gutter-md">
           {(subtitle || badge) && (
-            <div className="flex md:hidden flex-col gap-1.5">
-              {badge && <div className="flex items-center">{badge}</div>}
+            <div className="flex md:hidden flex-col gap-1.5 min-w-0">
+              {badge && <div className="flex items-center flex-wrap">{badge}</div>}
               {subtitle && (
-                <p className="font-body text-body-sm text-light-on-surface-variant text-pretty">
+                <p className="font-body text-body-sm text-light-on-surface-variant text-pretty break-words">
                   {subtitle}
                 </p>
               )}
@@ -133,7 +133,7 @@ export const ResponsiveFormSheet: React.FC<ResponsiveFormSheetProps> = ({
 
         {/* Sticky Bottom Action Bar (mobile safe-area padded, desktop clean footer) */}
         {footer && (
-          <div className="shrink-0 border-t border-light-surface-container-high md:border-t-0 bg-light-surface-container-lowest px-4 pt-3 pb-[calc(0.75rem+env(safe-area-inset-bottom,0px))] md:px-gutter-xl md:pt-gutter-md md:pb-gutter-xl">
+          <div className="shrink-0 min-w-0 overflow-hidden border-t border-light-surface-container-high md:border-t-0 bg-light-surface-container-lowest px-4 pt-3 pb-[calc(0.75rem+env(safe-area-inset-bottom,0px))] md:px-gutter-xl md:pt-gutter-md md:pb-gutter-xl">
             {footer}
           </div>
         )}

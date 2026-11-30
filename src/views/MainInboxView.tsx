@@ -40,7 +40,20 @@ import {
   evaluateEmailSearchMatch,
   tokenizeSearchQuery,
 } from '../utils/searchHighlight';
-import { cleanMailText, getCleanEmailPreview, isMacPlatform } from '../utils/textClean';
+import {
+  clampSwipeOffset,
+  resolveSwipeAxis,
+  shouldCommitSwipeRead,
+  SwipeAxis,
+  SWIPE_TRIGGER_THRESHOLD_PX,
+} from '../utils/swipeReadGesture';
+import {
+  cleanMailText,
+  getCleanEmailParagraphs,
+  getCleanEmailPreview,
+  isMacPlatform,
+  stripHtmlToCleanParagraphs,
+} from '../utils/textClean';
 
 interface MainInboxViewProps {
   emails: EmailItem[];
@@ -89,6 +102,7 @@ interface MainInboxViewProps {
   onClearTagFilter: () => void;
   onToggleStar: (id: string) => void;
   onToggleRead: (id: string) => void;
+  onSwipeToggleRead?: (id: string, nextUnread: boolean) => void | Promise<void>;
   onArchiveEmail: (id: string) => void;
   onDeleteEmail: (id: string) => void;
   onRestoreEmail?: (id: string) => void;
@@ -119,6 +133,7 @@ const FOLDER_TITLES: Record<string, string> = {
 };
 
 const FORWARD_SUBJECT_RE = /^(?:转发|Fw|Fwd)\s*[:：]/i;
+const REPLY_SUBJECT_RE = /^(?:回复|Re)\s*[:：]/i;
 
 export const MainInboxView: React.FC<MainInboxViewProps> = ({
   emails,
@@ -166,6 +181,7 @@ export const MainInboxView: React.FC<MainInboxViewProps> = ({
   onClearTagFilter,
   onToggleStar,
   onToggleRead,
+  onSwipeToggleRead,
   onArchiveEmail,
   onDeleteEmail,
   onRestoreEmail,
@@ -209,6 +225,24 @@ export const MainInboxView: React.FC<MainInboxViewProps> = ({
   const [mobileSheetView, setMobileSheetView] = useState<'main' | 'move' | 'label'>('main');
   const longPressTimerRef = useRef<number | null>(null);
   const longPressTriggeredRef = useRef(false);
+  const swipeGestureRef = useRef<{
+    id: string;
+    startX: number;
+    startY: number;
+    axis: SwipeAxis;
+    offsetX: number;
+    ready: boolean;
+    hapticFired: boolean;
+  } | null>(null);
+  const swipeConsumedRef = useRef(false);
+  const swipeConsumedTimerRef = useRef<number | null>(null);
+  const swipeSettleTimerRef = useRef<number | null>(null);
+  const [swipeVisual, setSwipeVisual] = useState<{
+    id: string;
+    offsetX: number;
+    ready: boolean;
+    settling: boolean;
+  } | null>(null);
 
   const quickReplyRef = useRef<HTMLTextAreaElement>(null);
   const readerBodyRef = useRef<HTMLDivElement>(null);
@@ -535,7 +569,69 @@ export const MainInboxView: React.FC<MainInboxViewProps> = ({
     };
   }, []);
 
-  // Single-key shortcuts (J / K / E / S / R)
+  const handleForwardMail = useCallback(
+    (mail: EmailItem) => {
+      const cleanSubject = cleanMailText(mail.subject);
+      const forwardSubject = FORWARD_SUBJECT_RE.test(cleanSubject)
+        ? cleanSubject
+        : `转发：${cleanSubject}`;
+
+      let bodyParagraphs = getCleanEmailParagraphs(mail.paragraphs, mail.bodyHtml, false)
+        .map(cleanMailText)
+        .filter((p) => p.length > 0);
+      if (bodyParagraphs.length === 0 && mail.bodyHtml) {
+        bodyParagraphs = stripHtmlToCleanParagraphs(mail.bodyHtml);
+      }
+
+      const headerLines: string[] = [
+        `发件人：${mail.sender}${mail.email ? ` <${mail.email}>` : ''}`,
+        `发送时间：${mail.fullTime || mail.time}`,
+      ];
+      const recipientText = cleanMailText(mail.recipient || '');
+      if (recipientText) {
+        headerLines.push(`收件人：${recipientText}`);
+      } else {
+        const mailAcc = mail.accountId ? accountById.get(mail.accountId) : null;
+        const fallbackRecipient = mailAcc?.email || userEmail;
+        if (fallbackRecipient) {
+          headerLines.push(`收件人：${fallbackRecipient}`);
+        }
+      }
+      const ccText = cleanMailText(mail.cc || '');
+      if (ccText) {
+        headerLines.push(`抄送：${ccText}`);
+      }
+      if (cleanSubject) {
+        headerLines.push(`主题：${cleanSubject}`);
+      }
+
+      const bodyText = bodyParagraphs.join('\n\n');
+      const signoffText = cleanMailText(mail.signoff || '');
+      const fullOriginalBody =
+        signoffText && !bodyText.includes(signoffText)
+          ? `${bodyText}${bodyText ? '\n\n' : ''}${signoffText}`
+          : bodyText;
+
+      const forwardedAttachments =
+        mail.attachments && mail.attachments.length > 0
+          ? mail.attachments
+          : mail.attachment
+          ? [mail.attachment]
+          : [];
+
+      onForwardEmail({
+        accountId: mail.accountId || null,
+        recipients: [],
+        subject: forwardSubject,
+        body: `\n\n---------- 转发邮件 ----------\n${headerLines.join('\n')}\n\n${fullOriginalBody}`,
+        attachment: forwardedAttachments[0] || null,
+        attachments: forwardedAttachments,
+      });
+    },
+    [accountById, onForwardEmail, userEmail]
+  );
+
+  // Single-key shortcuts (J / K / E / S / R / F)
   useEffect(() => {
     if (!enableShortcuts) return;
     const handleKeyDown = (e: KeyboardEvent) => {
@@ -572,6 +668,9 @@ export const MainInboxView: React.FC<MainInboxViewProps> = ({
       } else if (key === 'r' && activeMail) {
         e.preventDefault();
         quickReplyRef.current?.focus();
+      } else if (key === 'f' && activeMail) {
+        e.preventDefault();
+        handleForwardMail(activeMail);
       }
     };
     window.addEventListener('keydown', handleKeyDown);
@@ -583,6 +682,7 @@ export const MainInboxView: React.FC<MainInboxViewProps> = ({
     onSelectEmail,
     onArchiveEmail,
     onToggleStar,
+    handleForwardMail,
   ]);
 
   const runTranslate = async (
@@ -676,6 +776,138 @@ export const MainInboxView: React.FC<MainInboxViewProps> = ({
       window.clearTimeout(longPressTimerRef.current);
       longPressTimerRef.current = null;
     }
+  };
+
+  useEffect(() => {
+    return () => {
+      clearLongPress();
+      if (swipeConsumedTimerRef.current !== null) {
+        window.clearTimeout(swipeConsumedTimerRef.current);
+      }
+      if (swipeSettleTimerRef.current !== null) {
+        window.clearTimeout(swipeSettleTimerRef.current);
+      }
+    };
+  }, []);
+
+  const handleRowTouchStart = (e: React.TouchEvent<HTMLLIElement>, item: EmailItem) => {
+    if (e.touches.length !== 1) return;
+    const targetEl = e.target as HTMLElement | null;
+    if (targetEl?.closest('button')) return;
+
+    const touch = e.touches[0];
+    longPressTriggeredRef.current = false;
+    clearLongPress();
+
+    if (swipeSettleTimerRef.current !== null) {
+      window.clearTimeout(swipeSettleTimerRef.current);
+      swipeSettleTimerRef.current = null;
+    }
+
+    swipeGestureRef.current = {
+      id: item.id,
+      startX: touch.clientX,
+      startY: touch.clientY,
+      axis: 'pending',
+      offsetX: 0,
+      ready: false,
+      hapticFired: false,
+    };
+
+    longPressTimerRef.current = window.setTimeout(() => {
+      if (swipeGestureRef.current?.axis === 'horizontal') return;
+      longPressTriggeredRef.current = true;
+      swipeGestureRef.current = null;
+      setSwipeVisual(null);
+      openMobileSheet(item.id);
+    }, 480);
+  };
+
+  const handleRowTouchMove = (e: React.TouchEvent<HTMLLIElement>, item: EmailItem) => {
+    const gesture = swipeGestureRef.current;
+    if (!gesture || gesture.id !== item.id || e.touches.length !== 1) return;
+
+    const touch = e.touches[0];
+    const dx = touch.clientX - gesture.startX;
+    const dy = touch.clientY - gesture.startY;
+
+    if (Math.abs(dx) > 8 || Math.abs(dy) > 8) {
+      clearLongPress();
+    }
+
+    const nextAxis = resolveSwipeAxis(dx, dy, gesture.axis);
+    gesture.axis = nextAxis;
+
+    if (nextAxis !== 'horizontal') return;
+
+    const offsetX = clampSwipeOffset(dx);
+    const ready = Math.abs(offsetX) >= SWIPE_TRIGGER_THRESHOLD_PX;
+    gesture.offsetX = offsetX;
+    gesture.ready = ready;
+
+    if (ready && !gesture.hapticFired) {
+      gesture.hapticFired = true;
+      if (typeof navigator !== 'undefined' && typeof navigator.vibrate === 'function') {
+        try {
+          navigator.vibrate(8);
+        } catch {
+          // ignore
+        }
+      }
+    }
+
+    setSwipeVisual({
+      id: item.id,
+      offsetX,
+      ready,
+      settling: false,
+    });
+  };
+
+  const handleRowTouchFinish = (
+    item: EmailItem,
+    commit: boolean
+  ) => {
+    clearLongPress();
+    const gesture = swipeGestureRef.current;
+    swipeGestureRef.current = null;
+
+    if (!gesture || gesture.id !== item.id || gesture.axis !== 'horizontal') {
+      return;
+    }
+
+    // Suppress the trailing synthetic click after a horizontal swipe gesture
+    swipeConsumedRef.current = true;
+    if (swipeConsumedTimerRef.current !== null) {
+      window.clearTimeout(swipeConsumedTimerRef.current);
+    }
+    swipeConsumedTimerRef.current = window.setTimeout(() => {
+      swipeConsumedRef.current = false;
+      swipeConsumedTimerRef.current = null;
+    }, 350);
+
+    if (commit && shouldCommitSwipeRead(gesture.offsetX, gesture.axis)) {
+      if (onSwipeToggleRead) {
+        void onSwipeToggleRead(item.id, !item.unread);
+      } else {
+        onToggleRead(item.id);
+      }
+    }
+
+    setSwipeVisual({
+      id: item.id,
+      offsetX: 0,
+      ready: false,
+      settling: true,
+    });
+
+    if (swipeSettleTimerRef.current !== null) {
+      window.clearTimeout(swipeSettleTimerRef.current);
+    }
+    swipeSettleTimerRef.current = window.setTimeout(() => {
+      setSwipeVisual((prev) => (prev?.id === item.id ? null : prev));
+      swipeSettleTimerRef.current = null;
+    }, 220);
   };
 
   return (
@@ -969,6 +1201,11 @@ export const MainInboxView: React.FC<MainInboxViewProps> = ({
                 !emailBelongsToFolder(item, activeFolder, imapFolders)
                   ? getEmailFolderBadgeLabel(item)
                   : null;
+              const isRowSwiping = swipeVisual?.id === item.id;
+              const swipeOffsetX = isRowSwiping ? swipeVisual.offsetX : 0;
+              const swipeReady = isRowSwiping ? swipeVisual.ready : false;
+              const swipeSettling = isRowSwiping ? swipeVisual.settling : false;
+              const swipingRight = swipeOffsetX >= 0;
               return (
                 <li
                   key={item.id}
@@ -979,20 +1216,17 @@ export const MainInboxView: React.FC<MainInboxViewProps> = ({
                       longPressTriggeredRef.current = false;
                       return;
                     }
+                    if (swipeConsumedRef.current) {
+                      swipeConsumedRef.current = false;
+                      return;
+                    }
                     onSelectEmail(item.id);
                     onOpenMobileDetail?.();
                   }}
-                  onTouchStart={() => {
-                    longPressTriggeredRef.current = false;
-                    clearLongPress();
-                    longPressTimerRef.current = window.setTimeout(() => {
-                      longPressTriggeredRef.current = true;
-                      openMobileSheet(item.id);
-                    }, 480);
-                  }}
-                  onTouchEnd={clearLongPress}
-                  onTouchMove={clearLongPress}
-                  onTouchCancel={clearLongPress}
+                  onTouchStart={(e) => handleRowTouchStart(e, item)}
+                  onTouchMove={(e) => handleRowTouchMove(e, item)}
+                  onTouchEnd={() => handleRowTouchFinish(item, true)}
+                  onTouchCancel={() => handleRowTouchFinish(item, false)}
                   onContextMenu={(e) => {
                     e.preventDefault();
                     if (window.innerWidth < 768) {
@@ -1010,12 +1244,64 @@ export const MainInboxView: React.FC<MainInboxViewProps> = ({
                       targetId: item.id,
                     });
                   }}
-                  className={`email-row group relative flex items-start gap-gutter-md p-3.5 md:p-gutter-md rounded-lg cursor-pointer transition-colors duration-state-change ${
-                    isActive
-                      ? 'bg-light-surface-container-lowest shadow-[0_4px_16px_-4px_rgba(35,25,20,0.06)]'
-                      : 'hover:bg-light-surface-container-low active:bg-light-surface-container-low'
-                  }`}
+                  className="relative overflow-hidden rounded-lg touch-pan-y select-none md:select-auto"
                 >
+                  {isRowSwiping && (
+                    <div
+                      aria-hidden="true"
+                      className={`absolute inset-0 flex items-center px-4 rounded-lg transition-colors duration-150 ${
+                        swipingRight ? 'justify-start' : 'justify-end'
+                      } ${
+                        item.unread
+                          ? swipeReady
+                            ? 'bg-light-secondary text-light-on-secondary'
+                            : 'bg-light-secondary-container text-light-on-secondary-container'
+                          : swipeReady
+                          ? 'bg-light-primary text-light-on-primary'
+                          : 'bg-light-primary/15 text-light-primary'
+                      }`}
+                    >
+                      <div
+                        className={`inline-flex items-center gap-1.5 font-label text-label-md transition-transform duration-150 ${
+                          swipeReady ? 'scale-105' : 'scale-95 opacity-85'
+                        }`}
+                      >
+                        <span className="material-symbols-outlined text-title-lg">
+                          {item.unread ? 'mark_email_read' : 'mark_email_unread'}
+                        </span>
+                        <span>
+                          {item.unread
+                            ? swipeReady
+                              ? '松手标为已读'
+                              : '标为已读'
+                            : swipeReady
+                            ? '松手标为未读'
+                            : '标为未读'}
+                        </span>
+                      </div>
+                    </div>
+                  )}
+
+                  <div
+                    style={
+                      isRowSwiping
+                        ? { transform: `translate3d(${swipeOffsetX}px, 0, 0)` }
+                        : undefined
+                    }
+                    className={`email-row group relative flex items-start gap-gutter-md p-3.5 md:p-gutter-md rounded-lg cursor-pointer ${
+                      isRowSwiping
+                        ? swipeSettling
+                          ? 'transition-transform duration-200 ease-out will-change-transform'
+                          : 'will-change-transform'
+                        : 'transition-colors duration-state-change'
+                    } ${
+                      isActive
+                        ? 'bg-light-surface-container-lowest shadow-[0_4px_16px_-4px_rgba(35,25,20,0.06)]'
+                        : isRowSwiping
+                        ? 'bg-light-surface'
+                        : 'hover:bg-light-surface-container-low active:bg-light-surface-container-low'
+                    }`}
+                  >
                   <Avatar src={item.avatarImg} initials={item.initials} alt={item.sender} />
                   <div className="flex-1 min-w-0 flex flex-col gap-gutter-xs">
                     <div className="flex items-center justify-between gap-gutter-sm">
@@ -1151,6 +1437,7 @@ export const MainInboxView: React.FC<MainInboxViewProps> = ({
                         </span>
                       )}
                     </div>
+                  </div>
                   </div>
                 </li>
               );
@@ -1303,7 +1590,7 @@ export const MainInboxView: React.FC<MainInboxViewProps> = ({
                 <span>返回</span>
               </button>
 
-              <div className="flex items-center gap-0.5">
+              <div className="flex items-center gap-0 sm:gap-0.5">
                 <button
                   type="button"
                   onClick={handleToggleTranslate}
@@ -1322,6 +1609,17 @@ export const MainInboxView: React.FC<MainInboxViewProps> = ({
                     aria-hidden="true"
                   >
                     {translating ? 'progress_activity' : 'translate'}
+                  </span>
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => handleForwardMail(activeMail)}
+                  aria-label="转发邮件"
+                  className="inline-flex items-center justify-center w-11 h-11 rounded-full text-light-on-surface-variant active:bg-light-surface-container-low cursor-pointer"
+                >
+                  <span className="material-symbols-outlined text-title-lg" aria-hidden="true">
+                    forward
                   </span>
                 </button>
 
@@ -1430,7 +1728,7 @@ export const MainInboxView: React.FC<MainInboxViewProps> = ({
                   type="button"
                   onClick={handleToggleTranslate}
                   disabled={translating}
-                  className={`inline-flex items-center gap-gutter-xs px-gutter-md py-gutter-xs rounded-full font-label text-label-md transition-colors duration-state-change mr-gutter-xs whitespace-nowrap shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-light-primary cursor-pointer disabled:opacity-60 ${
+                  className={`inline-flex items-center gap-gutter-xs px-gutter-md py-gutter-xs rounded-full font-label text-label-md transition-colors duration-state-change whitespace-nowrap shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-light-primary cursor-pointer disabled:opacity-60 ${
                     showTranslation && translation
                       ? 'bg-light-secondary-container text-light-on-secondary-container hover:bg-light-secondary-container/80'
                       : translation
@@ -1455,6 +1753,19 @@ export const MainInboxView: React.FC<MainInboxViewProps> = ({
                       ? '查看译文（已缓存）'
                       : '翻译邮件'}
                   </span>
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => handleForwardMail(activeMail)}
+                  aria-label="转发此邮件"
+                  title="转发 (F)"
+                  className="inline-flex items-center gap-gutter-xs px-gutter-md py-gutter-xs rounded-full bg-light-surface-container-low text-light-on-surface hover:bg-light-surface-container font-label text-label-md transition-colors duration-state-change mr-gutter-xs whitespace-nowrap shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-light-primary cursor-pointer"
+                >
+                  <span className="material-symbols-outlined text-title-md" aria-hidden="true">
+                    forward
+                  </span>
+                  <span>转发</span>
                 </button>
 
                 {(activeFolder === 'trash' || activeFolder === 'junk') && onRestoreEmail ? (
@@ -1854,18 +2165,18 @@ export const MainInboxView: React.FC<MainInboxViewProps> = ({
             <div className="shrink-0 px-3 pt-2.5 pb-[calc(0.75rem+env(safe-area-inset-bottom,0px))] md:px-7 md:pb-6 md:pt-3 border-t border-light-surface-container-high/60">
             <div className="bg-light-surface-container-low rounded-lg p-gutter-md flex flex-col gap-gutter-sm">
               <div className="flex items-center justify-between gap-gutter-sm">
-                <div className="flex items-center gap-gutter-sm">
-                  <span className="font-label text-label-md text-light-on-surface-variant">
+                <div className="flex items-center gap-gutter-sm min-w-0">
+                  <span className="font-label text-label-md text-light-on-surface-variant shrink-0">
                     回复
                   </span>
                   {replyRecipientVisible ? (
-                    <span className="inline-flex items-center gap-gutter-xs pl-gutter-md pr-gutter-xs py-gutter-xs rounded-full bg-light-secondary-container text-light-on-secondary-container">
-                      <span className="font-label text-label-md">{activeMail.email}</span>
+                    <span className="inline-flex items-center gap-gutter-xs pl-gutter-md pr-gutter-xs py-gutter-xs rounded-full bg-light-secondary-container text-light-on-secondary-container max-w-full min-w-0">
+                      <span className="font-label text-label-md truncate">{activeMail.email}</span>
                       <button
                         type="button"
                         aria-label="移除收件人"
                         onClick={() => setReplyRecipientVisible(false)}
-                        className="inline-flex items-center justify-center w-5 h-5 rounded-full hover:bg-light-surface-container-lowest transition-colors duration-state-change cursor-pointer"
+                        className="inline-flex items-center justify-center w-5 h-5 rounded-full hover:bg-light-surface-container-lowest transition-colors duration-state-change shrink-0 cursor-pointer"
                       >
                         <span className="material-symbols-outlined text-body-sm" aria-hidden="true">
                           close
@@ -1882,8 +2193,11 @@ export const MainInboxView: React.FC<MainInboxViewProps> = ({
                     </button>
                   )}
                 </div>
+
                 {replyToast && (
-                  <span className="font-label text-label-md text-light-secondary">{replyToast}</span>
+                  <span className="font-label text-label-md text-light-secondary shrink-0">
+                    {replyToast}
+                  </span>
                 )}
               </div>
 
@@ -1908,13 +2222,17 @@ export const MainInboxView: React.FC<MainInboxViewProps> = ({
                     type="button"
                     aria-label="展开完整写信页面"
                     title="在完整信纸中回复"
-                    onClick={() =>
+                    onClick={() => {
+                      const cleanSubject = cleanMailText(activeMail.subject);
                       onForwardEmail({
+                        accountId: activeMail.accountId || null,
                         recipients: [activeMail.email],
-                        subject: `回复：${activeMail.subject}`,
+                        subject: REPLY_SUBJECT_RE.test(cleanSubject)
+                          ? cleanSubject
+                          : `回复：${cleanSubject}`,
                         body: quickReply,
-                      })
-                    }
+                      });
+                    }}
                     className="inline-flex items-center justify-center w-8 h-8 rounded-full text-light-on-surface-variant hover:bg-light-surface-container transition-colors duration-state-change cursor-pointer"
                   >
                     <span className="material-symbols-outlined text-title-md" aria-hidden="true">
@@ -1990,12 +2308,7 @@ export const MainInboxView: React.FC<MainInboxViewProps> = ({
             role="menuitem"
             onClick={() => {
               setCtxMenu((p) => ({ ...p, open: false }));
-              onForwardEmail({
-                recipients: [],
-                subject: `转发：${cleanMailText(ctxTargetMail.subject)}`,
-                body: `\n\n--- 转发邮件 ---\n发件人：${ctxTargetMail.sender} <${ctxTargetMail.email}>\n时间：${ctxTargetMail.fullTime}\n\n${ctxTargetMail.paragraphs.map(cleanMailText).join('\n\n')}`,
-                attachment: ctxTargetMail.attachment,
-              });
+              handleForwardMail(ctxTargetMail);
             }}
             className="w-full flex items-center justify-between gap-gutter-sm px-gutter-sm py-gutter-xs rounded-lg text-light-on-surface hover:bg-light-surface-container-low font-body text-body-md transition-colors duration-state-change cursor-pointer"
           >
@@ -2008,6 +2321,7 @@ export const MainInboxView: React.FC<MainInboxViewProps> = ({
               </span>
               <span>转发</span>
             </span>
+            <kbd className="font-mono text-mono-sm text-light-on-surface-variant">F</kbd>
           </button>
 
           <button
@@ -2398,6 +2712,21 @@ export const MainInboxView: React.FC<MainInboxViewProps> = ({
 
             {mobileSheetView === 'main' && (
               <>
+                <button
+                  type="button"
+                  onClick={() => {
+                    const target = mobileSheetMail;
+                    closeMobileSheet();
+                    handleForwardMail(target);
+                  }}
+                  className="w-full min-h-[48px] flex items-center gap-3 px-3 rounded-xl text-light-on-surface active:bg-light-surface-container-low font-body text-body-lg cursor-pointer"
+                >
+                  <span className="material-symbols-outlined text-title-lg text-light-primary" aria-hidden="true">
+                    forward
+                  </span>
+                  <span>转发邮件</span>
+                </button>
+
                 <button
                   type="button"
                   onClick={() => {

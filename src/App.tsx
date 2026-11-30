@@ -226,10 +226,25 @@ export default function App() {
   const [composePrefill, setComposePrefill] = useState<ComposePrefill | null>(null);
   const [mobileDetailOpen, setMobileDetailOpen] = useState<boolean>(false);
   const [backExitPromptVisible, setBackExitPromptVisible] = useState<boolean>(false);
+  const [readFlagToast, setReadFlagToast] = useState<{
+    emailId: string;
+    prevUnread: boolean;
+    message: string;
+    isError?: boolean;
+  } | null>(null);
   const lastBackExitAttemptRef = useRef<number>(0);
   const backExitTimerRef = useRef<number | null>(null);
+  const readFlagToastTimerRef = useRef<number | null>(null);
   const lastForegroundSyncRef = useRef<number>(0);
   const startupSyncRanRef = useRef<boolean>(false);
+
+  useEffect(() => {
+    return () => {
+      if (readFlagToastTimerRef.current !== null) {
+        window.clearTimeout(readFlagToastTimerRef.current);
+      }
+    };
+  }, []);
 
   const refreshFromSqlite = useCallback(async () => {
     const snap = await mailService.getWorkspace();
@@ -930,12 +945,91 @@ export default function App() {
     void mailService.updateEmailFlags(id, { starred: nextStar });
   };
 
+  const showReadFlagToast = useCallback(
+    (
+      nextToast: {
+        emailId: string;
+        prevUnread: boolean;
+        message: string;
+        isError?: boolean;
+      } | null,
+      durationMs = 2600
+    ) => {
+      if (readFlagToastTimerRef.current !== null) {
+        window.clearTimeout(readFlagToastTimerRef.current);
+        readFlagToastTimerRef.current = null;
+      }
+      setReadFlagToast(nextToast);
+      if (nextToast) {
+        readFlagToastTimerRef.current = window.setTimeout(() => {
+          setReadFlagToast(null);
+          readFlagToastTimerRef.current = null;
+        }, durationMs);
+      }
+    },
+    []
+  );
+
   const handleToggleRead = (id: string) => {
     const target = emails.find((m) => m.id === id);
     const nextUnread = !(target?.unread ?? false);
     setEmails((prev) => prev.map((m) => (m.id === id ? { ...m, unread: nextUnread } : m)));
     void mailService.updateEmailFlags(id, { unread: nextUnread });
   };
+
+  const handleSwipeToggleRead = useCallback(
+    async (
+      id: string,
+      targetUnread?: boolean,
+      options?: { showToast?: boolean }
+    ) => {
+      const target = emails.find((m) => m.id === id);
+      if (!target) return;
+
+      const prevUnread = target.unread;
+      const nextUnread = typeof targetUnread === 'boolean' ? targetUnread : !prevUnread;
+      if (nextUnread === prevUnread) return;
+
+      setEmails((prev) =>
+        prev.map((m) => (m.id === id ? { ...m, unread: nextUnread } : m))
+      );
+
+      if (typeof navigator !== 'undefined' && typeof navigator.vibrate === 'function') {
+        try {
+          navigator.vibrate(12);
+        } catch {
+          // ignore
+        }
+      }
+
+      if (options?.showToast !== false) {
+        showReadFlagToast({
+          emailId: id,
+          prevUnread,
+          message: nextUnread ? '已标记为未读' : '已标记为已读',
+        });
+      }
+
+      try {
+        await mailService.updateEmailFlags(id, { unread: nextUnread });
+      } catch (err) {
+        setEmails((prev) =>
+          prev.map((m) => (m.id === id ? { ...m, unread: prevUnread } : m))
+        );
+        console.warn('[swipe-read] mailService.updateEmailFlags failed:', err);
+        showReadFlagToast(
+          {
+            emailId: id,
+            prevUnread,
+            message: '标记状态同步失败，请稍后重试',
+            isError: true,
+          },
+          3000
+        );
+      }
+    },
+    [emails, showReadFlagToast]
+  );
 
   const handleArchiveEmail = (id: string) => {
     setEmails((prev) => prev.map((m) => (m.id === id ? { ...m, archived: true } : m)));
@@ -1360,7 +1454,12 @@ export default function App() {
   };
 
   if (activeRoute === 'compose') {
-    const composeAccountId = resolveComposeAccountId(selectedAccountId, accounts);
+    const prefillAccountId =
+      composePrefill?.accountId && accounts.some((a) => a.id === composePrefill.accountId)
+        ? composePrefill.accountId
+        : null;
+    const composeAccountId =
+      prefillAccountId || resolveComposeAccountId(selectedAccountId, accounts);
     const composeAccount = accounts.find((a) => a.id === composeAccountId) || defaultAccount;
     return (
       <div className={`h-[100dvh] w-full ${MOBILE_TOUCH_LAYOUT_CLASS}`}>
@@ -1648,6 +1747,7 @@ export default function App() {
           onClearTagFilter={() => setTagFilter(null)}
           onToggleStar={handleToggleStar}
           onToggleRead={handleToggleRead}
+          onSwipeToggleRead={handleSwipeToggleRead}
           onArchiveEmail={handleArchiveEmail}
           onDeleteEmail={handleDeleteEmail}
           onRestoreEmail={handleRestoreEmail}
@@ -1776,6 +1876,42 @@ export default function App() {
         onSelectMailWorkspace={handleSelectMailWorkspace}
         onNavigate={handleNavigateRoute}
       />
+
+      {readFlagToast && !backExitPromptVisible && (
+        <div
+          role="status"
+          aria-live="polite"
+          className={`fixed left-1/2 -translate-x-1/2 bottom-[calc(4.75rem+env(safe-area-inset-bottom,0px))] md:bottom-6 z-50 max-w-[calc(100vw-2rem)] inline-flex items-center gap-2.5 pl-4 pr-2 py-1.5 rounded-full shadow-lg ${
+            readFlagToast.isError
+              ? 'bg-light-error text-light-on-error'
+              : 'bg-light-inverse-surface/95 text-light-inverse-on-surface'
+          }`}
+        >
+          <span className="material-symbols-outlined text-title-md shrink-0" aria-hidden="true">
+            {readFlagToast.isError
+              ? 'error_outline'
+              : readFlagToast.prevUnread
+              ? 'mark_email_read'
+              : 'mark_email_unread'}
+          </span>
+          <span className="font-label text-label-md whitespace-nowrap">
+            {readFlagToast.message}
+          </span>
+          {!readFlagToast.isError && (
+            <button
+              type="button"
+              onClick={() => {
+                const { emailId, prevUnread } = readFlagToast;
+                showReadFlagToast(null);
+                void handleSwipeToggleRead(emailId, prevUnread, { showToast: false });
+              }}
+              className="min-h-[36px] px-3 rounded-full bg-light-surface-container-lowest/15 active:bg-light-surface-container-lowest/25 hover:bg-light-surface-container-lowest/25 font-label text-label-md text-light-inverse-on-surface cursor-pointer transition-colors"
+            >
+              撤销
+            </button>
+          )}
+        </div>
+      )}
 
       {backExitPromptVisible && (
         <div

@@ -353,7 +353,7 @@ pub fn sync_account_blocking(
     }
 
     if uids.is_empty() {
-        let _ = repair_stored_replacement_emails(&mut session, db_mutex, rec);
+        let _ = repair_stored_replacement_emails(&mut session, db_mutex, rec, "inbox");
         let now_str = Local::now().format("%H:%M:%S").to_string();
         if let Ok(db) = db_mutex.lock() {
             let _ = db.update_account_sync_cursor(&rec.account.id, rec.last_uid, &now_str);
@@ -373,7 +373,7 @@ pub fn sync_account_blocking(
         !is_initial_sync,
     )?;
 
-    let _ = repair_stored_replacement_emails(&mut session, db_mutex, rec);
+    let _ = repair_stored_replacement_emails(&mut session, db_mutex, rec, "inbox");
 
     let now_str = Local::now().format("%H:%M:%S").to_string();
     if let Ok(db) = db_mutex.lock() {
@@ -681,6 +681,7 @@ pub fn sync_imap_folder_blocking(
 
     let now_str = Local::now().format("%H:%M:%S").to_string();
     if uids.is_empty() {
+        let _ = repair_stored_replacement_emails(&mut session, db_mutex, rec, &folder.folder_key);
         if let Ok(db) = db_mutex.lock() {
             let _ = db.update_imap_folder_cursor(&folder.id, folder.last_uid, &now_str);
         }
@@ -698,6 +699,8 @@ pub fn sync_imap_folder_blocking(
         false,
     )?;
 
+    let _ = repair_stored_replacement_emails(&mut session, db_mutex, rec, &folder.folder_key);
+
     if let Ok(db) = db_mutex.lock() {
         let _ = db.update_imap_folder_cursor(&folder.id, max_uid, &now_str);
     }
@@ -706,17 +709,19 @@ pub fn sync_imap_folder_blocking(
 }
 
 /// Silently re-fetches previously synced emails that contain U+FFFD replacement chars
-/// (caused by CESU-8 surrogate-pair emojis from Chinese enterprise mailers) and updates them in place.
+/// (caused by legacy GBK/GB2312 headers or CESU-8 emojis from Chinese enterprise mailers)
+/// and updates their subject, sender, preview, paragraphs, and HTML in place.
 fn repair_stored_replacement_emails<T: std::io::Read + std::io::Write>(
     session: &mut imap::Session<T>,
     db_mutex: &Mutex<Database>,
     rec: &AccountSecretRecord,
+    folder_key: &str,
 ) -> usize {
     let candidates = {
         let Ok(db) = db_mutex.lock() else {
             return 0;
         };
-        db.list_unrepaired_replacement_emails(&rec.account.id)
+        db.list_unrepaired_replacement_emails(&rec.account.id, folder_key)
     };
     if candidates.is_empty() {
         return 0;
@@ -748,6 +753,12 @@ fn repair_stored_replacement_emails<T: std::io::Read + std::io::Write>(
                 continue;
             };
 
+            let sender_opt = parsed.from().and_then(|a| a.first()).and_then(|addr| {
+                addr.name()
+                    .map(|n| decode_html_entities(n.trim()))
+                    .filter(|n| !n.is_empty())
+            });
+
             let subject = parsed
                 .subject()
                 .map(|s| decode_html_entities(s.trim()))
@@ -774,7 +785,13 @@ fn repair_stored_replacement_emails<T: std::io::Read + std::io::Write>(
             let body_html = extract_clean_body_html(&parsed);
             if let Ok(db) = db_mutex.lock() {
                 if db
-                    .update_email_repaired_content(email_id, &subject, &preview, &paragraphs)
+                    .update_email_repaired_content(
+                        email_id,
+                        sender_opt.as_deref(),
+                        &subject,
+                        &preview,
+                        &paragraphs,
+                    )
                     .is_ok()
                 {
                     if let Some(html) = body_html.as_deref() {
@@ -1837,11 +1854,16 @@ fn resolve_cid_references(
 }
 
 /// Repairs CESU-8 / UTF-16 surrogate-pair UTF-8 sequences (e.g. `ED A0 BC ED BE 89` for 🎉)
-/// across raw 8-bit, Quoted-Printable, RFC 2047 Base64 headers, and Base64 `text/*` MIME parts.
-/// Common in Chinese enterprise mailers (Foxmail, WeCom/Exmail, QQ Mail) where astral emojis
-/// otherwise decode as 6x U+FFFD (``) under strict UTF-8.
+/// Repairs legacy CJK header encodings (raw 8-bit GBK/GB18030/GB2312/Big5 headers,
+/// misdeclared `=?UTF-8?B?...?=` containing GBK bytes, split multi-chunk RFC 2047 tokens)
+/// as well as CESU-8 surrogate-pair emojis across raw 8-bit, Quoted-Printable, and Base64 parts.
 fn repair_raw_mime_cesu8(raw: &[u8]) -> std::borrow::Cow<'_, [u8]> {
     let mut current = std::borrow::Cow::Borrowed(raw);
+
+    let (step0, c0) = repair_raw_header_encoding(current.as_ref());
+    if c0 {
+        current = std::borrow::Cow::Owned(step0);
+    }
 
     let (step1, c1) = repair_cesu8_bytes(current.as_ref());
     if c1 {
@@ -1853,17 +1875,240 @@ fn repair_raw_mime_cesu8(raw: &[u8]) -> std::borrow::Cow<'_, [u8]> {
         current = std::borrow::Cow::Owned(step2);
     }
 
-    let (step3, c3) = repair_rfc2047_base64_cesu8(current.as_ref());
-    if c3 {
-        current = std::borrow::Cow::Owned(step3);
-    }
-
     let (step4, c4) = repair_base64_mime_parts_cesu8(current.as_ref());
     if c4 {
         current = std::borrow::Cow::Owned(step4);
     }
 
     current
+}
+
+fn find_header_end(raw: &[u8]) -> usize {
+    let len = raw.len();
+    let mut i = 0usize;
+    while i < len {
+        if i + 3 < len
+            && raw[i] == b'\r'
+            && raw[i + 1] == b'\n'
+            && raw[i + 2] == b'\r'
+            && raw[i + 3] == b'\n'
+        {
+            return i + 2;
+        }
+        if i + 1 < len && raw[i] == b'\n' && raw[i + 1] == b'\n' {
+            return i + 1;
+        }
+        i += 1;
+    }
+    len
+}
+
+fn resolve_legacy_header_encoding(charset_lower: &str) -> Option<&'static encoding_rs::Encoding> {
+    match charset_lower {
+        "gb2312"
+        | "gbk"
+        | "gb18030"
+        | "gb_2312"
+        | "gb_2312-80"
+        | "gb2312_charset"
+        | "csgb2312"
+        | "cp936"
+        | "ms936"
+        | "x-gbk"
+        | "chinese" => Some(encoding_rs::GB18030),
+        "big5" | "big5-hkscs" | "x-x-big5" => Some(encoding_rs::BIG5),
+        "shift_jis" | "shift-jis" | "sjis" | "x-sjis" | "cp932" | "ms932" => {
+            Some(encoding_rs::SHIFT_JIS)
+        }
+        "euc-kr" | "ks_c_5601-1987" | "ksc5601" | "cp949" => Some(encoding_rs::EUC_KR),
+        "utf-8" | "utf8" | "us-ascii" | "ascii" => None,
+        other => {
+            let enc = encoding_rs::Encoding::for_label(other.as_bytes())?;
+            if std::ptr::eq(enc, encoding_rs::UTF_8) {
+                None
+            } else {
+                Some(enc)
+            }
+        }
+    }
+}
+
+fn decode_legacy_bytes_to_utf8(bytes: &[u8]) -> Option<String> {
+    if std::str::from_utf8(bytes).is_ok() {
+        return None;
+    }
+    let (cesu_fixed, cesu_changed) = repair_cesu8_bytes(bytes);
+    if cesu_changed {
+        if let Ok(s) = String::from_utf8(cesu_fixed) {
+            return Some(s);
+        }
+    }
+    for enc in [
+        encoding_rs::GB18030,
+        encoding_rs::BIG5,
+        encoding_rs::SHIFT_JIS,
+        encoding_rs::EUC_KR,
+    ] {
+        let (cow, had_errors) = enc.decode_without_bom_handling(bytes);
+        if !had_errors {
+            return Some(cow.into_owned());
+        }
+    }
+    let utf8_lossy_bad = String::from_utf8_lossy(bytes)
+        .chars()
+        .filter(|&c| c == '\u{FFFD}')
+        .count();
+    let (gb_cow, _) = encoding_rs::GB18030.decode_without_bom_handling(bytes);
+    let gb_bad = gb_cow.chars().filter(|&c| c == '\u{FFFD}').count();
+    if gb_bad < utf8_lossy_bad {
+        return Some(gb_cow.into_owned());
+    }
+    None
+}
+
+fn decode_base64_lenient(payload: &[u8]) -> Option<Vec<u8>> {
+    let compact: Vec<u8> = payload
+        .iter()
+        .copied()
+        .filter(|b| !b.is_ascii_whitespace())
+        .collect();
+    if compact.is_empty() {
+        return Some(Vec::new());
+    }
+    B64.decode(&compact).ok().or_else(|| {
+        let trimmed: Vec<u8> = compact.into_iter().filter(|&b| b != b'=').collect();
+        B64_NO_PAD.decode(&trimmed).ok()
+    })
+}
+
+fn decode_rfc2047_q_bytes(payload: &[u8]) -> Vec<u8> {
+    let mut out = Vec::with_capacity(payload.len());
+    let mut i = 0usize;
+    let len = payload.len();
+    while i < len {
+        if payload[i] == b'_' {
+            out.push(b' ');
+            i += 1;
+        } else if payload[i] == b'=' && i + 2 < len {
+            if let (Some(hi), Some(lo)) = (hex_nibble(payload[i + 1]), hex_nibble(payload[i + 2])) {
+                out.push((hi << 4) | lo);
+                i += 3;
+                continue;
+            }
+            out.push(payload[i]);
+            i += 1;
+        } else {
+            out.push(payload[i]);
+            i += 1;
+        }
+    }
+    out
+}
+
+fn parse_rfc2047_token(slice: &[u8]) -> Option<(String, u8, &[u8], usize)> {
+    if slice.len() < 8 || slice[0] != b'=' || slice[1] != b'?' {
+        return None;
+    }
+    let search_end = slice.len().min(512);
+    let window = &slice[..search_end];
+    let end_rel = window[2..]
+        .windows(2)
+        .position(|w| w == b"?=")
+        .map(|p| p + 2)?;
+    if end_rel <= 6 {
+        return None;
+    }
+    let inner = &window[2..end_rel];
+    let q1 = inner.iter().position(|&b| b == b'?')?;
+    if q1 == 0 || q1 + 2 >= inner.len() || inner[q1 + 2] != b'?' {
+        return None;
+    }
+    let enc_upper = inner[q1 + 1].to_ascii_uppercase();
+    if enc_upper != b'B' && enc_upper != b'Q' {
+        return None;
+    }
+    let payload = &inner[q1 + 3..];
+    if payload.iter().any(|&b| b.is_ascii_whitespace() || b == b'?') {
+        return None;
+    }
+    let charset_raw = String::from_utf8_lossy(&inner[..q1]).to_lowercase();
+    // Strip optional RFC 2231 language tag (e.g. "gbk*zh-cn" -> "gbk")
+    let charset = charset_raw
+        .split('*')
+        .next()
+        .unwrap_or("")
+        .trim()
+        .to_string();
+    if charset.is_empty() {
+        return None;
+    }
+    Some((charset, enc_upper, payload, end_rel + 2))
+}
+
+fn repair_raw_8bit_header_lines(headers: &[u8]) -> (Vec<u8>, bool) {
+    let mut out = Vec::new();
+    let mut changed = false;
+    let mut pos = 0usize;
+    let len = headers.len();
+
+    while pos < len {
+        let nl_rel = headers[pos..].iter().position(|&b| b == b'\n');
+        let line_end = match nl_rel {
+            Some(r) => pos + r + 1,
+            None => len,
+        };
+        let line = &headers[pos..line_end];
+        let body = strip_crlf(line);
+        let ending = &line[body.len()..];
+
+        let mut line_fixed: Option<String> = None;
+        if body.iter().any(|&b| b >= 0x80) && std::str::from_utf8(body).is_err() {
+            line_fixed = decode_legacy_bytes_to_utf8(body);
+        }
+
+        if let Some(fixed) = line_fixed {
+            if !changed {
+                out.reserve(len + 64);
+                out.extend_from_slice(&headers[..pos]);
+                changed = true;
+            }
+            out.extend_from_slice(fixed.as_bytes());
+            out.extend_from_slice(ending);
+        } else if changed {
+            out.extend_from_slice(line);
+        }
+
+        pos = line_end;
+    }
+
+    (out, changed)
+}
+
+fn repair_raw_header_encoding(raw: &[u8]) -> (Vec<u8>, bool) {
+    let header_end = find_header_end(raw);
+    let mut header_cow = std::borrow::Cow::Borrowed(&raw[..header_end]);
+    let mut any_changed = false;
+
+    let (h1, c1) = repair_raw_8bit_header_lines(header_cow.as_ref());
+    if c1 {
+        header_cow = std::borrow::Cow::Owned(h1);
+        any_changed = true;
+    }
+
+    let (h2, c2) = repair_rfc2047_headers(header_cow.as_ref());
+    if c2 {
+        header_cow = std::borrow::Cow::Owned(h2);
+        any_changed = true;
+    }
+
+    if !any_changed {
+        return (Vec::new(), false);
+    }
+
+    let mut out = Vec::with_capacity(header_cow.len() + (raw.len() - header_end));
+    out.extend_from_slice(header_cow.as_ref());
+    out.extend_from_slice(&raw[header_end..]);
+    (out, true)
 }
 
 fn decode_cesu8_pair(b: &[u8]) -> Option<char> {
@@ -1990,53 +2235,122 @@ fn repair_qp_cesu8(input: &[u8]) -> (Vec<u8>, bool) {
     (out, changed)
 }
 
-fn repair_rfc2047_base64_cesu8(input: &[u8]) -> (Vec<u8>, bool) {
+fn repair_rfc2047_headers(input: &[u8]) -> (Vec<u8>, bool) {
     let mut out = Vec::new();
     let mut changed = false;
     let mut i = 0usize;
     let len = input.len();
 
-    while i + 8 < len {
-        if input[i] == b'=' && input[i + 1] == b'?' {
-            // Find charset?B?payload?= within 512 bytes
-            let search_end = (i + 512).min(len);
-            let slice = &input[i..search_end];
-            if let Some(end_rel) = slice.windows(2).position(|w| w == b"?=").filter(|&p| p > 6) {
-                let token = &slice[2..end_rel];
-                let mut q_positions = token.iter().enumerate().filter_map(|(p, &b)| if b == b'?' { Some(p) } else { None });
-                if let (Some(q1), Some(q2)) = (q_positions.next(), q_positions.next()) {
-                    let charset = String::from_utf8_lossy(&token[..q1]).to_lowercase();
-                    let enc = &token[q1 + 1..q2];
-                    if (charset == "utf-8" || charset == "utf8") && enc.len() == 1 && (enc[0] == b'B' || enc[0] == b'b') {
-                        let b64_payload = &token[q2 + 1..];
-                        if let Ok(decoded) = B64.decode(b64_payload) {
-                            let (fixed, was_fixed) = repair_cesu8_bytes(&decoded);
-                            if was_fixed {
-                                if !changed {
-                                    out.reserve(len);
-                                    out.extend_from_slice(&input[..i]);
-                                    changed = true;
+    while i < len {
+        if input[i] == b'=' && i + 8 <= len && input[i + 1] == b'?' {
+            if let Some((charset, enc, first_payload, first_consumed)) =
+                parse_rfc2047_token(&input[i..])
+            {
+                let mut combined_bytes: Vec<u8> = Vec::new();
+                let mut token_count = 0usize;
+                let mut any_chunk_invalid_utf8 = false;
+                let mut run_end = i;
+
+                let decode_chunk = |e: u8, p: &[u8]| -> Option<Vec<u8>> {
+                    if e == b'B' {
+                        decode_base64_lenient(p)
+                    } else {
+                        Some(decode_rfc2047_q_bytes(p))
+                    }
+                };
+
+                if let Some(first_bytes) = decode_chunk(enc, first_payload) {
+                    if std::str::from_utf8(&first_bytes).is_err() {
+                        any_chunk_invalid_utf8 = true;
+                    }
+                    combined_bytes.extend_from_slice(&first_bytes);
+                    token_count = 1;
+                    run_end = i + first_consumed;
+
+                    // Merge adjacent RFC 2047 tokens with identical charset & encoding separated only by linear whitespace
+                    loop {
+                        let mut ws_end = run_end;
+                        while ws_end < len
+                            && matches!(input[ws_end], b' ' | b'\t' | b'\r' | b'\n')
+                        {
+                            ws_end += 1;
+                        }
+                        if ws_end >= len || input[ws_end] != b'=' {
+                            break;
+                        }
+                        if let Some((next_cs, next_enc, next_payload, next_consumed)) =
+                            parse_rfc2047_token(&input[ws_end..])
+                        {
+                            if next_cs == charset && next_enc == enc {
+                                if let Some(next_bytes) = decode_chunk(next_enc, next_payload) {
+                                    if std::str::from_utf8(&next_bytes).is_err() {
+                                        any_chunk_invalid_utf8 = true;
+                                    }
+                                    combined_bytes.extend_from_slice(&next_bytes);
+                                    token_count += 1;
+                                    run_end = ws_end + next_consumed;
+                                    continue;
                                 }
-                                out.extend_from_slice(&slice[..2 + q2 + 1]);
-                                out.extend_from_slice(B64.encode(&fixed).as_bytes());
-                                out.extend_from_slice(b"?=");
-                                i += end_rel + 2;
-                                continue;
                             }
                         }
+                        break;
+                    }
+                }
+
+                if token_count > 0 {
+                    let mut replacement_utf8: Option<String> = None;
+
+                    if charset == "utf-8" || charset == "utf8" {
+                        let (cesu_fixed, cesu_changed) = repair_cesu8_bytes(&combined_bytes);
+                        if cesu_changed {
+                            if let Ok(s) = String::from_utf8(cesu_fixed) {
+                                replacement_utf8 = Some(s);
+                            }
+                        } else if std::str::from_utf8(&combined_bytes).is_err() {
+                            // Misdeclared UTF-8 RFC 2047 token actually carrying GBK/GB18030/CJK bytes
+                            replacement_utf8 = decode_legacy_bytes_to_utf8(&combined_bytes);
+                        } else if token_count > 1 && any_chunk_invalid_utf8 {
+                            // Split UTF-8 multi-byte sequence across adjacent encoded-words
+                            if let Ok(s) = std::str::from_utf8(&combined_bytes) {
+                                replacement_utf8 = Some(s.to_string());
+                            }
+                        }
+                    } else if let Some(legacy_enc) = resolve_legacy_header_encoding(&charset) {
+                        let (cow, had_errors) =
+                            legacy_enc.decode_without_bom_handling(&combined_bytes);
+                        if had_errors {
+                            if let Ok(utf8_ok) = std::str::from_utf8(&combined_bytes) {
+                                replacement_utf8 = Some(utf8_ok.to_string());
+                            } else {
+                                replacement_utf8 = Some(cow.into_owned());
+                            }
+                        } else {
+                            replacement_utf8 = Some(cow.into_owned());
+                        }
+                    }
+
+                    if let Some(clean_utf8) = replacement_utf8 {
+                        if !changed {
+                            out.reserve(len + 64);
+                            out.extend_from_slice(&input[..i]);
+                            changed = true;
+                        }
+                        out.extend_from_slice(b"=?UTF-8?B?");
+                        out.extend_from_slice(B64.encode(clean_utf8.as_bytes()).as_bytes());
+                        out.extend_from_slice(b"?=");
+                        i = run_end;
+                        continue;
                     }
                 }
             }
         }
+
         if changed {
             out.push(input[i]);
         }
         i += 1;
     }
 
-    if changed && i < len {
-        out.extend_from_slice(&input[i..]);
-    }
     (out, changed)
 }
 

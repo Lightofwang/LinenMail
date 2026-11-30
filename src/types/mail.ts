@@ -355,6 +355,7 @@ export interface WorkspaceSnapshot {
 
 export interface ComposePrefill {
   draftId?: string;
+  accountId?: string | null;
   recipients?: string[];
   cc?: string;
   subject?: string;

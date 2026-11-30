@@ -225,8 +225,24 @@ body,
   height: auto;
 }
 
+.email-rich-html .email-data-table {
+  max-width: none !important;
+  border-collapse: collapse;
+}
+
+.email-rich-html .email-data-cell {
+  word-break: normal;
+  overflow-wrap: normal;
+}
+
+.email-rich-html .email-data-cell-nowrap {
+  white-space: nowrap !important;
+  word-break: keep-all;
+  overflow-wrap: normal;
+}
+
 @media (max-width: 767.98px) {
-  .email-rich-html:not([data-original-width="true"]) table {
+  .email-rich-html:not([data-original-width="true"]) table:not(.email-data-table) {
     max-width: 100% !important;
   }
 
@@ -241,12 +257,12 @@ body,
     padding-right: 0 !important;
   }
 
-  .email-rich-html:not([data-original-width="true"]) *:not(pre):not(code) {
+  .email-rich-html:not([data-original-width="true"]) *:not(pre):not(code):not(.email-data-cell-nowrap) {
     white-space: normal !important;
   }
 
-  .email-rich-html:not([data-original-width="true"]) td,
-  .email-rich-html:not([data-original-width="true"]) th {
+  .email-rich-html:not([data-original-width="true"]) td:not(.email-data-cell),
+  .email-rich-html:not([data-original-width="true"]) th:not(.email-data-cell) {
     overflow-wrap: anywhere;
     word-break: break-word;
   }

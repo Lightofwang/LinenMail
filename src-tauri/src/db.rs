@@ -2591,9 +2591,13 @@ impl Database {
         })
     }
 
-    pub fn list_unrepaired_replacement_emails(&self, account_id: &str) -> Vec<(String, u32)> {
+    pub fn list_unrepaired_replacement_emails(
+        &self,
+        account_id: &str,
+        folder_key: &str,
+    ) -> Vec<(String, u32)> {
         let attempted: std::collections::HashSet<String> = self
-            .get_kv::<Vec<String>>("repaired_emoji_emails_v1")
+            .get_kv::<Vec<String>>("repaired_encoding_emails_v2")
             .ok()
             .flatten()
             .unwrap_or_default()
@@ -2604,16 +2608,16 @@ impl Database {
         let Ok(mut stmt) = self.conn.prepare(
             "SELECT id, remote_uid FROM emails
              WHERE account_id = ?1
-               AND folder = 'inbox'
+               AND folder = ?2
                AND remote_uid IS NOT NULL
                AND deleted = 0
-               AND (paragraphs_json LIKE ?2 OR preview LIKE ?2 OR subject LIKE ?2)
+               AND (paragraphs_json LIKE ?3 OR preview LIKE ?3 OR subject LIKE ?3 OR sender LIKE ?3)
              LIMIT 30",
         ) else {
             return vec![];
         };
 
-        let Ok(rows) = stmt.query_map(params![account_id, pattern], |row| {
+        let Ok(rows) = stmt.query_map(params![account_id, folder_key, pattern], |row| {
             Ok((row.get::<_, String>(0)?, row.get::<_, i64>(1)?))
         }) else {
             return vec![];
@@ -2635,7 +2639,7 @@ impl Database {
             return;
         }
         let mut attempted = self
-            .get_kv::<Vec<String>>("repaired_emoji_emails_v1")
+            .get_kv::<Vec<String>>("repaired_encoding_emails_v2")
             .ok()
             .flatten()
             .unwrap_or_default();
@@ -2644,23 +2648,33 @@ impl Database {
                 attempted.push(id.clone());
             }
         }
-        let _ = self.set_kv("repaired_emoji_emails_v1", &attempted);
+        let _ = self.set_kv("repaired_encoding_emails_v2", &attempted);
     }
 
     pub fn update_email_repaired_content(
         &self,
         email_id: &str,
+        sender: Option<&str>,
         subject: &str,
         preview: &str,
         paragraphs: &[String],
     ) -> Result<(), String> {
         let p_json = serde_json::to_string(paragraphs).unwrap_or_else(|_| "[]".into());
-        self.conn
-            .execute(
-                "UPDATE emails SET subject = ?1, preview = ?2, paragraphs_json = ?3 WHERE id = ?4",
-                params![subject, preview, p_json, email_id],
-            )
-            .map_err(|e| format!("更新修复后的邮件正文失败: {}", e))?;
+        if let Some(clean_sender) = sender.filter(|s| !s.trim().is_empty()) {
+            self.conn
+                .execute(
+                    "UPDATE emails SET sender = ?1, subject = ?2, preview = ?3, paragraphs_json = ?4 WHERE id = ?5",
+                    params![clean_sender, subject, preview, p_json, email_id],
+                )
+                .map_err(|e| format!("更新修复后的邮件正文失败: {}", e))?;
+        } else {
+            self.conn
+                .execute(
+                    "UPDATE emails SET subject = ?1, preview = ?2, paragraphs_json = ?3 WHERE id = ?4",
+                    params![subject, preview, p_json, email_id],
+                )
+                .map_err(|e| format!("更新修复后的邮件正文失败: {}", e))?;
+        }
         Ok(())
     }
 
