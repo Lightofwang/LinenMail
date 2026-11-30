@@ -121,29 +121,76 @@ function renderPlainParagraph(
   );
 }
 
+const SIG_KEY_VALUE_RE =
+  /^(手机|电话|座机|传真|邮箱|邮件|电子邮箱|地址|办公地址|公司地址|网址|官网|网站|微信|企业微信|QQ|Tel|Telephone|Mobile|Mob|Phone|Fax|Email|E-mail|Mail|Address|Add|Web|Website)\s*([:：])\s*(.+)$/i;
+
 const SignatureBlock: React.FC<{
   lines: string[];
   compact?: boolean;
   highlightTerms?: string[];
 }> = ({ lines, compact = false, highlightTerms }) => {
-  if (lines.length === 0) return null;
+  const cleanLines = lines
+    .flatMap((line) => line.split(/\r?\n/))
+    .map((line) => cleanMailText(line))
+    .filter((line) => line.length > 0);
+  if (cleanLines.length === 0) return null;
+
   return (
-    <div
-      className={`border-l-2 border-light-outline-variant/50 pl-3.5 flex flex-col gap-0.5 text-light-on-surface-variant ${
-        compact ? 'text-body-sm mt-1' : 'text-body-sm mt-2'
-      }`}
+    <aside
+      aria-label="落款签名"
+      className={
+        compact
+          ? 'mt-3.5 pt-3 border-t border-dashed border-light-outline-variant/55'
+          : 'mt-6 pt-4 border-t border-dashed border-light-outline-variant/65'
+      }
     >
-      {lines.map((line, i) => (
-        <p
-          key={i}
-          className={`leading-snug ${
-            i === 0 ? 'font-medium text-light-on-surface/85' : ''
-          }`}
-        >
-          {renderSafeInlineLinks(line, undefined, highlightTerms)}
-        </p>
-      ))}
-    </div>
+      <div className="flex items-center gap-1.5 mb-2 text-light-on-surface-variant/75 select-none">
+        <span className="material-symbols-outlined text-[14px] text-light-primary/70" aria-hidden="true">
+          draw
+        </span>
+        <span className="font-label text-[11px] tracking-[0.06em]">落款签名</span>
+      </div>
+
+      <div
+        className={`rounded-xl bg-light-surface-container-low/55 border border-light-outline-variant/25 border-l-[3px] border-l-light-primary/50 flex flex-col gap-1 text-light-on-surface-variant ${
+          compact ? 'px-3.5 py-2.5 text-body-sm' : 'px-4 py-3 text-body-sm'
+        }`}
+      >
+        {cleanLines.map((line, i) => {
+          const kv = line.match(SIG_KEY_VALUE_RE);
+          if (kv) {
+            return (
+              <p key={i} className="leading-relaxed flex flex-wrap items-baseline gap-x-1.5">
+                <span className="font-label text-label-sm text-light-on-surface-variant/80 shrink-0">
+                  {kv[1]}
+                  {kv[2]}
+                </span>
+                <span className="text-light-on-surface/85 break-all">
+                  {renderSafeInlineLinks(kv[3], undefined, highlightTerms)}
+                </span>
+              </p>
+            );
+          }
+
+          const isPrimaryIdentity =
+            i === 0 ||
+            (i === 1 && cleanLines[0].length <= 16 && /[,，!！:：]$/.test(cleanLines[0]));
+
+          return (
+            <p
+              key={i}
+              className={`leading-relaxed ${
+                isPrimaryIdentity
+                  ? 'font-medium text-light-on-surface/90'
+                  : 'text-light-on-surface-variant'
+              }`}
+            >
+              {renderSafeInlineLinks(line, undefined, highlightTerms)}
+            </p>
+          );
+        })}
+      </div>
+    </aside>
   );
 };
 
@@ -308,6 +355,21 @@ export const EmailBodyRenderer: React.FC<EmailBodyRendererProps> = ({
   const hasQuoted = parsed.quotedMessages.length > 0;
   const hasPrimaryProse = parsed.primaryBody.length > 0;
 
+  const signoffLines = useMemo(() => {
+    if (!signoff) return [];
+    return signoff
+      .split(/\r?\n/)
+      .map((l) => cleanMailText(l))
+      .filter(Boolean);
+  }, [signoff]);
+
+  const combinedPrimarySignature = useMemo(() => {
+    if (parsed.primarySignature.length > 0) {
+      return parsed.primarySignature;
+    }
+    return signoffLines;
+  }, [parsed.primarySignature, signoffLines]);
+
   if (hasRichHtml && !preferPlain) {
     return (
       <div className="w-full flex flex-col gap-3">
@@ -326,10 +388,10 @@ export const EmailBodyRenderer: React.FC<EmailBodyRendererProps> = ({
 
         <SafeEmailHtml html={bodyHtml!} highlightTerms={highlightTerms} />
 
-        {signoff && (
-          <p className="font-body text-body-md text-light-on-surface-variant whitespace-pre-line pt-2">
-            <HighlightText text={cleanMailText(signoff)} terms={highlightTerms} trackHit />
-          </p>
+        {signoffLines.length > 0 && (
+          <div className="w-full max-w-[82ch] mx-auto">
+            <SignatureBlock lines={signoffLines} highlightTerms={highlightTerms} />
+          </div>
         )}
       </div>
     );
@@ -371,8 +433,8 @@ export const EmailBodyRenderer: React.FC<EmailBodyRendererProps> = ({
       {/* Centered Plain-Text Reading Column */}
       <div className="w-full max-w-[82ch] mx-auto flex flex-col gap-5">
         {/* Primary Sender Message */}
-        {(hasPrimaryProse || parsed.primarySignature.length > 0 || signoff) && (
-          <div className="flex flex-col gap-3">
+        {(hasPrimaryProse || combinedPrimarySignature.length > 0) && (
+          <div className="flex flex-col">
             {hasPrimaryProse ? (
               <div className="font-body text-body-lg text-light-on-surface text-pretty flex flex-col gap-gutter-md leading-relaxed">
                 {parsed.primaryBody.map((p, idx) =>
@@ -390,14 +452,8 @@ export const EmailBodyRenderer: React.FC<EmailBodyRendererProps> = ({
               )
             )}
 
-            {parsed.primarySignature.length > 0 && (
-              <SignatureBlock lines={parsed.primarySignature} highlightTerms={highlightTerms} />
-            )}
-
-            {signoff && (
-              <p className="font-body text-body-md text-light-on-surface-variant whitespace-pre-line">
-                <HighlightText text={cleanMailText(signoff)} terms={highlightTerms} trackHit />
-              </p>
+            {combinedPrimarySignature.length > 0 && (
+              <SignatureBlock lines={combinedPrimarySignature} highlightTerms={highlightTerms} />
             )}
           </div>
         )}

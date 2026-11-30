@@ -48,6 +48,12 @@ const SIGNATURE_FIELD_RE =
 
 const SIGNATURE_DELIMITER_RE = /^(?:--\s*$|——\s*$|___+$|---+$)/;
 
+const SIGNOFF_GREETING_RE =
+  /^(?:祝好|祝安|祝商祺|顺颂商祺|顺祝商祺|顺祝安好|顺祝工作顺利|顺祝生活愉快|此致|此致敬礼|敬礼|谨上|敬上|谨启|顺安|安好|谢谢|感谢|多谢|Best(?:\s+regards|\s+wishes)?|Warm(?:\s+regards|\s+wishes)?|Kind\s+regards|Regards|Sincerely|Cheers|Thanks(?:\s+a\s+lot)?|Thank\s+you|BR)[,，!！.。:：\s]*$/i;
+
+const DEVICE_SIGNOFF_RE =
+  /^(?:发自(?:我的)?\s*(?:iPhone|iPad|Android|手机|网易邮箱|QQ邮箱|素笺|LinenMail|华为|小米|荣耀).*|Sent\s+from\s+(?:my\s+)?(?:iPhone|iPad|Android|Mail|LinenMail|Outlook).*|Get\s+Outlook\s+for\s+(?:iOS|Android).*)$/i;
+
 function matchHeaderLine(line: string): QuotedHeaderField | null {
   const trimmed = line.replace(/^>+\s*/, '').trim();
   for (const rule of HEADER_RULES) {
@@ -105,7 +111,8 @@ function parseHeaderBlock(
 }
 
 /**
- * Separates a trailing corporate contact signature block (e.g. 姓名|部门 + 手机/邮箱/地址/网址)
+ * Separates a trailing signature block (explicit "--" delimiter, corporate contact block,
+ * standard Chinese/English closing greeting + identity lines, or mobile client footer)
  * from the main prose paragraphs of a message section.
  */
 function splitTrailingSignature(lines: string[]): {
@@ -116,11 +123,11 @@ function splitTrailingSignature(lines: string[]): {
     return { body: lines, signature: [] };
   }
 
-  // Case 1: explicit "--" signature delimiter near the end
-  for (let i = Math.max(0, lines.length - 10); i < lines.length; i++) {
+  // Case 1: explicit "--" / "——" / "---" signature delimiter near the end
+  for (let i = Math.max(0, lines.length - 12); i < lines.length; i++) {
     if (SIGNATURE_DELIMITER_RE.test(lines[i])) {
       const sigPart = lines.slice(i + 1);
-      if (sigPart.length > 0 && sigPart.length <= 8) {
+      if (sigPart.length > 0 && sigPart.length <= 10) {
         return { body: lines.slice(0, i), signature: sigPart };
       }
     }
@@ -139,17 +146,18 @@ function splitTrailingSignature(lines: string[]): {
       // Optionally include 1-2 short sender identity lines directly above the contact fields
       // (e.g. "张国印 | 网络事业部" or "某公司名称")
       const looksLikeIdentity =
-        line.length <= 42 &&
+        line.length <= 48 &&
         !/[。！？!?]$/.test(line) &&
         !matchHeaderLine(line);
       if (looksLikeIdentity) {
         sigStart = i;
-        // Check one more short line above (e.g. company/dept split across 2 lines)
+        // Check one more short line above (e.g. greeting or company/dept split across 2 lines)
         if (
           i - 1 >= 0 &&
-          lines[i - 1].length <= 30 &&
-          /[|｜·/]|部$|公司$|中心$|团队$/.test(lines[i - 1]) &&
-          !/[。！？!?]$/.test(lines[i - 1])
+          (SIGNOFF_GREETING_RE.test(lines[i - 1]) ||
+            (lines[i - 1].length <= 36 &&
+              /[|｜·/]|部$|公司$|中心$|团队$/.test(lines[i - 1]) &&
+              !/[。！？!?]$/.test(lines[i - 1])))
         ) {
           sigStart = i - 1;
         }
@@ -164,6 +172,37 @@ function splitTrailingSignature(lines: string[]): {
     return {
       body: lines.slice(0, sigStart),
       signature: lines.slice(sigStart),
+    };
+  }
+
+  // Case 3: standard closing greeting (e.g. "祝好，" / "Best regards,") followed by 1-5 short signature lines
+  for (let i = Math.max(1, lines.length - 6); i < lines.length - 1; i++) {
+    if (SIGNOFF_GREETING_RE.test(lines[i])) {
+      const tail = lines.slice(i + 1);
+      const allShortSigLines =
+        tail.length >= 1 &&
+        tail.length <= 5 &&
+        tail.every(
+          (l) =>
+            l.length <= 56 &&
+            !matchHeaderLine(l) &&
+            (!/[。！？!?]$/.test(l) || DEVICE_SIGNOFF_RE.test(l) || SIGNOFF_GREETING_RE.test(l))
+        );
+      if (allShortSigLines) {
+        return {
+          body: lines.slice(0, i),
+          signature: lines.slice(i),
+        };
+      }
+    }
+  }
+
+  // Case 4: single trailing device/client signoff line (e.g. "发自我的 iPhone" / "Sent from my iPhone")
+  const lastLine = lines[lines.length - 1];
+  if (DEVICE_SIGNOFF_RE.test(lastLine)) {
+    return {
+      body: lines.slice(0, lines.length - 1),
+      signature: [lastLine],
     };
   }
 

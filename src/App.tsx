@@ -1049,6 +1049,7 @@ export default function App() {
       const sentId = `mail-sent-${Date.now()}`;
       const recipientLabel = payload.recipients.join(', ');
       const lines = payload.body.split('\n').filter(Boolean);
+      const hasExplicitSignature = /\r?\n--\r?\n/.test(payload.body);
       const newMail: EmailItem = {
         id: sentId,
         accountId: resolvedAccountId,
@@ -1070,12 +1071,12 @@ export default function App() {
         attachment: payload.attachments[0] || null,
         attachments: payload.attachments,
         paragraphs: lines.length > 0 ? lines : ['（无正文）'],
-        signoff: `祝好，${profile.name}`,
+        signoff: hasExplicitSignature ? '' : profile.signature || `祝好，${profile.name}`,
       };
       setEmails((prev) => [newMail, ...prev]);
       return { ok: true, sentId };
     },
-    [selectedAccountId, accounts, profile.initial, profile.name]
+    [selectedAccountId, accounts, profile.initial, profile.name, profile.signature]
   );
 
   const handleSendQuickReply = (

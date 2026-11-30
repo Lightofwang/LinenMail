@@ -104,6 +104,11 @@ export const ComposeView: React.FC<ComposeViewProps> = ({
   const [ccInput, setCcInput] = useState('');
   const [subject, setSubject] = useState(prefill?.subject ?? '');
   const [body, setBody] = useState(prefill?.body ?? '');
+  const [signatureText, setSignatureText] = useState(profile.signature || '');
+  const [includeSignature, setIncludeSignature] = useState(
+    Boolean(profile.signature && profile.signature.trim().length > 0)
+  );
+  const [editingSignature, setEditingSignature] = useState(false);
   const [attachments, setAttachments] = useState<EmailAttachment[]>(
     prefill?.attachments && prefill.attachments.length > 0
       ? prefill.attachments
@@ -416,6 +421,18 @@ export const ComposeView: React.FC<ComposeViewProps> = ({
     }
   };
 
+  const composeOutgoingBody = useCallback(() => {
+    const trimmedBody = body.trimEnd();
+    const trimmedSig = signatureText.trim();
+    if (!includeSignature || !trimmedSig) {
+      return body;
+    }
+    if (trimmedBody.endsWith(trimmedSig)) {
+      return trimmedBody;
+    }
+    return trimmedBody ? `${trimmedBody}\n\n--\n${trimmedSig}` : `--\n${trimmedSig}`;
+  }, [body, includeSignature, signatureText]);
+
   const handleSend = () => {
     const finalRecipients =
       recipientInput.trim() && !recipients.includes(recipientInput.trim())
@@ -435,7 +452,7 @@ export const ComposeView: React.FC<ComposeViewProps> = ({
       recipients: finalRecipients,
       cc: resolveFinalCcString(),
       subject: subject.trim() || '（无主题）',
-      body,
+      body: composeOutgoingBody(),
       attachments,
     };
     setSendError(null);
@@ -526,7 +543,7 @@ export const ComposeView: React.FC<ComposeViewProps> = ({
       recipients: finalRecipients,
       cc: resolveFinalCcString(),
       subject: subject.trim() || '（无主题）',
-      body,
+      body: composeOutgoingBody(),
       attachments,
       scheduledAtMs: targetDate.getTime(),
       scheduledLabel: `${label} ${timeStr}`,
@@ -893,8 +910,8 @@ export const ComposeView: React.FC<ComposeViewProps> = ({
             </div>
           </div>
 
-          {/* Spacious Writing Canvas (Full width, single sleek scrollbar) */}
-          <div className="flex-1 min-h-0 flex flex-col overflow-hidden">
+          {/* Spacious Writing Canvas + Separated Stationery Signature Block */}
+          <div className="flex-1 min-h-0 flex flex-col gap-3 overflow-hidden">
             <label htmlFor="compose-body" className="sr-only">
               邮件正文
             </label>
@@ -907,8 +924,97 @@ export const ComposeView: React.FC<ComposeViewProps> = ({
                 setSaveStatus('草稿已自动保存 · 刚刚');
               }}
               placeholder="从这里开始书写..."
-              className="w-full h-full flex-1 overflow-y-auto linen-scroll pr-2 bg-transparent border-0 p-0 font-body text-body-lg text-light-on-surface placeholder:text-light-on-surface-variant focus:ring-0 focus:outline-none resize-none leading-relaxed"
+              className="w-full min-h-[120px] flex-1 overflow-y-auto linen-scroll pr-2 bg-transparent border-0 p-0 font-body text-body-lg text-light-on-surface placeholder:text-light-on-surface-variant focus:ring-0 focus:outline-none resize-none leading-relaxed"
             />
+
+            {/* Visually Separated Signature Zone */}
+            <div className="shrink-0 pt-2.5 border-t border-dashed border-light-outline-variant/65">
+              {includeSignature ? (
+                <div className="flex flex-col gap-1.5">
+                  <div className="flex items-center justify-between gap-2">
+                    <div className="flex items-center gap-1.5 text-light-on-surface-variant/80 select-none">
+                      <span
+                        className="material-symbols-outlined text-[14px] text-light-primary/75"
+                        aria-hidden="true"
+                      >
+                        draw
+                      </span>
+                      <span className="font-label text-[11px] tracking-[0.06em]">
+                        落款签名（发信时将自动与正文分隔）
+                      </span>
+                    </div>
+                    <div className="flex items-center gap-1 shrink-0">
+                      <button
+                        type="button"
+                        onClick={() => setEditingSignature((prev) => !prev)}
+                        className="px-2 py-0.5 rounded-full text-light-on-surface-variant hover:bg-light-surface-container-low hover:text-light-on-surface font-label text-label-sm transition-colors cursor-pointer"
+                      >
+                        {editingSignature ? '完成' : '编辑'}
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setIncludeSignature(false);
+                          setEditingSignature(false);
+                        }}
+                        className="px-2 py-0.5 rounded-full text-light-on-surface-variant hover:bg-light-surface-container-low hover:text-light-on-surface font-label text-label-sm transition-colors cursor-pointer"
+                      >
+                        本次隐藏
+                      </button>
+                    </div>
+                  </div>
+
+                  {editingSignature ? (
+                    <textarea
+                      rows={3}
+                      aria-label="编辑本次落款签名"
+                      value={signatureText}
+                      onChange={(e) => setSignatureText(e.target.value)}
+                      placeholder="例如：&#10;祝好，&#10;姓名 · 职位&#10;公司名称"
+                      className="w-full rounded-xl bg-light-surface-container-low/75 border border-light-outline-variant/35 border-l-[3px] border-l-light-primary/60 px-3.5 py-2.5 font-body text-body-sm text-light-on-surface placeholder:text-light-on-surface-variant/70 focus:ring-1 focus:ring-light-primary focus:outline-none resize-none leading-relaxed"
+                    />
+                  ) : (
+                    <div
+                      onClick={() => setEditingSignature(true)}
+                      role="button"
+                      tabIndex={0}
+                      onKeyDown={(e) => {
+                        if (e.key === 'Enter' || e.key === ' ') {
+                          e.preventDefault();
+                          setEditingSignature(true);
+                        }
+                      }}
+                      title="点击修改本次发信签名"
+                      className="rounded-xl bg-light-surface-container-low/55 border border-light-outline-variant/25 border-l-[3px] border-l-light-primary/50 px-3.5 py-2.5 max-h-24 overflow-y-auto linen-scroll font-body text-body-sm text-light-on-surface-variant whitespace-pre-line leading-relaxed hover:bg-light-surface-container-low/80 transition-colors cursor-pointer"
+                    >
+                      {signatureText.trim() ? (
+                        signatureText
+                      ) : (
+                        <span className="italic text-light-on-surface-variant/70">
+                          点击填写本次发信的落款签名…
+                        </span>
+                      )}
+                    </div>
+                  )}
+                </div>
+              ) : (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setIncludeSignature(true);
+                    if (!signatureText.trim()) {
+                      setEditingSignature(true);
+                    }
+                  }}
+                  className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-light-on-surface-variant/80 hover:text-light-on-surface hover:bg-light-surface-container-low font-label text-label-sm transition-colors cursor-pointer"
+                >
+                  <span className="material-symbols-outlined text-[15px]" aria-hidden="true">
+                    draw
+                  </span>
+                  <span>+ 附加落款签名</span>
+                </button>
+              )}
+            </div>
           </div>
 
           {/* Attached File Strip */}

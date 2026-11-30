@@ -1,8 +1,8 @@
 # 素笺 LinenMail
 
-> 回归纸张般宁静的轻量桌面邮件客户端 — 基于 **Tauri v2 + Rust + React + 嵌入式 SQLite** 构建，专为 Windows 打造。
+> 回归纸张般宁静的轻量邮件客户端 — 基于 **Tauri v2 + Rust + React + 嵌入式 SQLite** 构建，支持 Windows、macOS 与 Android。
 
-[![Build Windows EXE](https://github.com/Lightofwang/LinenMail/actions/workflows/build-windows.yml/badge.svg)](https://github.com/Lightofwang/LinenMail/actions/workflows/build-windows.yml)
+[![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](./LICENSE)
 
 ---
 
@@ -27,7 +27,7 @@
 ### 🗂️ 高效整理与智能助手
 - **智能文件夹与自定义标签**：按发件人、主题、附件等维度自动归类邮件并实时统计未读数。
 - **多条件自动化过滤规则**：支持 `AND / OR` 组合条件，新邮件到达时自动执行打标签、归档、标星、标记已读，并支持一键追溯历史邮件；内置发件人/域名黑名单拦截。
-- **自定义大模型助手**：支持配置任意 OpenAI 兼容接口（OpenAI、DeepSeek、本地 Ollama 等），提供邮件一键润色、双语翻译与摘要辅助。
+- **自定义大模型助手**：支持配置任意 OpenAI 兼容或 Anthropic Claude 原生协议接口（OpenAI、Claude、DeepSeek、本地 Ollama 及自定义中转网关），提供邮件一键润色、多语种翻译与摘要辅助。
 
 ### 🖥️ Windows 原生桌面体验
 - **系统托盘常驻**：支持点击关闭按钮最小化至右下角托盘，托盘菜单一键打开主界面、立即同步或撰写新邮件。
@@ -36,17 +36,11 @@
 
 ---
 
-## 📦 下载与安装（Windows）
+## 📦 下载与安装
 
-### 方式一：直接下载云端构建产物（推荐）
-1. 进入本仓库的 **[Actions](https://github.com/Lightofwang/LinenMail/actions/workflows/build-windows.yml)** 页面，点开最新一次成功的 `Build Windows EXE (LinenMail)` 构建记录。
-2. 在页面底部 **Artifacts** 区域下载 `LinenMail-Windows-x64` 压缩包，解压后包含：
-   - `LinenMail_1.0.0_x64-setup.exe` — Windows 简体中文安装程序（无需管理员权限）。
-   - `LinenMail-x64-portable.exe` — 单文件绿色运行版。
-   - `LinenMail-x64-portable.zip` — 随身便携包（内置 `portable.flag`，解压即用，所有数据保存在同目录 `linenmail-data/` 中）。
-3. 也可以在 **[Releases](https://github.com/Lightofwang/LinenMail/releases)** 页面下载正式版本安装包。
+请前往 **[Releases](https://github.com/Lightofwang/LinenMail/releases)** 页面下载对应平台的正式版本安装包（Windows 安装版 / 便携版、macOS、Android APK）。
 
-### 便携模式说明
+### 便携模式说明（Windows）
 - **默认安装模式**：SQLite 数据库（`linenmail.db`）、本地加密密钥（`.linenmail.key`）和附件缓存保存在 `%LOCALAPPDATA%\cn.linenmail.desktop\`。
 - **便携模式**：只要在 `linenmail.exe` 同级目录放置一个空文件 `portable.flag`（或创建 `linenmail-data` 文件夹），程序会自动切换为便携模式，所有数据均读写于同目录下的 `linenmail-data/` 文件夹。
 
@@ -130,14 +124,6 @@ npm run tauri:build:nsis
 npm run tauri:build:portable
 ```
 
-### 自动发布 Release
-推送符合 `v*` 格式的标签即可触发 GitHub Actions 自动编译并创建 GitHub Release：
-
-```bash
-git tag v1.0.0
-git push origin v1.0.0
-```
-
 更多构建细节请参阅 [WINDOWS_BUILD.md](./WINDOWS_BUILD.md)。
 
 ---
@@ -146,3 +132,9 @@ git push origin v1.0.0
 
 - **纯本地架构**：素笺 LinenMail 无任何中心化云端中转服务器，所有 IMAP/SMTP 通信均直接由您的本机发往对应邮件服务商。
 - **凭证安全**：邮箱授权码与 AI API Key 仅以密文形式存于本地数据库，对应的随机 256-bit 密钥保存在本机数据目录的 `.linenmail.key` 文件中。
+
+---
+
+## 📄 开源协议
+
+本项目基于 **[MIT License](./LICENSE)** 开源，可自由使用、修改与分发。
