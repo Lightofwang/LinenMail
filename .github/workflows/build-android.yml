@@ -35,6 +35,66 @@ jobs:
           distribution: temurin
           java-version: "17"
 
+      - name: Setup Gradle cache
+        uses: gradle/actions/setup-gradle@v4
+
+      - name: Configure Gradle Maven Central mirror (avoid HTTP 429 rate limits)
+        run: |
+          mkdir -p "${HOME}/.gradle/init.d"
+          cat <<'EOF' > "${HOME}/.gradle/init.d/maven-mirror.gradle"
+          def mirrorUrl = "https://maven-central.storage-download.googleapis.com/maven2/"
+
+          def prependGoogleMirror = { repoHandler ->
+              if (repoHandler == null || repoHandler.isEmpty()) return
+              def hasMirror = repoHandler.any { repo ->
+                  repo instanceof org.gradle.api.artifacts.repositories.MavenArtifactRepository &&
+                      (repo.url?.toString() ?: "").startsWith(mirrorUrl)
+              }
+              if (!hasMirror) {
+                  def mirrorRepo = repoHandler.maven {
+                      name = "GoogleMavenCentralMirror"
+                      url = java.net.URI.create(mirrorUrl)
+                  }
+                  repoHandler.remove(mirrorRepo)
+                  repoHandler.addFirst(mirrorRepo)
+              }
+          }
+
+          gradle.settingsEvaluated { settings ->
+              def pmRepos = settings.pluginManagement.repositories
+              if (pmRepos.isEmpty()) {
+                  pmRepos.maven {
+                      name = "GoogleMavenCentralMirror"
+                      url = java.net.URI.create(mirrorUrl)
+                  }
+                  pmRepos.gradlePluginPortal()
+                  pmRepos.google()
+              } else {
+                  prependGoogleMirror(pmRepos)
+              }
+
+              def drmRepos = settings.dependencyResolutionManagement.repositories
+              if (!drmRepos.isEmpty()) {
+                  prependGoogleMirror(drmRepos)
+              }
+          }
+
+          gradle.beforeProject { project ->
+              project.buildscript.repositories.maven {
+                  name = "GoogleMavenCentralMirror"
+                  url = java.net.URI.create(mirrorUrl)
+              }
+          }
+
+          gradle.afterProject { project ->
+              try {
+                  prependGoogleMirror(project.repositories)
+              } catch (Exception ignored) {
+                  // Respect FAIL_ON_PROJECT_REPOS if configured by settings
+              }
+          }
+          EOF
+
       - name: Setup Android SDK, NDK, and Build Tools
         run: |
           set -euo pipefail
@@ -87,7 +147,18 @@ jobs:
           node scripts/patch-android-project.mjs
 
       - name: Build Tauri Android ARM64 APK
-        run: npm run tauri:build:android
+        run: |
+          set -euo pipefail
+          for attempt in 1 2 3; do
+            if npm run tauri:build:android; then
+              exit 0
+            fi
+            if [ "$attempt" -lt 3 ]; then
+              echo "Android APK build attempt ${attempt} failed (possible transient Gradle/Maven network or 429 error); retrying in 15s..."
+              sleep 15
+            fi
+          done
+          exit 1
 
       - name: Align and Sign Android APK
         env:

@@ -86,7 +86,7 @@ export const OnboardingView: React.FC<OnboardingViewProps> = ({ onComplete }) =>
   const activePreset = EMAIL_PROVIDER_PRESETS[provider];
 
   return (
-    <div className="h-[100dvh] md:h-auto md:min-h-[100dvh] w-full bg-light-surface-container-lowest md:bg-light-surface flex flex-col md:items-center md:justify-center md:px-gutter-xl md:py-gutter-xl md:gap-gutter-lg overflow-hidden md:overflow-visible">
+    <div className="h-full md:h-auto md:min-h-full w-full bg-light-surface-container-lowest md:bg-light-surface flex flex-col md:items-center md:justify-center md:px-gutter-xl md:py-gutter-xl md:gap-gutter-lg overflow-hidden md:overflow-visible">
       {/* Brand Top Row (Sticky safe-area header on mobile, floating top row on desktop) */}
       <header className="shrink-0 w-full md:max-w-2xl flex items-center justify-between gap-2 px-4 pt-[calc(0.5rem+env(safe-area-inset-top,0px))] pb-2.5 md:p-0 border-b border-light-surface-container-high md:border-b-0 bg-light-surface-container-lowest md:bg-transparent">
         <div className="flex items-center gap-gutter-sm min-w-0">

@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { AppHeader } from './components/AppHeader';
+import { DesktopTitleBar, isDesktopFramelessEnv } from './components/DesktopTitleBar';
 import { MobileBottomNav } from './components/MobileBottomNav';
 import {
   ANDROID_EXIT_DOUBLE_BACK_WINDOW_MS,
@@ -1453,6 +1454,8 @@ export default function App() {
     setActiveRoute('inbox');
   };
 
+  const showDesktopTitleBar = isDesktopFramelessEnv();
+
   if (activeRoute === 'compose') {
     const prefillAccountId =
       composePrefill?.accountId && accounts.some((a) => a.id === composePrefill.accountId)
@@ -1462,21 +1465,24 @@ export default function App() {
       prefillAccountId || resolveComposeAccountId(selectedAccountId, accounts);
     const composeAccount = accounts.find((a) => a.id === composeAccountId) || defaultAccount;
     return (
-      <div className={`h-[100dvh] w-full ${MOBILE_TOUCH_LAYOUT_CLASS}`}>
-        <ComposeView
-          profile={profile}
-          senderEmail={composeAccount?.email || profile.primaryEmail}
-          accounts={accounts}
-          initialAccountId={composeAccountId}
-          activeLlm={activeLlm}
-          contacts={mergedContacts}
-          prefill={composePrefill}
-          onBackToInbox={() => setActiveRoute('inbox')}
-          onSendEmail={handleSendFullEmail}
-          onScheduleEmail={handleScheduleEmail}
-          onSaveDraft={handleSaveDraft}
-          onDeleteDraft={handleDeleteDraft}
-        />
+      <div className={`h-[100dvh] w-full flex flex-col overflow-hidden bg-light-surface ${MOBILE_TOUCH_LAYOUT_CLASS}`}>
+        <DesktopTitleBar subtitle="写邮件" />
+        <div className="flex-1 min-h-0 w-full">
+          <ComposeView
+            profile={profile}
+            senderEmail={composeAccount?.email || profile.primaryEmail}
+            accounts={accounts}
+            initialAccountId={composeAccountId}
+            activeLlm={activeLlm}
+            contacts={mergedContacts}
+            prefill={composePrefill}
+            onBackToInbox={() => setActiveRoute('inbox')}
+            onSendEmail={handleSendFullEmail}
+            onScheduleEmail={handleScheduleEmail}
+            onSaveDraft={handleSaveDraft}
+            onDeleteDraft={handleDeleteDraft}
+          />
+        </div>
       </div>
     );
   }
@@ -1500,7 +1506,12 @@ export default function App() {
 
   if (activeRoute === 'account') {
     return (
-      <div className={`w-full ${MOBILE_TOUCH_LAYOUT_CLASS}`}>
+      <div className={`min-h-[100dvh] w-full flex flex-col bg-light-surface ${MOBILE_TOUCH_LAYOUT_CLASS}`}>
+        {showDesktopTitleBar && (
+          <div className="sticky top-0 z-40">
+            <DesktopTitleBar subtitle="账户与外观" />
+          </div>
+        )}
         <AccountSettingsView
           profile={profile}
           accounts={accounts}
@@ -1529,7 +1540,12 @@ export default function App() {
 
   if (activeRoute === 'system-settings') {
     return (
-      <div className={`w-full ${MOBILE_TOUCH_LAYOUT_CLASS}`}>
+      <div className={`min-h-[100dvh] w-full flex flex-col bg-light-surface ${MOBILE_TOUCH_LAYOUT_CLASS}`}>
+        {showDesktopTitleBar && (
+          <div className="sticky top-0 z-40">
+            <DesktopTitleBar subtitle="系统设置" />
+          </div>
+        )}
         <SystemSettingsView
           emails={emails}
           imapFolders={imapFolders}
@@ -1617,15 +1633,22 @@ export default function App() {
 
   if (activeRoute === 'onboarding') {
     return (
-      <div className={`min-h-[100dvh] w-full ${MOBILE_TOUCH_LAYOUT_CLASS}`}>
-        <OnboardingView
-          onComplete={async (config) => {
-            if (config) {
-              await handleAddAccount(config);
-            }
-            setActiveRoute('inbox');
-          }}
-        />
+      <div className={`h-[100dvh] md:h-auto md:min-h-[100dvh] w-full flex flex-col bg-light-surface ${MOBILE_TOUCH_LAYOUT_CLASS}`}>
+        {showDesktopTitleBar && (
+          <div className="sticky top-0 z-40">
+            <DesktopTitleBar subtitle="初次配置" />
+          </div>
+        )}
+        <div className="flex-1 min-h-0 w-full flex flex-col">
+          <OnboardingView
+            onComplete={async (config) => {
+              if (config) {
+                await handleAddAccount(config);
+              }
+              setActiveRoute('inbox');
+            }}
+          />
+        </div>
       </div>
     );
   }
@@ -1640,18 +1663,34 @@ export default function App() {
   const isSplitPaneRoute =
     activeRoute === 'inbox' || activeRoute === 'drafts' || activeRoute === 'contacts';
 
+  const desktopTitleSubtitle =
+    activeRoute === 'contacts' ? '联系人' : activeRoute === 'drafts' ? '草稿箱' : undefined;
+
   return (
     <div
       className={
         isSplitPaneRoute
-          ? `${MOBILE_TOUCH_LAYOUT_CLASS} h-[100dvh] w-full overflow-hidden bg-light-surface flex flex-col ${
-              mobileDetailOpen
-                ? 'p-0 md:px-6 md:py-4 gap-0 md:gap-4'
-                : 'px-3 pt-[calc(0.625rem+env(safe-area-inset-top,0px))] pb-0 md:px-6 md:py-4 gap-2.5 md:gap-4'
-            }`
-          : `${MOBILE_TOUCH_LAYOUT_CLASS} min-h-[100dvh] w-full bg-light-surface flex flex-col px-3 pt-[calc(0.75rem+env(safe-area-inset-top,0px))] pb-3 md:px-6 md:py-4 gap-4 md:gap-5`
+          ? `${MOBILE_TOUCH_LAYOUT_CLASS} h-[100dvh] w-full overflow-hidden bg-light-surface flex flex-col`
+          : `${MOBILE_TOUCH_LAYOUT_CLASS} min-h-[100dvh] w-full bg-light-surface flex flex-col`
       }
     >
+      <DesktopTitleBar subtitle={desktopTitleSubtitle} />
+
+      <div
+        className={
+          isSplitPaneRoute
+            ? `flex-1 min-h-0 w-full flex flex-col ${
+                mobileDetailOpen
+                  ? `p-0 md:px-6 ${showDesktopTitleBar ? 'md:pt-1 md:pb-4' : 'md:py-4'} gap-0 md:gap-4`
+                  : `px-3 pt-[calc(0.625rem+env(safe-area-inset-top,0px))] pb-0 md:px-6 ${
+                      showDesktopTitleBar ? 'md:pt-1 md:pb-4' : 'md:py-4'
+                    } gap-2.5 md:gap-4`
+              }`
+            : `flex-1 w-full flex flex-col px-3 pt-[calc(0.75rem+env(safe-area-inset-top,0px))] pb-3 md:px-6 ${
+                showDesktopTitleBar ? 'md:pt-1 md:pb-4' : 'md:py-4'
+              } gap-4 md:gap-5`
+        }
+      >
       <div className={mobileDetailOpen ? 'hidden md:block shrink-0' : 'shrink-0'}>
         <AppHeader
           activeRoute={activeRoute}
@@ -1922,6 +1961,7 @@ export default function App() {
           再按一次返回桌面
         </div>
       )}
+      </div>
     </div>
   );
 }
