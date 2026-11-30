@@ -1244,7 +1244,7 @@ export const MainInboxView: React.FC<MainInboxViewProps> = ({
                       targetId: item.id,
                     });
                   }}
-                  className="relative overflow-hidden rounded-lg touch-pan-y select-none md:select-auto"
+                  className="relative shrink-0 overflow-hidden rounded-lg touch-pan-y select-none md:select-auto"
                 >
                   {isRowSwiping && (
                     <div
