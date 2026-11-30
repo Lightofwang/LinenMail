@@ -1,4 +1,5 @@
 import React, { useMemo, useState } from 'react';
+import { ResponsiveFormSheet } from '../components/ResponsiveFormSheet';
 import { SwitchToggle } from '../components/SwitchToggle';
 import { mailService, matchesFilterRule } from '../services/mailService';
 import {
@@ -1279,753 +1280,685 @@ export const SystemSettingsView: React.FC<SystemSettingsViewProps> = ({
         </div>
       </main>
 
-      {/* Auto-Filter Rule Builder Modal */}
-      {ruleModalOpen && (
-        <div
-          className="fixed inset-0 z-50 flex items-center justify-center bg-light-scrim/35 p-gutter-lg overflow-y-auto"
-          role="dialog"
-          aria-modal="true"
-          aria-labelledby="rule-modal-title"
-          onClick={() => setRuleModalOpen(false)}
-        >
-          <div
-            onClick={(e) => e.stopPropagation()}
-            className="w-full max-w-3xl bg-light-surface-container-lowest rounded-xl p-gutter-xl shadow-[0_24px_60px_-12px_rgba(35,25,20,0.22)] flex flex-col gap-gutter-lg"
-          >
-            <div className="flex items-center justify-between gap-gutter-md">
-              <div className="flex flex-col gap-gutter-xs">
-                <h2 id="rule-modal-title" className="font-headline text-headline-md text-light-on-surface">
-                  {editingRuleId ? '编辑自动过滤规则' : '新建自动过滤规则'}
-                </h2>
-                <p className="font-body text-body-sm text-light-on-surface-variant">
-                  设置匹配条件与自动处理动作，新邮件到达时将按规则自动放入文件夹、打标签、标记已读或静默归档。
-                </p>
-              </div>
+      {/* Auto-Filter Rule Builder — Full-Screen Subpage on Mobile APP, Centered Modal on Desktop */}
+      <ResponsiveFormSheet
+        open={ruleModalOpen}
+        onClose={() => setRuleModalOpen(false)}
+        title={editingRuleId ? '编辑自动过滤规则' : '新建自动过滤规则'}
+        titleId="rule-modal-title"
+        subtitle="设置匹配条件与自动处理动作，新邮件到达时将按规则自动放入文件夹、打标签、标记已读或静默归档。"
+        maxWidthClass="md:max-w-3xl"
+        footer={
+          <div className="flex flex-col md:flex-row md:items-center md:justify-between gap-3">
+            <label className="inline-flex items-center gap-gutter-sm cursor-pointer">
+              <input
+                type="checkbox"
+                checked={applyExistingCheck}
+                onChange={(e) => setApplyExistingCheck(e.target.checked)}
+                className="rounded border-light-outline-variant accent-light-primary shrink-0"
+              />
+              <span className="font-body text-body-sm text-light-on-surface-variant tabular-nums">
+                立即应用到现有 {liveMatchCount} 封匹配邮件
+              </span>
+            </label>
+
+            <div className="flex items-center gap-gutter-sm shrink-0">
               <button
                 type="button"
-                aria-label="关闭弹窗"
+                disabled={savingRule}
                 onClick={() => setRuleModalOpen(false)}
-                className="inline-flex items-center justify-center w-9 h-9 rounded-full text-light-on-surface-variant hover:bg-light-surface-container hover:text-light-on-surface transition-colors duration-state-change cursor-pointer"
-              >
-                <span className="material-symbols-outlined text-title-lg" aria-hidden="true">
-                  close
-                </span>
-              </button>
-            </div>
-
-            <label className="flex flex-col gap-gutter-xs">
-              <span className="font-label text-label-md text-light-on-surface-variant">
-                规则名称
-              </span>
-              <input
-                type="text"
-                value={ruleName}
-                onChange={(e) => setRuleName(e.target.value)}
-                placeholder="例如：财务发票自动归类 / 验证码自动已读归档"
-                className="w-full px-gutter-md py-gutter-sm rounded-lg bg-light-surface-container-low border-0 font-body text-body-md text-light-on-surface focus:ring-1 focus:ring-light-primary focus:outline-none"
-              />
-            </label>
-
-            {/* Conditions */}
-            <div className="flex flex-col gap-gutter-sm">
-              <div className="flex flex-wrap items-center justify-between gap-2">
-                <span className="font-title text-title-md text-light-on-surface">
-                  1. 当邮件满足以下条件时
-                </span>
-                <div
-                  className="flex flex-wrap items-center gap-gutter-xs bg-light-surface-container-low p-gutter-xs rounded-full"
-                  role="group"
-                  aria-label="条件逻辑关系"
-                >
-                  {(
-                    [
-                      { id: 'AND', label: '满足全部 (AND)' },
-                      { id: 'OR', label: '满足任意 (OR)' },
-                    ] as const
-                  ).map((mode) => (
-                    <button
-                      key={mode.id}
-                      type="button"
-                      onClick={() => setLogicMode(mode.id)}
-                      className={`px-3 sm:px-gutter-md py-gutter-xs rounded-full font-label text-label-sm sm:text-label-md whitespace-nowrap transition-colors duration-state-change cursor-pointer ${
-                        logicMode === mode.id
-                          ? 'bg-light-surface-container-lowest text-light-on-surface shadow-sm'
-                          : 'text-light-on-surface-variant hover:text-light-on-surface'
-                      }`}
-                    >
-                      {mode.label}
-                    </button>
-                  ))}
-                </div>
-              </div>
-
-              <div className="flex flex-col gap-gutter-xs">
-                {conditions.map((c, idx) => (
-                  <div
-                    key={idx}
-                    className="flex flex-wrap sm:flex-nowrap items-center gap-2 bg-light-surface-container-low/70 p-2 rounded-xl"
-                  >
-                    <select
-                      value={c.field}
-                      onChange={(e) => {
-                        const val = e.target.value as FilterCondition['field'];
-                        setConditions((prev) =>
-                          prev.map((item, i) => (i === idx ? { ...item, field: val } : item))
-                        );
-                      }}
-                      className="px-gutter-sm sm:px-gutter-md py-gutter-xs rounded-lg bg-light-surface-container-lowest border-0 font-label text-label-md text-light-on-surface focus:ring-1 focus:ring-light-primary focus:outline-none"
-                    >
-                      <option value="发件人">发件人</option>
-                      <option value="收件人">收件人</option>
-                      <option value="主题">主题</option>
-                      <option value="正文">正文</option>
-                    </select>
-
-                    <select
-                      value={c.op}
-                      onChange={(e) => {
-                        const val = e.target.value as FilterCondition['op'];
-                        setConditions((prev) =>
-                          prev.map((item, i) => (i === idx ? { ...item, op: val } : item))
-                        );
-                      }}
-                      className="px-gutter-sm sm:px-gutter-md py-gutter-xs rounded-lg bg-light-surface-container-lowest border-0 font-label text-label-md text-light-on-surface focus:ring-1 focus:ring-light-primary focus:outline-none"
-                    >
-                      <option value="包含">包含</option>
-                      <option value="不包含">不包含</option>
-                      <option value="完全等于">完全等于</option>
-                    </select>
-
-                    <input
-                      type="text"
-                      value={c.value}
-                      onChange={(e) => {
-                        const val = e.target.value;
-                        setConditions((prev) =>
-                          prev.map((item, i) => (i === idx ? { ...item, value: val } : item))
-                        );
-                      }}
-                      placeholder="输入匹配关键词或邮箱..."
-                      className="min-w-[140px] flex-1 px-gutter-md py-gutter-xs rounded-lg bg-light-surface-container-lowest border-0 font-body text-body-md text-light-on-surface focus:ring-1 focus:ring-light-primary focus:outline-none"
-                    />
-
-                    <button
-                      type="button"
-                      aria-label="移除条件"
-                      onClick={() => {
-                        if (conditions.length > 1) {
-                          setConditions((prev) => prev.filter((_, i) => i !== idx));
-                        }
-                      }}
-                      className="w-8 h-8 rounded-full inline-flex items-center justify-center text-light-on-surface-variant hover:bg-light-surface-container hover:text-light-on-surface transition-colors duration-state-change shrink-0 cursor-pointer"
-                    >
-                      <span className="material-symbols-outlined text-title-md" aria-hidden="true">
-                        close
-                      </span>
-                    </button>
-                  </div>
-                ))}
-              </div>
-
-              <div className="flex items-center justify-between pt-gutter-xs">
-                <button
-                  type="button"
-                  onClick={() =>
-                    setConditions((prev) => [...prev, { field: '主题', op: '包含', value: '' }])
-                  }
-                  className="inline-flex items-center gap-gutter-xs px-gutter-md py-gutter-xs rounded-full bg-light-surface-container-low text-light-on-surface hover:bg-light-surface-container font-label text-label-md transition-colors duration-state-change cursor-pointer"
-                >
-                  <span className="material-symbols-outlined text-title-md" aria-hidden="true">
-                    add
-                  </span>
-                  <span>添加条件</span>
-                </button>
-
-                <label className="inline-flex items-center gap-gutter-sm cursor-pointer">
-                  <input
-                    type="checkbox"
-                    checked={hasAttachmentCheck}
-                    onChange={(e) => setHasAttachmentCheck(e.target.checked)}
-                    className="rounded border-light-outline-variant accent-light-primary"
-                  />
-                  <span className="font-body text-body-sm text-light-on-surface">
-                    仅对包含附件的邮件生效
-                  </span>
-                </label>
-              </div>
-            </div>
-
-            {/* Actions */}
-            <div className="flex flex-col gap-gutter-sm">
-              <span className="font-title text-title-md text-light-on-surface">
-                2. 自动执行以下动作
-              </span>
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-gutter-sm">
-                {/* Direct Move to Folder Action */}
-                <div className="sm:col-span-2 flex flex-wrap items-center justify-between gap-gutter-sm p-gutter-md rounded-xl bg-light-surface-container-low/80">
-                  <label className="flex items-center gap-gutter-sm cursor-pointer">
-                    <input
-                      type="checkbox"
-                      checked={actionFolderCheck}
-                      disabled={selectableFolders.length === 0}
-                      onChange={(e) => {
-                        const checked = e.target.checked;
-                        setActionFolderCheck(checked);
-                        if (checked) {
-                          setActionArchiveCheck(false);
-                          if (!actionFolderKey && selectableFolders[0]) {
-                            setActionFolderKey(selectableFolders[0].folderKey);
-                          }
-                        }
-                      }}
-                      className="rounded border-light-outline-variant accent-light-primary disabled:opacity-50"
-                    />
-                    <div className="flex flex-col">
-                      <span className="font-body text-body-md text-light-on-surface">
-                        直接放入文件夹
-                      </span>
-                      <span className="font-body text-body-sm text-light-on-surface-variant">
-                        {selectableFolders.length > 0
-                          ? '匹配邮件将跳过收件箱，直接移入所选邮箱文件夹（同步到服务器）'
-                          : '暂无可用文件夹，请先在收件箱文件夹条点击「新建文件夹」或「刷新」'}
-                      </span>
-                    </div>
-                  </label>
-
-                  {(selectableFolders.length > 0 || (actionFolderKey && editingFallbackFolderName)) && (
-                    <select
-                      aria-label="选择目标文件夹"
-                      value={actionFolderKey}
-                      onChange={(e) => {
-                        setActionFolderKey(e.target.value);
-                        if (e.target.value) {
-                          setActionFolderCheck(true);
-                          setActionArchiveCheck(false);
-                        }
-                      }}
-                      className="w-full sm:w-auto sm:min-w-[180px] sm:max-w-[260px] px-gutter-md py-gutter-xs rounded-lg bg-light-surface-container-lowest border-0 font-label text-label-md text-light-on-surface focus:ring-1 focus:ring-light-primary focus:outline-none cursor-pointer"
-                    >
-                      {actionFolderKey &&
-                        !selectableFolders.some((f) => f.folderKey === actionFolderKey) && (
-                          <option value={actionFolderKey}>
-                            {editingFallbackFolderName || '已选文件夹'}
-                          </option>
-                        )}
-                      {selectableFolders.map((f) => (
-                        <option key={f.id} value={f.folderKey}>
-                          {f.displayName}
-                          {hasMultipleAccounts && f.accountEmail ? ` (${f.accountEmail})` : ''}
-                        </option>
-                      ))}
-                    </select>
-                  )}
-                </div>
-
-                <div className="flex flex-col gap-2 p-gutter-md rounded-xl bg-light-surface-container-low/80">
-                  <label className="flex items-center justify-between gap-gutter-sm cursor-pointer">
-                    <div className="flex items-center gap-gutter-sm">
-                      <input
-                        type="checkbox"
-                        checked={actionTagCheck}
-                        onChange={(e) => setActionTagCheck(e.target.checked)}
-                        className="rounded border-light-outline-variant accent-light-primary"
-                      />
-                      <span className="font-body text-body-md text-light-on-surface">添加标签</span>
-                    </div>
-                    <input
-                      type="text"
-                      value={actionTagValue}
-                      onChange={(e) => {
-                        setActionTagValue(e.target.value);
-                        if (e.target.value.trim()) setActionTagCheck(true);
-                      }}
-                      placeholder="输入或选标签"
-                      className="w-32 px-gutter-sm py-1 rounded-full bg-light-surface-container-lowest border-0 font-label text-label-md text-light-on-surface placeholder:text-light-on-surface-variant focus:ring-1 focus:ring-light-primary focus:outline-none"
-                    />
-                  </label>
-                  {labels.length > 0 && (
-                    <div className="flex flex-wrap gap-1 pt-0.5">
-                      {labels.slice(0, 6).map((lbl) => (
-                        <button
-                          key={lbl.id}
-                          type="button"
-                          onClick={() => {
-                            setActionTagCheck(true);
-                            setActionTagValue(lbl.name);
-                          }}
-                          className={`px-2 py-0.5 rounded-full font-label text-label-sm transition-colors cursor-pointer ${
-                            actionTagCheck && actionTagValue === lbl.name
-                              ? 'bg-light-primary text-light-on-primary'
-                              : 'bg-light-surface-container-lowest text-light-on-surface-variant hover:text-light-on-surface'
-                          }`}
-                        >
-                          {lbl.name}
-                        </button>
-                      ))}
-                    </div>
-                  )}
-                </div>
-
-                <label className="flex items-center gap-gutter-sm p-gutter-md rounded-xl bg-light-surface-container-low/80 cursor-pointer hover:bg-light-surface-container-low">
-                  <input
-                    type="checkbox"
-                    checked={actionArchiveCheck}
-                    onChange={(e) => {
-                      const checked = e.target.checked;
-                      setActionArchiveCheck(checked);
-                      if (checked) setActionFolderCheck(false);
-                    }}
-                    className="rounded border-light-outline-variant accent-light-primary"
-                  />
-                  <span className="font-body text-body-md text-light-on-surface">
-                    跳过收件箱（直接归档）
-                  </span>
-                </label>
-
-                <label className="flex items-center gap-gutter-sm p-gutter-md rounded-xl bg-light-surface-container-low/80 cursor-pointer hover:bg-light-surface-container-low">
-                  <input
-                    type="checkbox"
-                    checked={actionReadCheck}
-                    onChange={(e) => setActionReadCheck(e.target.checked)}
-                    className="rounded border-light-outline-variant accent-light-primary"
-                  />
-                  <span className="font-body text-body-md text-light-on-surface">
-                    自动标记为已读
-                  </span>
-                </label>
-
-                <label className="flex items-center gap-gutter-sm p-gutter-md rounded-xl bg-light-surface-container-low/80 cursor-pointer hover:bg-light-surface-container-low">
-                  <input
-                    type="checkbox"
-                    checked={actionStarCheck}
-                    onChange={(e) => setActionStarCheck(e.target.checked)}
-                    className="rounded border-light-outline-variant accent-light-primary"
-                  />
-                  <span className="font-body text-body-md text-light-on-surface">
-                    星标重点标记
-                  </span>
-                </label>
-              </div>
-            </div>
-
-            {/* Live Summary */}
-            <div className="bg-light-secondary-container/40 rounded-lg px-gutter-md py-gutter-sm flex items-center justify-between gap-gutter-md">
-              <p className="font-body text-body-sm text-light-on-surface text-pretty">
-                {liveRuleSummary}
-              </p>
-              <span className="font-mono text-mono-sm text-light-secondary tabular-nums shrink-0">
-                预计命中 {liveMatchCount} 封
-              </span>
-            </div>
-
-            {ruleFormError && (
-              <p className="font-body text-body-sm text-light-error px-gutter-sm">
-                {ruleFormError}
-              </p>
-            )}
-
-            <div className="flex flex-wrap items-center justify-between gap-gutter-md pt-gutter-xs">
-              <label className="inline-flex items-center gap-gutter-sm cursor-pointer">
-                <input
-                  type="checkbox"
-                  checked={applyExistingCheck}
-                  onChange={(e) => setApplyExistingCheck(e.target.checked)}
-                  className="rounded border-light-outline-variant accent-light-primary"
-                />
-                <span className="font-body text-body-sm text-light-on-surface-variant tabular-nums">
-                  立即应用到现有 {liveMatchCount} 封匹配邮件
-                </span>
-              </label>
-
-              <div className="flex items-center gap-gutter-sm shrink-0">
-                <button
-                  type="button"
-                  disabled={savingRule}
-                  onClick={() => setRuleModalOpen(false)}
-                  className="inline-flex items-center justify-center px-gutter-md py-gutter-sm rounded-full bg-light-surface-container-low text-light-on-surface hover:bg-light-surface-container font-label text-label-lg transition-colors duration-state-change cursor-pointer disabled:opacity-60"
-                >
-                  取消
-                </button>
-                <button
-                  type="button"
-                  disabled={savingRule}
-                  onClick={() => void handleSaveRule()}
-                  className="inline-flex items-center justify-center gap-gutter-xs px-gutter-lg py-gutter-sm rounded-full bg-light-primary text-light-on-primary hover:bg-light-primary-container transition-colors duration-state-change cursor-pointer disabled:opacity-60"
-                >
-                  <span
-                    className={`material-symbols-outlined text-title-md ${
-                      savingRule ? 'animate-spin' : ''
-                    }`}
-                    aria-hidden="true"
-                  >
-                    {savingRule ? 'progress_activity' : 'check'}
-                  </span>
-                  <span className="font-label text-label-lg">
-                    {savingRule
-                      ? '正在保存...'
-                      : editingRuleId
-                      ? applyExistingCheck
-                        ? '保存并立即生效'
-                        : '保存修改'
-                      : '保存并启用规则'}
-                  </span>
-                </button>
-              </div>
-            </div>
-          </div>
-        </div>
-      )}
-
-      {/* New / Edit Personal Label Modal */}
-      {labelModalOpen && (
-        <div
-          className="fixed inset-0 z-50 flex items-center justify-center bg-light-scrim/30 p-gutter-lg"
-          role="dialog"
-          aria-modal="true"
-          aria-labelledby="label-modal-title"
-          onClick={() => setLabelModalOpen(false)}
-        >
-          <div
-            onClick={(e) => e.stopPropagation()}
-            className="w-full max-w-md bg-light-surface-container-lowest rounded-xl p-gutter-xl shadow-[0_24px_60px_-12px_rgba(35,25,20,0.18)] flex flex-col gap-gutter-md"
-          >
-            <div className="flex items-center justify-between">
-              <h2 id="label-modal-title" className="font-headline text-headline-md text-light-on-surface">
-                {editingLabelId ? '编辑标签名称' : '新建个人标签'}
-              </h2>
-              <button
-                type="button"
-                aria-label="关闭弹窗"
-                onClick={() => setLabelModalOpen(false)}
-                className="inline-flex items-center justify-center w-9 h-9 rounded-full text-light-on-surface-variant hover:bg-light-surface-container cursor-pointer"
-              >
-                <span className="material-symbols-outlined text-title-lg" aria-hidden="true">
-                  close
-                </span>
-              </button>
-            </div>
-            <label className="flex flex-col gap-gutter-xs">
-              <span className="font-label text-label-md text-light-on-surface-variant">标签名称</span>
-              <input
-                type="text"
-                value={labelNameInput}
-                onChange={(e) => setLabelNameInput(e.target.value)}
-                onKeyDown={(e) => {
-                  if (e.key === 'Enter') {
-                    e.preventDefault();
-                    handleSaveLabel();
-                  }
-                }}
-                placeholder="例如：重要合同"
-                className="w-full px-gutter-md py-gutter-sm rounded-md bg-light-surface-container-low border-0 font-body text-body-md text-light-on-surface placeholder:text-light-on-surface-variant focus:ring-1 focus:ring-light-primary focus:outline-none"
-              />
-            </label>
-            <div className="flex items-center justify-end gap-gutter-sm pt-gutter-sm">
-              <button
-                type="button"
-                onClick={() => setLabelModalOpen(false)}
-                className="px-gutter-md py-gutter-sm rounded-full bg-light-surface-container-low text-light-on-surface hover:bg-light-surface-container font-label text-label-lg cursor-pointer"
+                className="hidden md:inline-flex items-center justify-center px-gutter-md py-gutter-sm rounded-full bg-light-surface-container-low text-light-on-surface hover:bg-light-surface-container font-label text-label-lg transition-colors duration-state-change cursor-pointer disabled:opacity-60"
               >
                 取消
               </button>
               <button
                 type="button"
-                onClick={handleSaveLabel}
-                className="px-gutter-lg py-gutter-sm rounded-full bg-light-primary text-light-on-primary hover:bg-light-primary-container font-label text-label-lg cursor-pointer"
+                disabled={savingRule}
+                onClick={() => void handleSaveRule()}
+                className="w-full md:w-auto inline-flex items-center justify-center gap-gutter-xs px-gutter-lg py-gutter-sm rounded-full bg-light-primary text-light-on-primary hover:bg-light-primary-container transition-colors duration-state-change cursor-pointer disabled:opacity-60"
               >
-                保存标签
+                <span
+                  className={`material-symbols-outlined text-title-md ${
+                    savingRule ? 'animate-spin' : ''
+                  }`}
+                  aria-hidden="true"
+                >
+                  {savingRule ? 'progress_activity' : 'check'}
+                </span>
+                <span className="font-label text-label-lg">
+                  {savingRule
+                    ? '正在保存...'
+                    : editingRuleId
+                    ? applyExistingCheck
+                      ? '保存并立即生效'
+                      : '保存修改'
+                    : '保存并启用规则'}
+                </span>
               </button>
             </div>
           </div>
-        </div>
-      )}
+        }
+      >
+        <label className="flex flex-col gap-gutter-xs">
+          <span className="font-label text-label-md text-light-on-surface-variant">
+            规则名称
+          </span>
+          <input
+            type="text"
+            value={ruleName}
+            onChange={(e) => setRuleName(e.target.value)}
+            placeholder="例如：财务发票自动归类 / 验证码自动已读归档"
+            className="w-full px-gutter-md py-gutter-sm rounded-lg bg-light-surface-container-low border-0 font-body text-body-md text-light-on-surface focus:ring-1 focus:ring-light-primary focus:outline-none"
+          />
+        </label>
 
-      {/* Custom OpenAI-Compatible LLM Modal */}
-      {llmModalOpen && (
-        <div
-          className="fixed inset-0 z-50 flex items-center justify-center bg-light-scrim/35 p-gutter-lg overflow-y-auto"
-          role="dialog"
-          aria-modal="true"
-          aria-labelledby="llm-modal-title"
-          onClick={() => setLlmModalOpen(false)}
-        >
-          <div
-            onClick={(e) => e.stopPropagation()}
-            className="w-full max-w-3xl bg-light-surface-container-lowest rounded-xl p-gutter-xl shadow-[0_24px_60px_-12px_rgba(35,25,20,0.22)] flex flex-col gap-gutter-lg"
-          >
-            {/* Modal Header */}
-            <div className="flex items-center justify-between gap-gutter-md">
-              <div className="flex flex-col gap-gutter-xs">
-                <div className="flex items-center gap-gutter-sm">
-                  <h2 id="llm-modal-title" className="font-headline text-headline-md text-light-on-surface">
-                    添加自定义大模型
-                  </h2>
-                  <span className="font-mono text-mono-sm text-light-secondary">
-                    OpenAI / Claude 协议
-                  </span>
-                </div>
-                <p className="font-body text-body-sm text-light-on-surface-variant">
-                  支持接入 OpenAI (/v1/chat/completions) 或 Anthropic Claude (/v1/messages) 协议的大模型与自定义中转网关，用于收件箱翻译与写信一键美化。
-                </p>
-              </div>
-              <button
-                type="button"
-                aria-label="关闭弹窗"
-                onClick={() => setLlmModalOpen(false)}
-                className="inline-flex items-center justify-center w-9 h-9 rounded-full text-light-on-surface-variant hover:bg-light-surface-container hover:text-light-on-surface transition-colors duration-state-change shrink-0 cursor-pointer"
+        {/* Conditions */}
+        <div className="flex flex-col gap-gutter-sm">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <span className="font-title text-title-md text-light-on-surface">
+              1. 当邮件满足以下条件时
+            </span>
+            <div
+              className="flex items-center gap-gutter-xs bg-light-surface-container-low p-gutter-xs rounded-full w-full sm:w-auto"
+              role="group"
+              aria-label="条件逻辑关系"
+            >
+              {(
+                [
+                  { id: 'AND', label: '满足全部 (AND)' },
+                  { id: 'OR', label: '满足任意 (OR)' },
+                ] as const
+              ).map((mode) => (
+                <button
+                  key={mode.id}
+                  type="button"
+                  onClick={() => setLogicMode(mode.id)}
+                  className={`flex-1 sm:flex-initial text-center px-3 sm:px-gutter-md py-gutter-xs rounded-full font-label text-label-sm sm:text-label-md whitespace-nowrap transition-colors duration-state-change cursor-pointer ${
+                    logicMode === mode.id
+                      ? 'bg-light-surface-container-lowest text-light-on-surface shadow-sm'
+                      : 'text-light-on-surface-variant hover:text-light-on-surface'
+                  }`}
+                >
+                  {mode.label}
+                </button>
+              ))}
+            </div>
+          </div>
+
+          <div className="flex flex-col gap-2">
+            {conditions.map((c, idx) => (
+              <div
+                key={idx}
+                className="flex flex-col sm:flex-row sm:items-center gap-2 bg-light-surface-container-low/70 p-2.5 sm:p-2 rounded-xl"
               >
-                <span className="material-symbols-outlined text-title-lg" aria-hidden="true">
-                  close
-                </span>
-              </button>
-            </div>
+                <div className="flex items-center gap-2 sm:contents">
+                  <select
+                    value={c.field}
+                    onChange={(e) => {
+                      const val = e.target.value as FilterCondition['field'];
+                      setConditions((prev) =>
+                        prev.map((item, i) => (i === idx ? { ...item, field: val } : item))
+                      );
+                    }}
+                    className="flex-1 sm:flex-initial px-gutter-sm sm:px-gutter-md py-gutter-xs rounded-lg bg-light-surface-container-lowest border-0 font-label text-label-md text-light-on-surface focus:ring-1 focus:ring-light-primary focus:outline-none"
+                  >
+                    <option value="发件人">发件人</option>
+                    <option value="收件人">收件人</option>
+                    <option value="主题">主题</option>
+                    <option value="正文">正文</option>
+                  </select>
 
-            {/* Quick Provider Presets */}
-            <div className="flex flex-col gap-gutter-xs">
-              <span className="font-label text-label-md text-light-on-surface-variant">
-                快速填充常用服务商模板
-              </span>
-              <div className="flex flex-wrap items-center gap-gutter-xs" role="group" aria-label="模型服务商模板">
-                {(Object.keys(LLM_PRESETS) as (keyof typeof LLM_PRESETS)[]).map((key) => {
-                  const active = activePreset === key;
-                  return (
-                    <button
-                      key={key}
-                      type="button"
-                      onClick={() => handlePresetClick(key)}
-                      className={`px-gutter-md py-gutter-xs rounded-full font-label text-label-md transition-colors duration-state-change cursor-pointer ${
-                        active
-                          ? 'bg-light-secondary-container text-light-on-secondary-container'
-                          : 'bg-light-surface-container-low text-light-on-surface-variant hover:bg-light-surface-container'
-                      }`}
-                    >
-                      {LLM_PRESETS[key].label}
-                    </button>
-                  );
-                })}
-              </div>
-            </div>
+                  <select
+                    value={c.op}
+                    onChange={(e) => {
+                      const val = e.target.value as FilterCondition['op'];
+                      setConditions((prev) =>
+                        prev.map((item, i) => (i === idx ? { ...item, op: val } : item))
+                      );
+                    }}
+                    className="flex-1 sm:flex-initial px-gutter-sm sm:px-gutter-md py-gutter-xs rounded-lg bg-light-surface-container-lowest border-0 font-label text-label-md text-light-on-surface focus:ring-1 focus:ring-light-primary focus:outline-none"
+                  >
+                    <option value="包含">包含</option>
+                    <option value="不包含">不包含</option>
+                    <option value="完全等于">完全等于</option>
+                  </select>
 
-            {/* Gateway Protocol Selector (Supports Claude & OpenAI on Custom Gateways) */}
-            <div className="flex flex-col gap-gutter-xs">
-              <span className="font-label text-label-md text-light-on-surface-variant">
-                接口协议格式（自定义网关可按需切换）
-              </span>
-              <div className="inline-flex flex-wrap items-center gap-1 p-1 rounded-xl bg-light-surface-container-low w-fit" role="group" aria-label="接口协议格式">
-                {(
-                  [
-                    { id: 'openai' as const, label: 'OpenAI 兼容 (/chat/completions)' },
-                    { id: 'anthropic' as const, label: 'Claude 原生 (/messages)' },
-                  ]
-                ).map((fmt) => {
-                  const active = llmApiFormat === fmt.id;
-                  return (
-                    <button
-                      key={fmt.id}
-                      type="button"
-                      onClick={() => {
-                        setLlmApiFormat(fmt.id);
-                        setLlmConnStatus('待验证');
-                      }}
-                      className={`px-3 py-1.5 rounded-lg font-label text-label-md transition-colors duration-state-change cursor-pointer ${
-                        active
-                          ? 'bg-light-surface-container-lowest text-light-on-surface shadow-sm'
-                          : 'text-light-on-surface-variant hover:text-light-on-surface'
-                      }`}
-                    >
-                      {fmt.label}
-                    </button>
-                  );
-                })}
-              </div>
-            </div>
-
-            {/* Form Fields */}
-            <div className="flex flex-col gap-gutter-sm">
-              <label className="flex flex-col gap-gutter-xs">
-                <span className="font-label text-label-md text-light-on-surface-variant">
-                  配置名称
-                </span>
-                <input
-                  type="text"
-                  value={llmName}
-                  onChange={(e) => setLlmName(e.target.value)}
-                  placeholder="例如：我的 Claude / OpenAI 自定义网关"
-                  className="w-full px-gutter-md py-gutter-sm rounded-lg bg-light-surface-container-low border-0 font-body text-body-md text-light-on-surface focus:ring-1 focus:ring-light-primary focus:outline-none"
-                />
-              </label>
-
-              <label className="flex flex-col gap-gutter-xs">
-                <span className="font-label text-label-md text-light-on-surface-variant">
-                  {llmApiFormat === 'anthropic'
-                    ? 'API Base URL（不含 /messages 后缀）'
-                    : 'API Base URL（不含 /chat/completions 后缀）'}
-                </span>
-                <input
-                  type="url"
-                  value={llmUrl}
-                  onChange={(e) => {
-                    const nextUrl = e.target.value;
-                    setLlmUrl(nextUrl);
-                    const lower = nextUrl.toLowerCase();
-                    if (lower.includes('anthropic') || lower.endsWith('/messages')) {
-                      setLlmApiFormat('anthropic');
-                    }
-                  }}
-                  placeholder={
-                    llmApiFormat === 'anthropic'
-                      ? 'https://api.anthropic.com/v1'
-                      : 'https://api.openai.com/v1'
-                  }
-                  className="w-full px-gutter-md py-gutter-sm rounded-lg bg-light-surface-container-low border-0 font-mono text-mono-sm text-light-on-surface focus:ring-1 focus:ring-light-primary focus:outline-none"
-                />
-              </label>
-
-              <label className="flex flex-col gap-gutter-xs">
-                <span className="font-label text-label-md text-light-on-surface-variant">
-                  API Key
-                </span>
-                <div className="relative flex items-center">
-                  <input
-                    type={showKey ? 'text' : 'password'}
-                    value={llmKey}
-                    onChange={(e) => setLlmKey(e.target.value)}
-                    placeholder={
-                      llmApiFormat === 'anthropic' ? '输入 sk-ant-... 密钥' : '输入 sk-... 密钥'
-                    }
-                    className="w-full pl-gutter-md pr-12 py-gutter-sm rounded-lg bg-light-surface-container-low border-0 font-mono text-mono-sm text-light-on-surface focus:ring-1 focus:ring-light-primary focus:outline-none"
-                  />
                   <button
                     type="button"
-                    aria-label="显示或隐藏 API Key"
-                    onClick={() => setShowKey((s) => !s)}
-                    className="absolute right-2 w-8 h-8 rounded-full inline-flex items-center justify-center text-light-on-surface-variant hover:bg-light-surface-container cursor-pointer"
+                    aria-label="移除条件"
+                    onClick={() => {
+                      if (conditions.length > 1) {
+                        setConditions((prev) => prev.filter((_, i) => i !== idx));
+                      }
+                    }}
+                    className="sm:order-last w-8 h-8 rounded-full inline-flex items-center justify-center text-light-on-surface-variant hover:bg-light-surface-container hover:text-light-on-surface transition-colors duration-state-change shrink-0 cursor-pointer"
                   >
                     <span className="material-symbols-outlined text-title-md" aria-hidden="true">
-                      {showKey ? 'visibility_off' : 'visibility'}
+                      close
                     </span>
                   </button>
                 </div>
-              </label>
 
-              <div className="grid grid-cols-2 gap-gutter-sm">
-                <label className="flex flex-col gap-gutter-xs">
-                  <span className="font-label text-label-md text-light-on-surface-variant">
-                    模型名称 (Model ID)
-                  </span>
-                  <input
-                    type="text"
-                    value={llmModel}
-                    onChange={(e) => setLlmModel(e.target.value)}
-                    placeholder={
-                      llmApiFormat === 'anthropic'
-                        ? '例如：claude-sonnet-4-20250514'
-                        : '例如：gpt-4o-mini / claude-sonnet-4 / deepseek-chat'
-                    }
-                    className="w-full px-gutter-md py-gutter-sm rounded-lg bg-light-surface-container-low border-0 font-mono text-mono-sm text-light-on-surface focus:ring-1 focus:ring-light-primary focus:outline-none"
-                  />
-                </label>
-                <label className="flex flex-col gap-gutter-xs">
-                  <span className="font-label text-label-md text-light-on-surface-variant">
-                    采样温度 (Temperature)
-                  </span>
-                  <input
-                    type="number"
-                    step="0.1"
-                    min="0"
-                    max={llmApiFormat === 'anthropic' ? '1' : '2'}
-                    value={llmTemp}
-                    onChange={(e) => setLlmTemp(e.target.value)}
-                    className="w-full px-gutter-md py-gutter-sm rounded-lg bg-light-surface-container-low border-0 font-mono text-mono-sm tabular-nums text-light-on-surface focus:ring-1 focus:ring-light-primary focus:outline-none"
-                  />
-                </label>
+                <input
+                  type="text"
+                  value={c.value}
+                  onChange={(e) => {
+                    const val = e.target.value;
+                    setConditions((prev) =>
+                      prev.map((item, i) => (i === idx ? { ...item, value: val } : item))
+                    );
+                  }}
+                  placeholder="输入匹配关键词或邮箱..."
+                  className="w-full sm:min-w-[140px] sm:flex-1 px-gutter-md py-2 sm:py-gutter-xs rounded-lg bg-light-surface-container-lowest border-0 font-body text-body-md text-light-on-surface focus:ring-1 focus:ring-light-primary focus:outline-none"
+                />
               </div>
+            ))}
+          </div>
 
-              {/* Capability Checkboxes */}
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-gutter-sm pt-gutter-xs">
-                <label className="flex items-center gap-gutter-sm p-gutter-md rounded-xl bg-light-surface-container-low/80 cursor-pointer hover:bg-light-surface-container-low">
-                  <input
-                    type="checkbox"
-                    checked={enableTranslate}
-                    onChange={(e) => setEnableTranslate(e.target.checked)}
-                    className="rounded border-light-outline-variant accent-light-primary"
-                  />
-                  <div className="flex flex-col">
-                    <span className="font-body text-body-md text-light-on-surface">
-                      收件箱邮件翻译
-                    </span>
-                    <span className="font-body text-body-sm text-light-on-surface-variant">
-                      阅读长邮件时一键对照译文
-                    </span>
-                  </div>
-                </label>
-                <label className="flex items-center gap-gutter-sm p-gutter-md rounded-xl bg-light-surface-container-low/80 cursor-pointer hover:bg-light-surface-container-low">
-                  <input
-                    type="checkbox"
-                    checked={enablePolish}
-                    onChange={(e) => setEnablePolish(e.target.checked)}
-                    className="rounded border-light-outline-variant accent-light-primary"
-                  />
-                  <div className="flex flex-col">
-                    <span className="font-body text-body-md text-light-on-surface">
-                      发件箱一键美化
-                    </span>
-                    <span className="font-body text-body-sm text-light-on-surface-variant">
-                      自动优化商务措辞与段落排版
-                    </span>
-                  </div>
-                </label>
-              </div>
-            </div>
-
-            {/* Live Endpoint Preview Strip */}
-            <div className="bg-light-secondary-container/40 rounded-lg px-gutter-md py-gutter-sm flex items-center justify-between gap-gutter-md">
-              <p className="font-mono text-mono-sm text-light-on-surface truncate">
-                POST {basePreview}
-                {endpointSuffixPreview} · model: {modelPreview} · temp: {llmTemp || '0.3'}
-              </p>
-              <span className="font-label text-label-sm text-light-secondary shrink-0">
-                {llmConnStatus}
+          <div className="flex flex-wrap items-center justify-between gap-2.5 pt-gutter-xs">
+            <button
+              type="button"
+              onClick={() =>
+                setConditions((prev) => [...prev, { field: '主题', op: '包含', value: '' }])
+              }
+              className="inline-flex items-center gap-gutter-xs px-gutter-md py-gutter-xs rounded-full bg-light-surface-container-low text-light-on-surface hover:bg-light-surface-container font-label text-label-md transition-colors duration-state-change cursor-pointer"
+            >
+              <span className="material-symbols-outlined text-title-md" aria-hidden="true">
+                add
               </span>
-            </div>
+              <span>添加条件</span>
+            </button>
 
-            {/* Modal Footer Actions */}
-            <div className="flex items-center justify-between gap-gutter-md pt-gutter-xs">
-              <button
-                type="button"
-                disabled={testingLlm}
-                onClick={() => void handleTestLlm()}
-                className="inline-flex items-center gap-gutter-xs px-gutter-md py-gutter-sm rounded-full bg-light-surface-container-low text-light-on-surface hover:bg-light-surface-container font-label text-label-md transition-colors duration-state-change cursor-pointer disabled:opacity-60"
-              >
-                <span className="material-symbols-outlined text-title-md" aria-hidden="true">
-                  bolt
-                </span>
-                <span>{testingLlm ? '测试中...' : '测试连通性'}</span>
-              </button>
-
-              <div className="flex items-center gap-gutter-sm shrink-0">
-                <button
-                  type="button"
-                  onClick={() => setLlmModalOpen(false)}
-                  className="inline-flex items-center justify-center px-gutter-md py-gutter-sm rounded-full bg-light-surface-container-low text-light-on-surface hover:bg-light-surface-container font-label text-label-lg transition-colors duration-state-change cursor-pointer"
-                >
-                  取消
-                </button>
-                <button
-                  type="button"
-                  onClick={handleSaveLlmProfile}
-                  className="inline-flex items-center justify-center gap-gutter-xs px-gutter-lg py-gutter-sm rounded-full bg-light-primary text-light-on-primary hover:bg-light-primary-container transition-colors duration-state-change cursor-pointer"
-                >
-                  <span className="material-symbols-outlined text-title-md" aria-hidden="true">
-                    check
-                  </span>
-                  <span className="font-label text-label-lg">保存并启用模型</span>
-                </button>
-              </div>
-            </div>
+            <label className="inline-flex items-center gap-gutter-sm cursor-pointer">
+              <input
+                type="checkbox"
+                checked={hasAttachmentCheck}
+                onChange={(e) => setHasAttachmentCheck(e.target.checked)}
+                className="rounded border-light-outline-variant accent-light-primary shrink-0"
+              />
+              <span className="font-body text-body-sm text-light-on-surface">
+                仅对包含附件的邮件生效
+              </span>
+            </label>
           </div>
         </div>
-      )}
+
+        {/* Actions */}
+        <div className="flex flex-col gap-gutter-sm">
+          <span className="font-title text-title-md text-light-on-surface">
+            2. 自动执行以下动作
+          </span>
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-gutter-sm">
+            {/* Direct Move to Folder Action */}
+            <div className="sm:col-span-2 flex flex-col sm:flex-row sm:items-center justify-between gap-2.5 p-3.5 sm:p-gutter-md rounded-xl bg-light-surface-container-low/80">
+              <label className="flex items-start sm:items-center gap-gutter-sm cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={actionFolderCheck}
+                  disabled={selectableFolders.length === 0}
+                  onChange={(e) => {
+                    const checked = e.target.checked;
+                    setActionFolderCheck(checked);
+                    if (checked) {
+                      setActionArchiveCheck(false);
+                      if (!actionFolderKey && selectableFolders[0]) {
+                        setActionFolderKey(selectableFolders[0].folderKey);
+                      }
+                    }
+                  }}
+                  className="mt-0.5 sm:mt-0 rounded border-light-outline-variant accent-light-primary disabled:opacity-50 shrink-0"
+                />
+                <div className="flex flex-col">
+                  <span className="font-body text-body-md text-light-on-surface">
+                    直接放入文件夹
+                  </span>
+                  <span className="font-body text-body-sm text-light-on-surface-variant">
+                    {selectableFolders.length > 0
+                      ? '匹配邮件将跳过收件箱，直接移入所选邮箱文件夹（同步到服务器）'
+                      : '暂无可用文件夹，请先在收件箱文件夹条点击「新建文件夹」或「刷新」'}
+                  </span>
+                </div>
+              </label>
+
+              {(selectableFolders.length > 0 || (actionFolderKey && editingFallbackFolderName)) && (
+                <select
+                  aria-label="选择目标文件夹"
+                  value={actionFolderKey}
+                  onChange={(e) => {
+                    setActionFolderKey(e.target.value);
+                    if (e.target.value) {
+                      setActionFolderCheck(true);
+                      setActionArchiveCheck(false);
+                    }
+                  }}
+                  className="w-full sm:w-auto sm:min-w-[180px] sm:max-w-[260px] px-gutter-md py-gutter-xs rounded-lg bg-light-surface-container-lowest border-0 font-label text-label-md text-light-on-surface focus:ring-1 focus:ring-light-primary focus:outline-none cursor-pointer"
+                >
+                  {actionFolderKey &&
+                    !selectableFolders.some((f) => f.folderKey === actionFolderKey) && (
+                      <option value={actionFolderKey}>
+                        {editingFallbackFolderName || '已选文件夹'}
+                      </option>
+                    )}
+                  {selectableFolders.map((f) => (
+                    <option key={f.id} value={f.folderKey}>
+                      {f.displayName}
+                      {hasMultipleAccounts && f.accountEmail ? ` (${f.accountEmail})` : ''}
+                    </option>
+                  ))}
+                </select>
+              )}
+            </div>
+
+            <div className="flex flex-col gap-2 p-3.5 sm:p-gutter-md rounded-xl bg-light-surface-container-low/80">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <label className="flex items-center gap-gutter-sm cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={actionTagCheck}
+                    onChange={(e) => setActionTagCheck(e.target.checked)}
+                    className="rounded border-light-outline-variant accent-light-primary shrink-0"
+                  />
+                  <span className="font-body text-body-md text-light-on-surface">添加标签</span>
+                </label>
+                <input
+                  type="text"
+                  value={actionTagValue}
+                  onChange={(e) => {
+                    setActionTagValue(e.target.value);
+                    if (e.target.value.trim()) setActionTagCheck(true);
+                  }}
+                  placeholder="输入或选标签"
+                  className="flex-1 min-w-[120px] sm:flex-initial sm:w-36 px-gutter-sm py-1.5 rounded-full bg-light-surface-container-lowest border-0 font-label text-label-md text-light-on-surface placeholder:text-light-on-surface-variant focus:ring-1 focus:ring-light-primary focus:outline-none"
+                />
+              </div>
+              {labels.length > 0 && (
+                <div className="flex flex-wrap gap-1.5 pt-0.5">
+                  {labels.slice(0, 6).map((lbl) => (
+                    <button
+                      key={lbl.id}
+                      type="button"
+                      onClick={() => {
+                        setActionTagCheck(true);
+                        setActionTagValue(lbl.name);
+                      }}
+                      className={`px-2.5 py-1 rounded-full font-label text-label-sm transition-colors cursor-pointer ${
+                        actionTagCheck && actionTagValue === lbl.name
+                          ? 'bg-light-primary text-light-on-primary'
+                          : 'bg-light-surface-container-lowest text-light-on-surface-variant hover:text-light-on-surface'
+                      }`}
+                    >
+                      {lbl.name}
+                    </button>
+                  ))}
+                </div>
+              )}
+            </div>
+
+            <label className="flex items-center gap-gutter-sm p-3.5 sm:p-gutter-md rounded-xl bg-light-surface-container-low/80 cursor-pointer hover:bg-light-surface-container-low">
+              <input
+                type="checkbox"
+                checked={actionArchiveCheck}
+                onChange={(e) => {
+                  const checked = e.target.checked;
+                  setActionArchiveCheck(checked);
+                  if (checked) setActionFolderCheck(false);
+                }}
+                className="rounded border-light-outline-variant accent-light-primary shrink-0"
+              />
+              <span className="font-body text-body-md text-light-on-surface">
+                跳过收件箱（直接归档）
+              </span>
+            </label>
+
+            <label className="flex items-center gap-gutter-sm p-3.5 sm:p-gutter-md rounded-xl bg-light-surface-container-low/80 cursor-pointer hover:bg-light-surface-container-low">
+              <input
+                type="checkbox"
+                checked={actionReadCheck}
+                onChange={(e) => setActionReadCheck(e.target.checked)}
+                className="rounded border-light-outline-variant accent-light-primary shrink-0"
+              />
+              <span className="font-body text-body-md text-light-on-surface">
+                自动标记为已读
+              </span>
+            </label>
+
+            <label className="flex items-center gap-gutter-sm p-3.5 sm:p-gutter-md rounded-xl bg-light-surface-container-low/80 cursor-pointer hover:bg-light-surface-container-low">
+              <input
+                type="checkbox"
+                checked={actionStarCheck}
+                onChange={(e) => setActionStarCheck(e.target.checked)}
+                className="rounded border-light-outline-variant accent-light-primary shrink-0"
+              />
+              <span className="font-body text-body-md text-light-on-surface">
+                星标重点标记
+              </span>
+            </label>
+          </div>
+        </div>
+
+        {/* Live Summary */}
+        <div className="bg-light-secondary-container/40 rounded-lg px-gutter-md py-gutter-sm flex flex-wrap items-center justify-between gap-2">
+          <p className="font-body text-body-sm text-light-on-surface text-pretty">
+            {liveRuleSummary}
+          </p>
+          <span className="font-mono text-mono-sm text-light-secondary tabular-nums shrink-0">
+            预计命中 {liveMatchCount} 封
+          </span>
+        </div>
+
+        {ruleFormError && (
+          <p className="font-body text-body-sm text-light-error px-1">
+            {ruleFormError}
+          </p>
+        )}
+      </ResponsiveFormSheet>
+
+      {/* New / Edit Personal Label — Full-Screen Subpage on Mobile APP, Centered Modal on Desktop */}
+      <ResponsiveFormSheet
+        open={labelModalOpen}
+        onClose={() => setLabelModalOpen(false)}
+        title={editingLabelId ? '编辑标签名称' : '新建个人标签'}
+        titleId="label-modal-title"
+        maxWidthClass="md:max-w-md"
+        footer={
+          <div className="flex items-center justify-end gap-gutter-sm">
+            <button
+              type="button"
+              onClick={() => setLabelModalOpen(false)}
+              className="hidden md:inline-flex items-center justify-center px-gutter-md py-gutter-sm rounded-full bg-light-surface-container-low text-light-on-surface hover:bg-light-surface-container font-label text-label-lg cursor-pointer"
+            >
+              取消
+            </button>
+            <button
+              type="button"
+              onClick={handleSaveLabel}
+              className="w-full md:w-auto inline-flex items-center justify-center px-gutter-lg py-gutter-sm rounded-full bg-light-primary text-light-on-primary hover:bg-light-primary-container font-label text-label-lg cursor-pointer"
+            >
+              保存标签
+            </button>
+          </div>
+        }
+      >
+        <label className="flex flex-col gap-gutter-xs">
+          <span className="font-label text-label-md text-light-on-surface-variant">标签名称</span>
+          <input
+            type="text"
+            value={labelNameInput}
+            onChange={(e) => setLabelNameInput(e.target.value)}
+            onKeyDown={(e) => {
+              if (e.key === 'Enter') {
+                e.preventDefault();
+                handleSaveLabel();
+              }
+            }}
+            placeholder="例如：重要合同"
+            className="w-full px-gutter-md py-gutter-sm rounded-md bg-light-surface-container-low border-0 font-body text-body-md text-light-on-surface placeholder:text-light-on-surface-variant focus:ring-1 focus:ring-light-primary focus:outline-none"
+          />
+        </label>
+      </ResponsiveFormSheet>
+
+      {/* Custom LLM Setup — Full-Screen Subpage on Mobile APP, Centered Modal on Desktop */}
+      <ResponsiveFormSheet
+        open={llmModalOpen}
+        onClose={() => setLlmModalOpen(false)}
+        title="添加自定义大模型"
+        titleId="llm-modal-title"
+        badge={
+          <span className="font-mono text-mono-sm text-light-secondary">
+            OpenAI / Claude 协议
+          </span>
+        }
+        subtitle="支持接入 OpenAI (/v1/chat/completions) 或 Anthropic Claude (/v1/messages) 协议的大模型与自定义中转网关，用于收件箱翻译与写信一键美化。"
+        maxWidthClass="md:max-w-3xl"
+        footer={
+          <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2.5">
+            <button
+              type="button"
+              disabled={testingLlm}
+              onClick={() => void handleTestLlm()}
+              className="w-full sm:w-auto inline-flex items-center justify-center gap-gutter-xs px-gutter-md py-gutter-sm rounded-full bg-light-surface-container-low text-light-on-surface hover:bg-light-surface-container font-label text-label-md transition-colors duration-state-change cursor-pointer disabled:opacity-60"
+            >
+              <span className="material-symbols-outlined text-title-md" aria-hidden="true">
+                bolt
+              </span>
+              <span>{testingLlm ? '测试中...' : '测试连通性'}</span>
+            </button>
+
+            <div className="flex items-center gap-gutter-sm shrink-0">
+              <button
+                type="button"
+                onClick={() => setLlmModalOpen(false)}
+                className="hidden md:inline-flex items-center justify-center px-gutter-md py-gutter-sm rounded-full bg-light-surface-container-low text-light-on-surface hover:bg-light-surface-container font-label text-label-lg transition-colors duration-state-change cursor-pointer"
+              >
+                取消
+              </button>
+              <button
+                type="button"
+                onClick={handleSaveLlmProfile}
+                className="w-full sm:w-auto inline-flex items-center justify-center gap-gutter-xs px-gutter-lg py-gutter-sm rounded-full bg-light-primary text-light-on-primary hover:bg-light-primary-container transition-colors duration-state-change cursor-pointer"
+              >
+                <span className="material-symbols-outlined text-title-md" aria-hidden="true">
+                  check
+                </span>
+                <span className="font-label text-label-lg">保存并启用模型</span>
+              </button>
+            </div>
+          </div>
+        }
+      >
+        {/* Quick Provider Presets */}
+        <div className="flex flex-col gap-gutter-xs">
+          <span className="font-label text-label-md text-light-on-surface-variant">
+            快速填充常用服务商模板
+          </span>
+          <div className="flex flex-wrap items-center gap-2" role="group" aria-label="模型服务商模板">
+            {(Object.keys(LLM_PRESETS) as (keyof typeof LLM_PRESETS)[]).map((key) => {
+              const active = activePreset === key;
+              return (
+                <button
+                  key={key}
+                  type="button"
+                  onClick={() => handlePresetClick(key)}
+                  className={`px-3.5 py-2 sm:py-gutter-xs rounded-full font-label text-label-md transition-colors duration-state-change cursor-pointer ${
+                    active
+                      ? 'bg-light-secondary-container text-light-on-secondary-container'
+                      : 'bg-light-surface-container-low text-light-on-surface-variant hover:bg-light-surface-container'
+                  }`}
+                >
+                  {LLM_PRESETS[key].label}
+                </button>
+              );
+            })}
+          </div>
+        </div>
+
+        {/* Gateway Protocol Selector (Supports Claude & OpenAI on Custom Gateways) */}
+        <div className="flex flex-col gap-gutter-xs">
+          <span className="font-label text-label-md text-light-on-surface-variant">
+            接口协议格式（自定义网关可按需切换）
+          </span>
+          <div
+            className="grid grid-cols-1 sm:inline-flex sm:flex-wrap items-center gap-1 p-1 rounded-xl bg-light-surface-container-low w-full sm:w-fit"
+            role="group"
+            aria-label="接口协议格式"
+          >
+            {(
+              [
+                { id: 'openai' as const, label: 'OpenAI 兼容 (/chat/completions)' },
+                { id: 'anthropic' as const, label: 'Claude 原生 (/messages)' },
+              ]
+            ).map((fmt) => {
+              const active = llmApiFormat === fmt.id;
+              return (
+                <button
+                  key={fmt.id}
+                  type="button"
+                  onClick={() => {
+                    setLlmApiFormat(fmt.id);
+                    setLlmConnStatus('待验证');
+                  }}
+                  className={`px-3 py-2 sm:py-1.5 rounded-lg font-label text-label-md text-center transition-colors duration-state-change cursor-pointer ${
+                    active
+                      ? 'bg-light-surface-container-lowest text-light-on-surface shadow-sm'
+                      : 'text-light-on-surface-variant hover:text-light-on-surface'
+                  }`}
+                >
+                  {fmt.label}
+                </button>
+              );
+            })}
+          </div>
+        </div>
+
+        {/* Form Fields */}
+        <div className="flex flex-col gap-3">
+          <label className="flex flex-col gap-gutter-xs">
+            <span className="font-label text-label-md text-light-on-surface-variant">
+              配置名称
+            </span>
+            <input
+              type="text"
+              value={llmName}
+              onChange={(e) => setLlmName(e.target.value)}
+              placeholder="例如：我的 Claude / OpenAI 自定义网关"
+              className="w-full px-gutter-md py-gutter-sm rounded-lg bg-light-surface-container-low border-0 font-body text-body-md text-light-on-surface focus:ring-1 focus:ring-light-primary focus:outline-none"
+            />
+          </label>
+
+          <label className="flex flex-col gap-gutter-xs">
+            <span className="font-label text-label-md text-light-on-surface-variant">
+              {llmApiFormat === 'anthropic'
+                ? 'API Base URL（不含 /messages 后缀）'
+                : 'API Base URL（不含 /chat/completions 后缀）'}
+            </span>
+            <input
+              type="url"
+              value={llmUrl}
+              onChange={(e) => {
+                const nextUrl = e.target.value;
+                setLlmUrl(nextUrl);
+                const lower = nextUrl.toLowerCase();
+                if (lower.includes('anthropic') || lower.endsWith('/messages')) {
+                  setLlmApiFormat('anthropic');
+                }
+              }}
+              placeholder={
+                llmApiFormat === 'anthropic'
+                  ? 'https://api.anthropic.com/v1'
+                  : 'https://api.openai.com/v1'
+              }
+              className="w-full px-gutter-md py-gutter-sm rounded-lg bg-light-surface-container-low border-0 font-mono text-mono-sm text-light-on-surface focus:ring-1 focus:ring-light-primary focus:outline-none"
+            />
+          </label>
+
+          <label className="flex flex-col gap-gutter-xs">
+            <span className="font-label text-label-md text-light-on-surface-variant">
+              API Key
+            </span>
+            <div className="relative flex items-center">
+              <input
+                type={showKey ? 'text' : 'password'}
+                value={llmKey}
+                onChange={(e) => setLlmKey(e.target.value)}
+                placeholder={
+                  llmApiFormat === 'anthropic' ? '输入 sk-ant-... 密钥' : '输入 sk-... 密钥'
+                }
+                className="w-full pl-gutter-md pr-12 py-gutter-sm rounded-lg bg-light-surface-container-low border-0 font-mono text-mono-sm text-light-on-surface focus:ring-1 focus:ring-light-primary focus:outline-none"
+              />
+              <button
+                type="button"
+                aria-label="显示或隐藏 API Key"
+                onClick={() => setShowKey((s) => !s)}
+                className="absolute right-1 w-9 h-9 rounded-full inline-flex items-center justify-center text-light-on-surface-variant hover:bg-light-surface-container cursor-pointer"
+              >
+                <span className="material-symbols-outlined text-title-md" aria-hidden="true">
+                  {showKey ? 'visibility_off' : 'visibility'}
+                </span>
+              </button>
+            </div>
+          </label>
+
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 sm:gap-gutter-sm">
+            <label className="flex flex-col gap-gutter-xs">
+              <span className="font-label text-label-md text-light-on-surface-variant">
+                模型名称 (Model ID)
+              </span>
+              <input
+                type="text"
+                value={llmModel}
+                onChange={(e) => setLlmModel(e.target.value)}
+                placeholder={
+                  llmApiFormat === 'anthropic'
+                    ? '例如：claude-sonnet-4-20250514'
+                    : '例如：gpt-4o-mini / claude-sonnet-4 / deepseek-chat'
+                }
+                className="w-full px-gutter-md py-gutter-sm rounded-lg bg-light-surface-container-low border-0 font-mono text-mono-sm text-light-on-surface focus:ring-1 focus:ring-light-primary focus:outline-none"
+              />
+            </label>
+            <label className="flex flex-col gap-gutter-xs">
+              <span className="font-label text-label-md text-light-on-surface-variant">
+                采样温度 (Temperature)
+              </span>
+              <input
+                type="number"
+                step="0.1"
+                min="0"
+                max={llmApiFormat === 'anthropic' ? '1' : '2'}
+                value={llmTemp}
+                onChange={(e) => setLlmTemp(e.target.value)}
+                className="w-full px-gutter-md py-gutter-sm rounded-lg bg-light-surface-container-low border-0 font-mono text-mono-sm tabular-nums text-light-on-surface focus:ring-1 focus:ring-light-primary focus:outline-none"
+              />
+            </label>
+          </div>
+
+          {/* Capability Checkboxes */}
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-gutter-sm pt-gutter-xs">
+            <label className="flex items-center gap-gutter-sm p-3.5 sm:p-gutter-md rounded-xl bg-light-surface-container-low/80 cursor-pointer hover:bg-light-surface-container-low">
+              <input
+                type="checkbox"
+                checked={enableTranslate}
+                onChange={(e) => setEnableTranslate(e.target.checked)}
+                className="rounded border-light-outline-variant accent-light-primary shrink-0"
+              />
+              <div className="flex flex-col">
+                <span className="font-body text-body-md text-light-on-surface">
+                  收件箱邮件翻译
+                </span>
+                <span className="font-body text-body-sm text-light-on-surface-variant">
+                  阅读长邮件时一键对照译文
+                </span>
+              </div>
+            </label>
+            <label className="flex items-center gap-gutter-sm p-3.5 sm:p-gutter-md rounded-xl bg-light-surface-container-low/80 cursor-pointer hover:bg-light-surface-container-low">
+              <input
+                type="checkbox"
+                checked={enablePolish}
+                onChange={(e) => setEnablePolish(e.target.checked)}
+                className="rounded border-light-outline-variant accent-light-primary shrink-0"
+              />
+              <div className="flex flex-col">
+                <span className="font-body text-body-md text-light-on-surface">
+                  发件箱一键美化
+                </span>
+                <span className="font-body text-body-sm text-light-on-surface-variant">
+                  自动优化商务措辞与段落排版
+                </span>
+              </div>
+            </label>
+          </div>
+        </div>
+
+        {/* Live Endpoint Preview Strip */}
+        <div className="bg-light-secondary-container/40 rounded-lg px-gutter-md py-gutter-sm flex flex-wrap items-center justify-between gap-2">
+          <p className="font-mono text-mono-sm text-light-on-surface break-all sm:truncate">
+            POST {basePreview}
+            {endpointSuffixPreview} · model: {modelPreview} · temp: {llmTemp || '0.3'}
+          </p>
+          <span className="font-label text-label-sm text-light-secondary shrink-0">
+            {llmConnStatus}
+          </span>
+        </div>
+      </ResponsiveFormSheet>
     </div>
   );
 };

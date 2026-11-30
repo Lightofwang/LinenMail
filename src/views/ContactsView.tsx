@@ -1,5 +1,6 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { Avatar } from '../components/Avatar';
+import { ResponsiveFormSheet } from '../components/ResponsiveFormSheet';
 import { CARDDAV_PRESETS, mailService } from '../services/mailService';
 import {
   CardDavConfigInput,
@@ -660,182 +661,157 @@ export const ContactsView: React.FC<ContactsViewProps> = ({
         )}
       </article>
 
-      {/* CardDAV Enterprise Contacts Sync Modal */}
-      {cardDavOpen && (
-        <div
-          className="fixed inset-0 z-50 bg-light-on-surface/35 backdrop-blur-[2px] flex items-center justify-center p-4"
-          onClick={() => setCardDavOpen(false)}
-        >
-          <div
-            role="dialog"
-            aria-modal="true"
-            aria-label="同步企业通讯录（CardDAV）"
-            onClick={(e) => e.stopPropagation()}
-            className="w-full max-w-lg bg-light-surface-container-lowest rounded-2xl p-6 shadow-[0_24px_60px_-12px_rgba(35,25,20,0.22)] ring-1 ring-light-outline-variant/40 flex flex-col gap-4"
-          >
-            <div className="flex items-start justify-between gap-3">
-              <div className="flex flex-col gap-1">
-                <h2 className="font-headline text-headline-md text-light-on-surface">
-                  同步企业通讯录（CardDAV）
-                </h2>
-                <p className="font-body text-body-sm text-light-on-surface-variant">
-                  同步完成后，在写邮件收件人/抄送栏输入中文名或拼音首字母即可即时联想。
-                </p>
-              </div>
+      {/* CardDAV Enterprise Contacts Sync — Full-Screen Subpage on Mobile APP, Centered Modal on Desktop */}
+      <ResponsiveFormSheet
+        open={cardDavOpen}
+        onClose={() => setCardDavOpen(false)}
+        title="同步企业通讯录（CardDAV）"
+        titleId="carddav-modal-title"
+        subtitle="同步完成后，在写邮件收件人/抄送栏输入中文名或拼音首字母即可即时联想。"
+        maxWidthClass="md:max-w-lg"
+        footer={
+          <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2.5">
+            <button
+              type="button"
+              onClick={() => {
+                setCardDavOpen(false);
+                void handleImportFileClick();
+              }}
+              className="w-full sm:w-auto inline-flex items-center justify-center font-label text-label-md text-light-primary hover:underline cursor-pointer"
+            >
+              改为导入本地 VCF / CSV
+            </button>
+            <div className="flex items-center gap-2">
               <button
                 type="button"
-                aria-label="关闭"
                 onClick={() => setCardDavOpen(false)}
-                className="w-8 h-8 rounded-full inline-flex items-center justify-center text-light-on-surface-variant hover:bg-light-surface-container cursor-pointer shrink-0"
+                className="hidden md:inline-flex items-center justify-center px-4 py-2 rounded-full bg-light-surface-container-low text-light-on-surface hover:bg-light-surface-container font-label text-label-md cursor-pointer"
               >
-                <span className="material-symbols-outlined text-title-md" aria-hidden="true">
-                  close
+                关闭
+              </button>
+              <button
+                type="submit"
+                form="carddav-sync-form"
+                disabled={syncingCardDav}
+                className="w-full sm:w-auto inline-flex items-center justify-center gap-1.5 px-5 py-2.5 rounded-full bg-light-primary text-light-on-primary hover:bg-light-primary-container font-label text-label-md cursor-pointer disabled:opacity-60"
+              >
+                <span
+                  className={`material-symbols-outlined text-title-sm ${
+                    syncingCardDav ? 'animate-spin' : ''
+                  }`}
+                  aria-hidden="true"
+                >
+                  sync
                 </span>
+                <span>{syncingCardDav ? '正在拉取...' : '立即同步'}</span>
               </button>
             </div>
+          </div>
+        }
+      >
+        {/* Provider Presets */}
+        <div className="flex flex-wrap gap-2">
+          {CARDDAV_PRESETS.map((preset) => {
+            const active = selectedPresetId === preset.id;
+            return (
+              <button
+                key={preset.id}
+                type="button"
+                onClick={() => {
+                  setSelectedPresetId(preset.id);
+                  if (preset.serverUrl) {
+                    setServerUrl(preset.serverUrl);
+                  }
+                }}
+                className={`px-3.5 py-2 sm:py-1.5 rounded-full font-label text-label-sm transition-colors duration-state-change cursor-pointer ${
+                  active
+                    ? 'bg-light-primary text-light-on-primary'
+                    : 'bg-light-surface-container-low text-light-on-surface-variant hover:bg-light-surface-container'
+                }`}
+              >
+                {preset.label}
+              </button>
+            );
+          })}
+        </div>
 
-            {/* Provider Presets */}
-            <div className="flex flex-wrap gap-1.5">
-              {CARDDAV_PRESETS.map((preset) => {
-                const active = selectedPresetId === preset.id;
-                return (
-                  <button
-                    key={preset.id}
-                    type="button"
-                    onClick={() => {
-                      setSelectedPresetId(preset.id);
-                      if (preset.serverUrl) {
-                        setServerUrl(preset.serverUrl);
-                      }
-                    }}
-                    className={`px-3 py-1.5 rounded-full font-label text-label-sm transition-colors duration-state-change cursor-pointer ${
-                      active
-                        ? 'bg-light-primary text-light-on-primary'
-                        : 'bg-light-surface-container-low text-light-on-surface-variant hover:bg-light-surface-container'
-                    }`}
-                  >
-                    {preset.label}
-                  </button>
-                );
-              })}
-            </div>
+        <form id="carddav-sync-form" onSubmit={handleCardDavSyncSubmit} className="flex flex-col gap-3.5">
+          <div className="flex flex-col gap-1">
+            <label className="font-label text-label-md text-light-on-surface">
+              CardDAV 服务器地址
+            </label>
+            <input
+              type="url"
+              required
+              value={serverUrl}
+              onChange={(e) => setServerUrl(e.target.value)}
+              placeholder="https://dav.exmail.qq.com"
+              className="w-full px-3.5 py-2.5 rounded-lg bg-light-surface-container-low border border-light-outline-variant/40 font-mono text-mono-sm text-light-on-surface focus:outline-none focus:ring-2 focus:ring-light-primary"
+            />
+            <span className="font-body text-body-sm text-light-on-surface-variant">
+              {activePreset.hint}
+            </span>
+          </div>
 
-            <form onSubmit={handleCardDavSyncSubmit} className="flex flex-col gap-3.5">
+          <label className="flex items-center gap-2.5 px-3.5 py-2.5 rounded-lg bg-light-surface-container-low/70 cursor-pointer">
+            <input
+              type="checkbox"
+              checked={useDefaultAccount}
+              onChange={(e) => setUseDefaultAccount(e.target.checked)}
+              className="rounded border-light-outline-variant text-light-primary focus:ring-light-primary shrink-0"
+            />
+            <span className="font-body text-body-sm text-light-on-surface">
+              自动复用当前邮箱账号与授权码
+              {defaultAccountEmail ? `（${defaultAccountEmail}）` : ''}
+            </span>
+          </label>
+
+          {!useDefaultAccount && (
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
               <div className="flex flex-col gap-1">
-                <label className="font-label text-label-md text-light-on-surface">
-                  CardDAV 服务器地址
+                <label className="font-label text-label-sm text-light-on-surface">
+                  邮箱 / 登录账号
                 </label>
                 <input
-                  type="url"
-                  required
-                  value={serverUrl}
-                  onChange={(e) => setServerUrl(e.target.value)}
-                  placeholder="https://dav.exmail.qq.com"
-                  className="w-full px-3.5 py-2.5 rounded-lg bg-light-surface-container-low border border-light-outline-variant/40 font-mono text-mono-sm text-light-on-surface focus:outline-none focus:ring-2 focus:ring-light-primary"
+                  type="text"
+                  value={username}
+                  onChange={(e) => setUsername(e.target.value)}
+                  placeholder="name@company.com"
+                  className="px-3 py-2 rounded-lg bg-light-surface-container-low border border-light-outline-variant/40 font-body text-body-sm text-light-on-surface focus:outline-none focus:ring-2 focus:ring-light-primary"
                 />
-                <span className="font-body text-body-sm text-light-on-surface-variant">
-                  {activePreset.hint}
-                </span>
               </div>
-
-              <label className="flex items-center gap-2.5 px-3.5 py-2.5 rounded-lg bg-light-surface-container-low/70 cursor-pointer">
+              <div className="flex flex-col gap-1">
+                <label className="font-label text-label-sm text-light-on-surface">
+                  客户端专用密码 / 授权码
+                </label>
                 <input
-                  type="checkbox"
-                  checked={useDefaultAccount}
-                  onChange={(e) => setUseDefaultAccount(e.target.checked)}
-                  className="rounded border-light-outline-variant text-light-primary focus:ring-light-primary"
+                  type="password"
+                  value={password}
+                  onChange={(e) => setPassword(e.target.value)}
+                  placeholder={hasStoredPassword ? '已加密保存，留空则沿用' : '输入授权码'}
+                  className="px-3 py-2 rounded-lg bg-light-surface-container-low border border-light-outline-variant/40 font-body text-body-sm text-light-on-surface focus:outline-none focus:ring-2 focus:ring-light-primary"
                 />
-                <span className="font-body text-body-sm text-light-on-surface">
-                  自动复用当前邮箱账号与授权码
-                  {defaultAccountEmail ? `（${defaultAccountEmail}）` : ''}
-                </span>
-              </label>
-
-              {!useDefaultAccount && (
-                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                  <div className="flex flex-col gap-1">
-                    <label className="font-label text-label-sm text-light-on-surface">
-                      邮箱 / 登录账号
-                    </label>
-                    <input
-                      type="text"
-                      value={username}
-                      onChange={(e) => setUsername(e.target.value)}
-                      placeholder="name@company.com"
-                      className="px-3 py-2 rounded-lg bg-light-surface-container-low border border-light-outline-variant/40 font-body text-body-sm text-light-on-surface focus:outline-none focus:ring-2 focus:ring-light-primary"
-                    />
-                  </div>
-                  <div className="flex flex-col gap-1">
-                    <label className="font-label text-label-sm text-light-on-surface">
-                      客户端专用密码 / 授权码
-                    </label>
-                    <input
-                      type="password"
-                      value={password}
-                      onChange={(e) => setPassword(e.target.value)}
-                      placeholder={hasStoredPassword ? '已加密保存，留空则沿用' : '输入授权码'}
-                      className="px-3 py-2 rounded-lg bg-light-surface-container-low border border-light-outline-variant/40 font-body text-body-sm text-light-on-surface focus:outline-none focus:ring-2 focus:ring-light-primary"
-                    />
-                  </div>
-                </div>
-              )}
-
-              {lastSyncInfo && (
-                <p className="font-mono text-mono-sm text-light-on-surface-variant">{lastSyncInfo}</p>
-              )}
-
-              {cardDavError && (
-                <div className="px-3.5 py-2.5 rounded-lg bg-light-error-container text-light-on-error-container font-body text-body-sm">
-                  {cardDavError}
-                </div>
-              )}
-
-              {cardDavSuccess && (
-                <div className="px-3.5 py-2.5 rounded-lg bg-light-secondary-container text-light-on-secondary-container font-body text-body-sm">
-                  {cardDavSuccess}
-                </div>
-              )}
-
-              <div className="flex items-center justify-between gap-3 pt-1">
-                <button
-                  type="button"
-                  onClick={() => {
-                    setCardDavOpen(false);
-                    void handleImportFileClick();
-                  }}
-                  className="font-label text-label-md text-light-primary hover:underline cursor-pointer"
-                >
-                  改为导入本地 VCF / CSV
-                </button>
-                <div className="flex items-center gap-2">
-                  <button
-                    type="button"
-                    onClick={() => setCardDavOpen(false)}
-                    className="px-4 py-2 rounded-full bg-light-surface-container-low text-light-on-surface hover:bg-light-surface-container font-label text-label-md cursor-pointer"
-                  >
-                    关闭
-                  </button>
-                  <button
-                    type="submit"
-                    disabled={syncingCardDav}
-                    className="inline-flex items-center gap-1.5 px-5 py-2 rounded-full bg-light-primary text-light-on-primary hover:bg-light-primary-container font-label text-label-md cursor-pointer disabled:opacity-60"
-                  >
-                    <span
-                      className={`material-symbols-outlined text-title-sm ${
-                        syncingCardDav ? 'animate-spin' : ''
-                      }`}
-                      aria-hidden="true"
-                    >
-                      sync
-                    </span>
-                    <span>{syncingCardDav ? '正在拉取...' : '立即同步'}</span>
-                  </button>
-                </div>
               </div>
-            </form>
-          </div>
-        </div>
-      )}
+            </div>
+          )}
+
+          {lastSyncInfo && (
+            <p className="font-mono text-mono-sm text-light-on-surface-variant">{lastSyncInfo}</p>
+          )}
+
+          {cardDavError && (
+            <div className="px-3.5 py-2.5 rounded-lg bg-light-error-container text-light-on-error-container font-body text-body-sm">
+              {cardDavError}
+            </div>
+          )}
+
+          {cardDavSuccess && (
+            <div className="px-3.5 py-2.5 rounded-lg bg-light-secondary-container text-light-on-secondary-container font-body text-body-sm">
+              {cardDavSuccess}
+            </div>
+          )}
+        </form>
+      </ResponsiveFormSheet>
     </main>
   );
 };

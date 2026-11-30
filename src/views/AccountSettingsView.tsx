@@ -1,4 +1,5 @@
 import React, { useState } from 'react';
+import { ResponsiveFormSheet } from '../components/ResponsiveFormSheet';
 import { SwitchToggle } from '../components/SwitchToggle';
 import { EMAIL_PROVIDER_PRESETS, mailService } from '../services/mailService';
 import {
@@ -558,281 +559,229 @@ export const AccountSettingsView: React.FC<AccountSettingsViewProps> = ({
         </div>
       </main>
 
-      {/* Edit Profile Modal */}
-      {profileModalOpen && (
-        <div
-          className="fixed inset-0 z-50 flex items-center justify-center bg-light-scrim/35 p-gutter-lg"
-          role="dialog"
-          aria-modal="true"
-          aria-labelledby="profile-modal-title"
-          onClick={() => setProfileModalOpen(false)}
-        >
-          <div
-            onClick={(e) => e.stopPropagation()}
-            className="w-full max-w-xl bg-light-surface-container-lowest rounded-xl p-gutter-xl shadow-[0_24px_60px_-12px_rgba(35,25,20,0.22)] flex flex-col gap-gutter-md"
-          >
-            <div className="flex items-center justify-between gap-gutter-md">
-              <div className="flex flex-col gap-gutter-xs">
-                <h2 id="profile-modal-title" className="font-headline text-headline-md text-light-on-surface">
-                  编辑个人资料
-                </h2>
-                <p className="font-body text-body-sm text-light-on-surface-variant">
-                  更新发件人显示名称与个人头像首字，将同步应用至所有发出信件。
-                </p>
-              </div>
+      {/* Edit Profile — Full-Screen Subpage on Mobile APP, Centered Modal on Desktop */}
+      <ResponsiveFormSheet
+        open={profileModalOpen}
+        onClose={() => setProfileModalOpen(false)}
+        title="编辑个人资料"
+        titleId="profile-modal-title"
+        subtitle="更新发件人显示名称与个人头像首字，将同步应用至所有发出信件。"
+        maxWidthClass="md:max-w-xl"
+        footer={
+          <div className="flex items-center justify-end gap-gutter-sm">
+            <button
+              type="button"
+              onClick={() => setProfileModalOpen(false)}
+              className="hidden md:inline-flex items-center justify-center px-gutter-md py-gutter-sm rounded-full bg-light-surface-container-low text-light-on-surface hover:bg-light-surface-container font-label text-label-lg transition-colors duration-state-change cursor-pointer"
+            >
+              取消
+            </button>
+            <button
+              type="button"
+              onClick={handleSaveProfileModal}
+              className="w-full md:w-auto inline-flex items-center justify-center px-gutter-lg py-gutter-sm rounded-full bg-light-primary text-light-on-primary hover:bg-light-primary-container font-label text-label-lg transition-colors duration-state-change cursor-pointer"
+            >
+              保存资料
+            </button>
+          </div>
+        }
+      >
+        <div className="flex flex-col gap-3">
+          <label className="flex flex-col gap-gutter-xs">
+            <span className="font-label text-label-md text-light-on-surface-variant">
+              显示名称
+            </span>
+            <input
+              type="text"
+              value={nameDraft}
+              onChange={(e) => setNameDraft(e.target.value)}
+              className="w-full px-gutter-md py-gutter-sm rounded-lg bg-light-surface-container-low border-0 font-body text-body-md text-light-on-surface focus:ring-1 focus:ring-light-primary focus:outline-none"
+            />
+          </label>
+          <label className="flex flex-col gap-gutter-xs">
+            <span className="font-label text-label-md text-light-on-surface-variant">
+              头像标识首字
+            </span>
+            <input
+              type="text"
+              maxLength={2}
+              value={initialDraft}
+              onChange={(e) => setInitialDraft(e.target.value)}
+              className="w-24 px-gutter-md py-gutter-sm rounded-lg bg-light-surface-container-low border-0 font-headline text-title-md text-light-on-surface text-center focus:ring-1 focus:ring-light-primary focus:outline-none"
+            />
+          </label>
+          <label className="flex flex-col gap-gutter-xs">
+            <span className="font-label text-label-md text-light-on-surface-variant">
+              默认发件账户
+            </span>
+            <input
+              type="text"
+              value={defaultAccount?.email || profile.primaryEmail}
+              readOnly
+              className="w-full px-gutter-md py-gutter-sm rounded-lg bg-light-surface-container-low/60 border-0 font-mono text-mono-sm text-light-on-surface-variant focus:outline-none"
+            />
+          </label>
+        </div>
+      </ResponsiveFormSheet>
+
+      {/* Add Connected Account — Full-Screen Subpage on Mobile APP, Centered Modal on Desktop */}
+      <ResponsiveFormSheet
+        open={accountModalOpen}
+        onClose={() => setAccountModalOpen(false)}
+        title="添加关联邮箱"
+        titleId="account-modal-title"
+        subtitle="连接常用个人或工作邮箱，统一在一个收件箱内收发与管理。"
+        maxWidthClass="md:max-w-2xl"
+        footer={
+          <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2.5">
+            <button
+              type="button"
+              disabled={testingConn}
+              onClick={() => void handleTestAccountModal()}
+              className="w-full sm:w-auto inline-flex items-center justify-center px-gutter-md py-gutter-sm rounded-full bg-light-surface-container-low text-light-on-surface hover:bg-light-surface-container font-label text-label-md transition-colors duration-state-change whitespace-nowrap cursor-pointer disabled:opacity-60"
+            >
+              {testingConn ? '正在测试连接...' : '测试 IMAP/SMTP 连接'}
+            </button>
+
+            <div className="flex items-center gap-gutter-sm sm:ml-auto">
               <button
                 type="button"
-                aria-label="关闭弹窗"
-                onClick={() => setProfileModalOpen(false)}
-                className="inline-flex items-center justify-center w-9 h-9 rounded-full text-light-on-surface-variant hover:bg-light-surface-container shrink-0 cursor-pointer"
-              >
-                <span className="material-symbols-outlined text-title-lg" aria-hidden="true">
-                  close
-                </span>
-              </button>
-            </div>
-
-            <div className="flex flex-col gap-gutter-sm">
-              <label className="flex flex-col gap-gutter-xs">
-                <span className="font-label text-label-md text-light-on-surface-variant">
-                  显示名称
-                </span>
-                <input
-                  type="text"
-                  value={nameDraft}
-                  onChange={(e) => setNameDraft(e.target.value)}
-                  className="w-full px-gutter-md py-gutter-sm rounded-lg bg-light-surface-container-low border-0 font-body text-body-md text-light-on-surface focus:ring-1 focus:ring-light-primary focus:outline-none"
-                />
-              </label>
-              <label className="flex flex-col gap-gutter-xs">
-                <span className="font-label text-label-md text-light-on-surface-variant">
-                  头像标识首字
-                </span>
-                <input
-                  type="text"
-                  maxLength={2}
-                  value={initialDraft}
-                  onChange={(e) => setInitialDraft(e.target.value)}
-                  className="w-24 px-gutter-md py-gutter-sm rounded-lg bg-light-surface-container-low border-0 font-headline text-title-md text-light-on-surface text-center focus:ring-1 focus:ring-light-primary focus:outline-none"
-                />
-              </label>
-              <label className="flex flex-col gap-gutter-xs">
-                <span className="font-label text-label-md text-light-on-surface-variant">
-                  默认发件账户
-                </span>
-                <input
-                  type="text"
-                  value={defaultAccount?.email || profile.primaryEmail}
-                  readOnly
-                  className="w-full px-gutter-md py-gutter-sm rounded-lg bg-light-surface-container-low/60 border-0 font-mono text-mono-sm text-light-on-surface-variant focus:outline-none"
-                />
-              </label>
-            </div>
-
-            <div className="flex items-center justify-end gap-gutter-sm pt-gutter-sm">
-              <button
-                type="button"
-                onClick={() => setProfileModalOpen(false)}
-                className="px-gutter-md py-gutter-sm rounded-full bg-light-surface-container-low text-light-on-surface hover:bg-light-surface-container font-label text-label-lg transition-colors duration-state-change cursor-pointer"
+                onClick={() => setAccountModalOpen(false)}
+                className="hidden md:inline-flex items-center justify-center px-gutter-md py-gutter-sm rounded-full bg-light-surface-container-low text-light-on-surface hover:bg-light-surface-container font-label text-label-lg transition-colors duration-state-change whitespace-nowrap cursor-pointer"
               >
                 取消
               </button>
               <button
                 type="button"
-                onClick={handleSaveProfileModal}
-                className="px-gutter-lg py-gutter-sm rounded-full bg-light-primary text-light-on-primary hover:bg-light-primary-container font-label text-label-lg transition-colors duration-state-change cursor-pointer"
+                onClick={() => void handleSaveAccountModal()}
+                className="w-full sm:w-auto inline-flex items-center justify-center px-gutter-lg py-gutter-sm rounded-full bg-light-primary text-light-on-primary hover:bg-light-primary-container font-label text-label-lg transition-colors duration-state-change whitespace-nowrap cursor-pointer"
               >
-                保存资料
+                加密保存并关联
               </button>
             </div>
           </div>
+        }
+      >
+        <div className="flex flex-wrap items-center gap-2" role="group" aria-label="常用邮箱服务商">
+          {PROVIDER_KEYS.map((key) => {
+            const p = EMAIL_PROVIDER_PRESETS[key];
+            const active = selectedProvider === key;
+            return (
+              <button
+                key={key}
+                type="button"
+                onClick={() => handleSelectProvider(key)}
+                className={`px-3.5 py-2 sm:py-gutter-xs rounded-full font-label text-label-md transition-colors duration-state-change cursor-pointer ${
+                  active
+                    ? 'bg-light-secondary-container text-light-on-secondary-container'
+                    : 'bg-light-surface-container-low text-light-on-surface-variant hover:bg-light-surface-container'
+                }`}
+              >
+                {p.label}
+              </button>
+            );
+          })}
         </div>
-      )}
 
-      {/* Add Connected Account Modal */}
-      {accountModalOpen && (
-        <div
-          className="fixed inset-0 z-50 flex items-center justify-center bg-light-scrim/35 p-gutter-lg"
-          role="dialog"
-          aria-modal="true"
-          aria-labelledby="account-modal-title"
-          onClick={() => setAccountModalOpen(false)}
-        >
-          <div
-            onClick={(e) => e.stopPropagation()}
-            className="w-full max-w-2xl bg-light-surface-container-lowest rounded-xl p-gutter-xl shadow-[0_24px_60px_-12px_rgba(35,25,20,0.22)] flex flex-col gap-gutter-md"
-          >
-            <div className="flex items-center justify-between gap-gutter-md">
-              <div className="flex flex-col gap-gutter-xs">
-                <h2 id="account-modal-title" className="font-headline text-headline-md text-light-on-surface">
-                  添加关联邮箱
-                </h2>
-                <p className="font-body text-body-sm text-light-on-surface-variant">
-                  连接常用个人或工作邮箱，统一在一个收件箱内收发与管理。
-                </p>
-              </div>
-              <button
-                type="button"
-                aria-label="关闭弹窗"
-                onClick={() => setAccountModalOpen(false)}
-                className="inline-flex items-center justify-center w-9 h-9 rounded-full text-light-on-surface-variant hover:bg-light-surface-container shrink-0 cursor-pointer"
-              >
-                <span className="material-symbols-outlined text-title-lg" aria-hidden="true">
-                  close
-                </span>
-              </button>
-            </div>
-
-            <div className="flex flex-wrap items-center gap-gutter-xs" role="group" aria-label="常用邮箱服务商">
-              {PROVIDER_KEYS.map((key) => {
-                const p = EMAIL_PROVIDER_PRESETS[key];
-                const active = selectedProvider === key;
-                return (
-                  <button
-                    key={key}
-                    type="button"
-                    onClick={() => handleSelectProvider(key)}
-                    className={`px-gutter-md py-gutter-xs rounded-full font-label text-label-md transition-colors duration-state-change cursor-pointer ${
-                      active
-                        ? 'bg-light-secondary-container text-light-on-secondary-container'
-                        : 'bg-light-surface-container-low text-light-on-surface-variant hover:bg-light-surface-container'
-                    }`}
-                  >
-                    {p.label}
-                  </button>
-                );
-              })}
-            </div>
-
-            <div className="flex flex-col gap-gutter-sm">
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-gutter-sm">
-                <label className="flex flex-col gap-gutter-xs">
-                  <span className="font-label text-label-md text-light-on-surface-variant">
-                    邮箱地址
-                  </span>
-                  <input
-                    type="email"
-                    value={newEmail}
-                    onChange={(e) => setNewEmail(e.target.value)}
-                    placeholder="例如：name@qq.com 或 name@163.com"
-                    className="w-full px-gutter-md py-gutter-sm rounded-lg bg-light-surface-container-low border-0 font-mono text-mono-sm text-light-on-surface focus:ring-1 focus:ring-light-primary focus:outline-none"
-                  />
-                </label>
-                <label className="flex flex-col gap-gutter-xs">
-                  <span className="font-label text-label-md text-light-on-surface-variant">
-                    账户备注名称
-                  </span>
-                  <input
-                    type="text"
-                    value={newLabel}
-                    onChange={(e) => setNewLabel(e.target.value)}
-                    placeholder="例如：个人主邮 / 项目组邮箱"
-                    className="w-full px-gutter-md py-gutter-sm rounded-lg bg-light-surface-container-low border-0 font-body text-body-md text-light-on-surface focus:ring-1 focus:ring-light-primary focus:outline-none"
-                  />
-                </label>
-              </div>
-
-              <label className="flex flex-col gap-gutter-xs">
-                <span className="font-label text-label-md text-light-on-surface-variant">
-                  授权码 / IMAP 密码
-                </span>
-                <input
-                  type="password"
-                  value={newPass}
-                  onChange={(e) => setNewPass(e.target.value)}
-                  placeholder="输入邮箱客户端授权码或应用专用密码"
-                  className="w-full px-gutter-md py-gutter-sm rounded-lg bg-light-surface-container-low border-0 font-body text-body-md text-light-on-surface focus:ring-1 focus:ring-light-primary focus:outline-none"
-                />
-              </label>
-
-              <div className="grid grid-cols-12 gap-gutter-sm bg-light-surface-container-low/70 rounded-xl p-gutter-md">
-                <label className="col-span-8 flex flex-col gap-gutter-xs">
-                  <span className="font-label text-label-sm text-light-on-surface-variant">
-                    IMAP 服务器
-                  </span>
-                  <input
-                    type="text"
-                    value={imapHost}
-                    onChange={(e) => setImapHost(e.target.value)}
-                    className="w-full px-gutter-sm py-gutter-xs rounded-lg bg-light-surface-container-lowest border-0 font-mono text-mono-sm text-light-on-surface focus:ring-1 focus:ring-light-primary focus:outline-none"
-                  />
-                </label>
-                <label className="col-span-4 flex flex-col gap-gutter-xs">
-                  <span className="font-label text-label-sm text-light-on-surface-variant">
-                    IMAP 端口
-                  </span>
-                  <input
-                    type="text"
-                    value={imapPort}
-                    onChange={(e) => setImapPort(e.target.value)}
-                    className="w-full px-gutter-sm py-gutter-xs rounded-lg bg-light-surface-container-lowest border-0 font-mono text-mono-sm tabular-nums text-light-on-surface focus:ring-1 focus:ring-light-primary focus:outline-none"
-                  />
-                </label>
-                <label className="col-span-8 flex flex-col gap-gutter-xs">
-                  <span className="font-label text-label-sm text-light-on-surface-variant">
-                    SMTP 服务器
-                  </span>
-                  <input
-                    type="text"
-                    value={smtpHost}
-                    onChange={(e) => setSmtpHost(e.target.value)}
-                    className="w-full px-gutter-sm py-gutter-xs rounded-lg bg-light-surface-container-lowest border-0 font-mono text-mono-sm text-light-on-surface focus:ring-1 focus:ring-light-primary focus:outline-none"
-                  />
-                </label>
-                <label className="col-span-4 flex flex-col gap-gutter-xs">
-                  <span className="font-label text-label-sm text-light-on-surface-variant">
-                    SMTP 端口
-                  </span>
-                  <input
-                    type="text"
-                    value={smtpPort}
-                    onChange={(e) => setSmtpPort(e.target.value)}
-                    className="w-full px-gutter-sm py-gutter-xs rounded-lg bg-light-surface-container-lowest border-0 font-mono text-mono-sm tabular-nums text-light-on-surface focus:ring-1 focus:ring-light-primary focus:outline-none"
-                  />
-                </label>
-              </div>
-
-              {testResult && (
-                <p
-                  className={`font-label text-label-sm ${
-                    testResult.success ? 'text-light-secondary' : 'text-light-error'
-                  }`}
-                >
-                  {testResult.message}
-                </p>
-              )}
-            </div>
-
-            <div className="flex flex-wrap items-center justify-between gap-gutter-sm pt-gutter-sm">
-              <button
-                type="button"
-                disabled={testingConn}
-                onClick={() => void handleTestAccountModal()}
-                className="px-gutter-md py-gutter-sm rounded-full bg-light-surface-container-low text-light-on-surface hover:bg-light-surface-container font-label text-label-md transition-colors duration-state-change whitespace-nowrap cursor-pointer disabled:opacity-60"
-              >
-                {testingConn ? '正在测试连接...' : '测试 IMAP/SMTP 连接'}
-              </button>
-
-              <div className="flex items-center gap-gutter-sm ml-auto">
-                <button
-                  type="button"
-                  onClick={() => setAccountModalOpen(false)}
-                  className="px-gutter-md py-gutter-sm rounded-full bg-light-surface-container-low text-light-on-surface hover:bg-light-surface-container font-label text-label-lg transition-colors duration-state-change whitespace-nowrap cursor-pointer"
-                >
-                  取消
-                </button>
-                <button
-                  type="button"
-                  onClick={() => void handleSaveAccountModal()}
-                  className="px-gutter-lg py-gutter-sm rounded-full bg-light-primary text-light-on-primary hover:bg-light-primary-container font-label text-label-lg transition-colors duration-state-change whitespace-nowrap cursor-pointer"
-                >
-                  加密保存并关联
-                </button>
-              </div>
-            </div>
+        <div className="flex flex-col gap-3">
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 sm:gap-gutter-sm">
+            <label className="flex flex-col gap-gutter-xs">
+              <span className="font-label text-label-md text-light-on-surface-variant">
+                邮箱地址
+              </span>
+              <input
+                type="email"
+                value={newEmail}
+                onChange={(e) => setNewEmail(e.target.value)}
+                placeholder="例如：name@qq.com 或 name@163.com"
+                className="w-full px-gutter-md py-gutter-sm rounded-lg bg-light-surface-container-low border-0 font-mono text-mono-sm text-light-on-surface focus:ring-1 focus:ring-light-primary focus:outline-none"
+              />
+            </label>
+            <label className="flex flex-col gap-gutter-xs">
+              <span className="font-label text-label-md text-light-on-surface-variant">
+                账户备注名称
+              </span>
+              <input
+                type="text"
+                value={newLabel}
+                onChange={(e) => setNewLabel(e.target.value)}
+                placeholder="例如：个人主邮 / 项目组邮箱"
+                className="w-full px-gutter-md py-gutter-sm rounded-lg bg-light-surface-container-low border-0 font-body text-body-md text-light-on-surface focus:ring-1 focus:ring-light-primary focus:outline-none"
+              />
+            </label>
           </div>
+
+          <label className="flex flex-col gap-gutter-xs">
+            <span className="font-label text-label-md text-light-on-surface-variant">
+              授权码 / IMAP 密码
+            </span>
+            <input
+              type="password"
+              value={newPass}
+              onChange={(e) => setNewPass(e.target.value)}
+              placeholder="输入邮箱客户端授权码或应用专用密码"
+              className="w-full px-gutter-md py-gutter-sm rounded-lg bg-light-surface-container-low border-0 font-body text-body-md text-light-on-surface focus:ring-1 focus:ring-light-primary focus:outline-none"
+            />
+          </label>
+
+          <div className="grid grid-cols-12 gap-2.5 md:gap-gutter-sm bg-light-surface-container-low/70 rounded-xl p-3 md:p-gutter-md">
+            <label className="col-span-8 flex flex-col gap-gutter-xs">
+              <span className="font-label text-label-sm text-light-on-surface-variant">
+                IMAP 服务器
+              </span>
+              <input
+                type="text"
+                value={imapHost}
+                onChange={(e) => setImapHost(e.target.value)}
+                className="w-full px-gutter-sm py-2 sm:py-gutter-xs rounded-lg bg-light-surface-container-lowest border-0 font-mono text-mono-sm text-light-on-surface focus:ring-1 focus:ring-light-primary focus:outline-none"
+              />
+            </label>
+            <label className="col-span-4 flex flex-col gap-gutter-xs">
+              <span className="font-label text-label-sm text-light-on-surface-variant">
+                IMAP 端口
+              </span>
+              <input
+                type="text"
+                value={imapPort}
+                onChange={(e) => setImapPort(e.target.value)}
+                className="w-full px-gutter-sm py-2 sm:py-gutter-xs rounded-lg bg-light-surface-container-lowest border-0 font-mono text-mono-sm tabular-nums text-light-on-surface focus:ring-1 focus:ring-light-primary focus:outline-none"
+              />
+            </label>
+            <label className="col-span-8 flex flex-col gap-gutter-xs">
+              <span className="font-label text-label-sm text-light-on-surface-variant">
+                SMTP 服务器
+              </span>
+              <input
+                type="text"
+                value={smtpHost}
+                onChange={(e) => setSmtpHost(e.target.value)}
+                className="w-full px-gutter-sm py-2 sm:py-gutter-xs rounded-lg bg-light-surface-container-lowest border-0 font-mono text-mono-sm text-light-on-surface focus:ring-1 focus:ring-light-primary focus:outline-none"
+              />
+            </label>
+            <label className="col-span-4 flex flex-col gap-gutter-xs">
+              <span className="font-label text-label-sm text-light-on-surface-variant">
+                SMTP 端口
+              </span>
+              <input
+                type="text"
+                value={smtpPort}
+                onChange={(e) => setSmtpPort(e.target.value)}
+                className="w-full px-gutter-sm py-2 sm:py-gutter-xs rounded-lg bg-light-surface-container-lowest border-0 font-mono text-mono-sm tabular-nums text-light-on-surface focus:ring-1 focus:ring-light-primary focus:outline-none"
+              />
+            </label>
+          </div>
+
+          {testResult && (
+            <p
+              className={`font-label text-label-sm ${
+                testResult.success ? 'text-light-secondary' : 'text-light-error'
+              }`}
+            >
+              {testResult.message}
+            </p>
+          )}
         </div>
-      )}
+      </ResponsiveFormSheet>
     </div>
   );
 };
