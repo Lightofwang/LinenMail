@@ -1,6 +1,7 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { AppRoute } from '../types/mail';
 import { useMobileBackHandler } from '../utils/mobileBackHandler';
+import appIconImg from '../assets/images/linenmail_app_icon_1796396538004.jpg';
 
 interface AppHeaderProps {
   activeRoute: AppRoute;
@@ -115,11 +116,13 @@ export const AppHeader: React.FC<AppHeaderProps> = ({
               onClick={onSelectMailWorkspace}
               className="flex items-center gap-2 text-light-on-surface min-h-[44px] pr-1 rounded-md shrink-0 cursor-pointer"
             >
-              <span className="inline-flex items-center justify-center w-8 h-8 rounded-lg bg-light-primary text-light-on-primary">
-                <span className="material-symbols-outlined text-title-md" aria-hidden="true">
-                  mail
-                </span>
-              </span>
+              <img
+                src={appIconImg}
+                alt=""
+                aria-hidden="true"
+                referrerPolicy="no-referrer"
+                className="w-8 h-8 rounded-lg object-cover shrink-0 shadow-[0_2px_6px_-1px_rgba(144,63,0,0.28)]"
+              />
               <span className="font-headline text-title-lg text-light-on-surface tracking-tight whitespace-nowrap">
                 素笺
               </span>
@@ -180,11 +183,13 @@ export const AppHeader: React.FC<AppHeaderProps> = ({
             onClick={onSelectMailWorkspace}
             className="flex items-center gap-gutter-sm text-light-on-surface focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-light-primary rounded-md px-gutter-xs shrink-0 cursor-pointer"
           >
-            <span className="inline-flex items-center justify-center w-9 h-9 rounded-lg bg-light-primary text-light-on-primary">
-              <span className="material-symbols-outlined text-title-lg" aria-hidden="true">
-                mail
-              </span>
-            </span>
+            <img
+              src={appIconImg}
+              alt=""
+              aria-hidden="true"
+              referrerPolicy="no-referrer"
+              className="w-9 h-9 rounded-lg object-cover shrink-0 shadow-[0_2px_8px_-2px_rgba(144,63,0,0.3)]"
+            />
             <span className="font-headline text-title-lg text-light-on-surface tracking-tight whitespace-nowrap">
               素笺
             </span>

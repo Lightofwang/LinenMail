@@ -176,6 +176,40 @@ pub struct FilterRuleItem {
     pub action_mark_read: Option<bool>,
     #[serde(default)]
     pub action_star: Option<bool>,
+    #[serde(default)]
+    pub notify_enabled: Option<bool>,
+    #[serde(default)]
+    pub notify_color: Option<String>,
+    #[serde(default)]
+    pub notify_style: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct FilterToastItem {
+    pub id: String,
+    pub email_id: String,
+    #[serde(default)]
+    pub account_id: Option<String>,
+    pub sender: String,
+    pub sender_email: String,
+    pub initials: String,
+    pub subject: String,
+    pub preview: String,
+    pub time_label: String,
+    #[serde(default)]
+    pub rule_id: Option<String>,
+    #[serde(default)]
+    pub rule_name: Option<String>,
+    #[serde(default)]
+    pub tag: Option<String>,
+    pub folder: String,
+    pub notify_color: String,
+    pub notify_style: String,
+    #[serde(default)]
+    pub has_attachment: bool,
+    #[serde(default)]
+    pub is_preview: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

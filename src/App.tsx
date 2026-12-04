@@ -233,16 +233,37 @@ export default function App() {
     message: string;
     isError?: boolean;
   } | null>(null);
+  const [sentToast, setSentToast] = useState<string | null>(null);
   const lastBackExitAttemptRef = useRef<number>(0);
   const backExitTimerRef = useRef<number | null>(null);
   const readFlagToastTimerRef = useRef<number | null>(null);
+  const sentToastTimerRef = useRef<number | null>(null);
   const lastForegroundSyncRef = useRef<number>(0);
   const startupSyncRanRef = useRef<boolean>(false);
+  const pendingOpenEmailIdRef = useRef<string | null>(null);
+  const openEmailHandlerRef = useRef<(emailId?: string) => void>(() => {});
+
+  const showSentToast = useCallback((message: string | null) => {
+    if (sentToastTimerRef.current !== null) {
+      window.clearTimeout(sentToastTimerRef.current);
+      sentToastTimerRef.current = null;
+    }
+    setSentToast(message);
+    if (message) {
+      sentToastTimerRef.current = window.setTimeout(() => {
+        setSentToast(null);
+        sentToastTimerRef.current = null;
+      }, 3600);
+    }
+  }, []);
 
   useEffect(() => {
     return () => {
       if (readFlagToastTimerRef.current !== null) {
         window.clearTimeout(readFlagToastTimerRef.current);
+      }
+      if (sentToastTimerRef.current !== null) {
+        window.clearTimeout(sentToastTimerRef.current);
       }
     };
   }, []);
@@ -293,6 +314,12 @@ export default function App() {
           setActiveRoute('compose');
         },
         onScheduledSent: () => {
+          void refreshFromSqlite();
+        },
+        onOpenEmail: (emailId) => {
+          if (!emailId) return;
+          pendingOpenEmailIdRef.current = emailId;
+          openEmailHandlerRef.current(emailId);
           void refreshFromSqlite();
         },
       })
@@ -1454,6 +1481,17 @@ export default function App() {
     setActiveRoute('inbox');
   };
 
+  openEmailHandlerRef.current = handleOpenEmailInInbox;
+
+  useEffect(() => {
+    const pendingId = pendingOpenEmailIdRef.current;
+    if (!pendingId) return;
+    if (emails.some((e) => e.id === pendingId)) {
+      pendingOpenEmailIdRef.current = null;
+      openEmailHandlerRef.current(pendingId);
+    }
+  }, [emails]);
+
   const showDesktopTitleBar = isDesktopFramelessEnv();
 
   if (activeRoute === 'compose') {
@@ -1476,7 +1514,19 @@ export default function App() {
             activeLlm={activeLlm}
             contacts={mergedContacts}
             prefill={composePrefill}
-            onBackToInbox={() => setActiveRoute('inbox')}
+            onBackToInbox={() => {
+              setComposePrefill(null);
+              setActiveRoute('inbox');
+            }}
+            onSentSuccess={({ recipientCount, scheduledLabel }) => {
+              setComposePrefill(null);
+              setActiveRoute('inbox');
+              showSentToast(
+                scheduledLabel
+                  ? `已设定定时发送（${scheduledLabel}）`
+                  : `邮件已发送至 ${recipientCount} 位收件人`
+              );
+            }}
             onSendEmail={handleSendFullEmail}
             onScheduleEmail={handleScheduleEmail}
             onSaveDraft={handleSaveDraft}
@@ -1949,6 +1999,24 @@ export default function App() {
               撤销
             </button>
           )}
+        </div>
+      )}
+
+      {sentToast && !readFlagToast && !backExitPromptVisible && (
+        <div
+          role="status"
+          aria-live="polite"
+          className="fixed left-1/2 -translate-x-1/2 bottom-[calc(4.75rem+env(safe-area-inset-bottom,0px))] md:bottom-6 z-50 max-w-[calc(100vw-2rem)] inline-flex items-center gap-2 px-4 py-2 rounded-full bg-light-inverse-surface/95 text-light-inverse-on-surface shadow-lg"
+        >
+          <span
+            className="material-symbols-outlined text-title-md text-light-secondary-container shrink-0"
+            aria-hidden="true"
+          >
+            check_circle
+          </span>
+          <span className="font-label text-label-md whitespace-nowrap">
+            {sentToast}
+          </span>
         </div>
       )}
 

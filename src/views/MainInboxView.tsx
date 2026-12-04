@@ -22,6 +22,7 @@ import {
   TranslationTargetPreference,
 } from '../types/mail';
 import { AccountScope, getAccountCompactLabel } from '../utils/accountScope';
+import { formatEmailFullTime, formatEmailShortTime } from '../utils/dateFormat';
 import { useMobileBackHandler } from '../utils/mobileBackHandler';
 import {
   detectDefaultTargetLang,
@@ -585,7 +586,7 @@ export const MainInboxView: React.FC<MainInboxViewProps> = ({
 
       const headerLines: string[] = [
         `发件人：${mail.sender}${mail.email ? ` <${mail.email}>` : ''}`,
-        `发送时间：${mail.fullTime || mail.time}`,
+        `发送时间：${formatEmailFullTime(mail.timestampMs, mail.fullTime || mail.time)}`,
       ];
       const recipientText = cleanMailText(mail.recipient || '');
       if (recipientText) {
@@ -1346,7 +1347,7 @@ export const MainInboxView: React.FC<MainInboxViewProps> = ({
                       </div>
                       <div className="relative flex items-center justify-end gap-1 shrink-0 min-w-[58px] h-6">
                         <time className="font-mono text-mono-sm text-light-on-surface-variant tabular-nums transition-opacity duration-150 md:group-hover:opacity-0">
-                          {item.time}
+                          {formatEmailShortTime(item.timestampMs, item.time)}
                         </time>
                         <button
                           type="button"
@@ -1935,7 +1936,7 @@ export const MainInboxView: React.FC<MainInboxViewProps> = ({
               </div>
 
               <time className="font-mono text-mono-sm text-light-on-surface-variant tabular-nums shrink-0">
-                {activeMail.fullTime}
+                {formatEmailFullTime(activeMail.timestampMs, activeMail.fullTime)}
               </time>
             </div>
 

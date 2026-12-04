@@ -13,11 +13,15 @@ use tauri::Manager;
 #[cfg(desktop)]
 use chrono::Local;
 #[cfg(desktop)]
-use commands::run_sync_all_internal;
+use commands::{run_sync_account_internal, run_sync_all_internal};
 #[cfg(desktop)]
-use mail_protocol::send_email_blocking;
+use mail_protocol::{run_account_imap_idle_loop, send_email_blocking};
 #[cfg(desktop)]
 use models::SendEmailPayload;
+#[cfg(desktop)]
+use std::collections::{HashMap, HashSet};
+#[cfg(desktop)]
+use std::sync::atomic::{AtomicBool, Ordering};
 #[cfg(desktop)]
 use std::time::{Duration, Instant};
 #[cfg(desktop)]
@@ -51,6 +55,13 @@ fn write_startup_log(dir_hint: Option<&std::path::Path>, level: &str, message: &
             break;
         }
     }
+}
+
+#[cfg(desktop)]
+struct IdleWorkerEntry {
+    fingerprint: String,
+    stop_flag: Arc<AtomicBool>,
+    active_flag: Arc<AtomicBool>,
 }
 
 #[cfg(desktop)]
@@ -178,6 +189,7 @@ pub fn run() {
         let db_arc = Arc::new(Mutex::new(database));
         app.manage(AppState {
             db: Arc::clone(&db_arc),
+            toast_queue: Arc::new(Mutex::new(Vec::new())),
         });
 
         #[cfg(desktop)]
@@ -191,6 +203,15 @@ pub fn run() {
                 );
             }
 
+            // Pre-warm hidden bottom-right filter notification overlay window so first push appears instantly
+            if let Err(err) = commands::ensure_toast_window(app.handle()) {
+                write_startup_log(
+                    Some(&db_data_dir),
+                    "WARN",
+                    &format!("Toast overlay window pre-warm skipped: {}", err),
+                );
+            }
+
             if let Some(win) = app.get_webview_window("main") {
                 let _ = win.show();
                 let _ = win.unminimize();
@@ -198,10 +219,130 @@ pub fn run() {
             }
 
             let db_for_bg = Arc::clone(&db_arc);
+            let idle_workers: Arc<Mutex<HashMap<String, IdleWorkerEntry>>> =
+                Arc::new(Mutex::new(HashMap::new()));
+
+            // Desktop IMAP IDLE supervisor: maintains a dedicated RFC 2177 IDLE connection
+            // per account whenever sync_frequency == "实时推送", delivering new mail within ~1-2s.
+            let db_for_idle = Arc::clone(&db_arc);
+            let idle_handle = app.handle().clone();
+            let idle_workers_sup = Arc::clone(&idle_workers);
+            tauri::async_runtime::spawn(async move {
+                loop {
+                    let (freq, accounts) = {
+                        match db_for_idle.lock() {
+                            Ok(db) => {
+                                let freq = db
+                                    .get_system_settings()
+                                    .map(|s| s.sync_frequency)
+                                    .unwrap_or_else(|_| "每 5 分钟".into());
+                                let accs = db.list_accounts_with_secrets().unwrap_or_default();
+                                (freq, accs)
+                            }
+                            Err(_) => ("每 5 分钟".into(), Vec::new()),
+                        }
+                    };
+
+                    if freq != "实时推送" {
+                        if let Ok(mut map) = idle_workers_sup.lock() {
+                            for (_, entry) in map.drain() {
+                                entry.stop_flag.store(true, Ordering::SeqCst);
+                            }
+                        }
+                    } else {
+                        let mut desired_ids: HashSet<String> = HashSet::new();
+                        let mut to_spawn = Vec::new();
+
+                        if let Ok(mut map) = idle_workers_sup.lock() {
+                            for acc in accounts {
+                                let host = acc.account.imap_host.as_deref().unwrap_or("").trim();
+                                let port = acc.account.imap_port.unwrap_or(993);
+                                if !acc.account.has_credentials
+                                    || host.is_empty()
+                                    || acc.auth_code.is_empty()
+                                {
+                                    continue;
+                                }
+                                let acc_id = acc.account.id.clone();
+                                desired_ids.insert(acc_id.clone());
+                                let fp = format!(
+                                    "{}|{}|{}|{}",
+                                    host, port, acc.account.email, acc.auth_code
+                                );
+
+                                let needs_spawn = match map.get(&acc_id) {
+                                    Some(existing) if existing.fingerprint == fp => false,
+                                    Some(existing) => {
+                                        existing.stop_flag.store(true, Ordering::SeqCst);
+                                        true
+                                    }
+                                    None => true,
+                                };
+
+                                if needs_spawn {
+                                    let stop_flag = Arc::new(AtomicBool::new(false));
+                                    let active_flag = Arc::new(AtomicBool::new(false));
+                                    map.insert(
+                                        acc_id.clone(),
+                                        IdleWorkerEntry {
+                                            fingerprint: fp,
+                                            stop_flag: Arc::clone(&stop_flag),
+                                            active_flag: Arc::clone(&active_flag),
+                                        },
+                                    );
+                                    to_spawn.push((acc, stop_flag, active_flag));
+                                }
+                            }
+
+                            map.retain(|id, entry| {
+                                if desired_ids.contains(id) {
+                                    true
+                                } else {
+                                    entry.stop_flag.store(true, Ordering::SeqCst);
+                                    false
+                                }
+                            });
+                        }
+
+                        for (acc, stop_flag, active_flag) in to_spawn {
+                            let trigger_handle = idle_handle.clone();
+                            let trigger_db = Arc::clone(&db_for_idle);
+                            let trigger_acc_id = acc.account.id.clone();
+                            let thread_name = format!("linenmail-idle-{}", trigger_acc_id);
+                            let _ = std::thread::Builder::new().name(thread_name).spawn(move || {
+                                let mut last_trigger: Option<Instant> = None;
+                                run_account_imap_idle_loop(
+                                    acc,
+                                    stop_flag,
+                                    active_flag,
+                                    move || {
+                                        if last_trigger
+                                            .map(|t| t.elapsed() < Duration::from_millis(500))
+                                            .unwrap_or(false)
+                                        {
+                                            return;
+                                        }
+                                        last_trigger = Some(Instant::now());
+                                        let h = trigger_handle.clone();
+                                        let db = Arc::clone(&trigger_db);
+                                        let aid = trigger_acc_id.clone();
+                                        tauri::async_runtime::spawn(async move {
+                                            let _ = run_sync_account_internal(&h, db, aid, true).await;
+                                        });
+                                    },
+                                );
+                            });
+                        }
+                    }
+
+                    tokio::time::sleep(Duration::from_secs(5)).await;
+                }
+            });
 
             // Background scheduler: periodic IMAP sync + scheduled email dispatch (desktop only;
             // mobile uses foreground-triggered incremental sync to preserve battery).
             let bg_handle = app.handle().clone();
+            let idle_workers_poll = Arc::clone(&idle_workers);
             tauri::async_runtime::spawn(async move {
                 let mut last_sync = Instant::now();
                 loop {
@@ -247,8 +388,23 @@ pub fn run() {
                         .map(|s| s.sync_frequency)
                         .unwrap_or_else(|| "每 5 分钟".into());
 
+                    let all_idle_active = idle_workers_poll
+                        .lock()
+                        .ok()
+                        .map(|map| {
+                            !map.is_empty()
+                                && map.values().all(|w| w.active_flag.load(Ordering::Relaxed))
+                        })
+                        .unwrap_or(false);
+
                     let interval_secs = match freq.as_str() {
-                        "实时推送" => Some(60u64),
+                        "实时推送" => {
+                            if all_idle_active {
+                                Some(300u64)
+                            } else {
+                                Some(60u64)
+                            }
+                        }
                         "每 5 分钟" => Some(300u64),
                         "每 15 分钟" => Some(900u64),
                         _ => None,
@@ -275,6 +431,14 @@ pub fn run() {
     #[cfg(desktop)]
     let builder = builder.on_window_event(|window, event| {
         if let WindowEvent::CloseRequested { api, .. } = event {
+            if window.label() == "mail-toast" {
+                api.prevent_close();
+                let _ = window.hide();
+                return;
+            }
+            if window.label() != "main" {
+                return;
+            }
             let minimize = window
                 .try_state::<AppState>()
                 .and_then(|state| state.db.lock().ok().and_then(|db| db.get_system_settings().ok()))
@@ -330,6 +494,12 @@ pub fn run() {
             commands::save_system_settings,
             commands::toggle_contact_star,
             commands::send_test_notification,
+            commands::get_pending_toasts,
+            commands::dismiss_toast,
+            commands::resize_toast_window,
+            commands::open_email_from_toast,
+            commands::mark_read_from_toast,
+            commands::preview_filter_toast,
             commands::get_carddav_config,
             commands::sync_carddav_contacts,
             commands::import_contacts_file,

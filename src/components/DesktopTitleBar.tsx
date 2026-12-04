@@ -3,6 +3,7 @@ import { getCurrentWindow } from '@tauri-apps/api/window';
 import { mailService } from '../services/mailService';
 import { isMobileUserAgent } from '../utils/mobileSync';
 import { isMacPlatform } from '../utils/textClean';
+import appIconImg from '../assets/images/linenmail_app_icon_1796396538004.jpg';
 
 /**
  * True only when running inside the Tauri desktop shell (Windows / macOS / Linux).
@@ -189,11 +190,13 @@ export const DesktopTitleBar: React.FC<DesktopTitleBarProps> = ({ subtitle }) =>
       <div
         className="flex items-center gap-2 min-w-0 h-full pointer-events-none"
       >
-        <span className="inline-flex items-center justify-center w-[18px] h-[18px] rounded-[5px] bg-light-primary text-light-on-primary shrink-0">
-          <span className="material-symbols-outlined text-[12px] leading-none" aria-hidden="true">
-            mail
-          </span>
-        </span>
+        <img
+          src={appIconImg}
+          alt=""
+          aria-hidden="true"
+          referrerPolicy="no-referrer"
+          className="w-[18px] h-[18px] rounded-[5px] object-cover shrink-0 shadow-[0_1px_2px_rgba(35,25,20,0.18)]"
+        />
         <span className="font-headline text-label-md text-light-on-surface/85 tracking-tight whitespace-nowrap">
           素笺
         </span>

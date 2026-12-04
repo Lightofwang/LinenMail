@@ -1,6 +1,7 @@
 import React, { useState } from 'react';
 import { EMAIL_PROVIDER_PRESETS, mailService } from '../services/mailService';
 import { AccountConfigInput, TestConnectionResult } from '../types/mail';
+import appIconImg from '../assets/images/linenmail_app_icon_1796396538004.jpg';
 
 interface OnboardingViewProps {
   onComplete: (accountConfig?: AccountConfigInput) => Promise<void> | void;
@@ -90,11 +91,13 @@ export const OnboardingView: React.FC<OnboardingViewProps> = ({ onComplete }) =>
       {/* Brand Top Row (Sticky safe-area header on mobile, floating top row on desktop) */}
       <header className="shrink-0 w-full md:max-w-2xl flex items-center justify-between gap-2 px-4 pt-[calc(0.5rem+env(safe-area-inset-top,0px))] pb-2.5 md:p-0 border-b border-light-surface-container-high md:border-b-0 bg-light-surface-container-lowest md:bg-transparent">
         <div className="flex items-center gap-gutter-sm min-w-0">
-          <span className="inline-flex items-center justify-center w-9 h-9 rounded-lg bg-light-primary text-light-on-primary shrink-0">
-            <span className="material-symbols-outlined text-title-lg" aria-hidden="true">
-              mail
-            </span>
-          </span>
+          <img
+            src={appIconImg}
+            alt=""
+            aria-hidden="true"
+            referrerPolicy="no-referrer"
+            className="w-9 h-9 rounded-lg object-cover shrink-0 shadow-[0_2px_8px_-2px_rgba(144,63,0,0.3)]"
+          />
           <span className="font-headline text-title-lg text-light-on-surface truncate">
             素笺 LinenMail
           </span>

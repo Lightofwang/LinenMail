@@ -143,7 +143,7 @@ jobs:
         run: |
           set -euo pipefail
           npx tauri android init --ci
-          npx tauri icon src-tauri/icons/icon.png
+          npx tauri icon src-tauri/icons/icon-square.png
           node scripts/patch-android-project.mjs
 
       - name: Build Tauri Android ARM64 APK

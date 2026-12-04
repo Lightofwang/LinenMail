@@ -1,6 +1,7 @@
 import { invoke } from '@tauri-apps/api/core';
 import { listen, UnlistenFn } from '@tauri-apps/api/event';
 import { getCurrentWebview } from '@tauri-apps/api/webview';
+import { formatEmailFullTime } from '../utils/dateFormat';
 import {
   AccountConfigInput,
   CacheStats,
@@ -18,6 +19,7 @@ import {
   EmailSearchResult,
   EmailTranslationRecord,
   FilterRuleItem,
+  FilterToastItem,
   ImapFolderItem,
   LlmProfile,
   LoadOlderResult,
@@ -364,7 +366,7 @@ export function aggregateContactsFromEmails(
             ? '团队协作'
             : '往来联系人',
         starred: starSet.has(key),
-        lastActive: mail.fullTime,
+        lastActive: formatEmailFullTime(mail.timestampMs, mail.fullTime),
         attachments: [],
         threads: [],
       };
@@ -380,14 +382,16 @@ export function aggregateContactsFromEmails(
         contact.initials = cleanName.charAt(0).toUpperCase();
       }
       if (!contact.lastActive || contact.lastActive === '通讯录') {
-        contact.lastActive = mail.fullTime;
+        contact.lastActive = formatEmailFullTime(mail.timestampMs, mail.fullTime);
       }
     }
+
+    const resolvedFullTime = formatEmailFullTime(mail.timestampMs, mail.fullTime);
 
     if (!contact.threads.some((t) => t.emailId === mail.id || t.subject === mail.subject)) {
       contact.threads.unshift({
         subject: mail.subject,
-        time: mail.fullTime,
+        time: resolvedFullTime,
         snippet: mail.preview,
         emailId: mail.id,
       });
@@ -410,7 +414,7 @@ export function aggregateContactsFromEmails(
           id: att.id,
           name: att.name,
           size: att.size,
-          date: mail.fullTime,
+          date: resolvedFullTime,
           dir: mail.folder === 'sent' ? '我发送' : '对方发送',
           icon: guessAttachmentIcon(att.name),
           emailId: mail.id,
@@ -448,12 +452,12 @@ export function aggregateContactsFromEmails(
           group: isSameCompany ? 'team' : 'partner',
           groupLabel: isSameCompany ? '团队协作' : '往来联系人',
           starred: starSet.has(otherEmail),
-          lastActive: mail.fullTime,
+          lastActive: resolvedFullTime,
           attachments: [],
           threads: [
             {
               subject: mail.subject,
-              time: mail.fullTime,
+              time: resolvedFullTime,
               snippet: mail.preview,
               emailId: mail.id,
             },
@@ -1098,33 +1102,35 @@ export const mailService = {
     return isMobileNativeRuntime();
   },
 
-  async sendTestNotification(): Promise<{ ok: boolean; message: string }> {
+  async previewFilterToast(
+    payload: FilterToastItem
+  ): Promise<{ mode: 'desktop' | 'web'; message: string }> {
+    if (isTauriRuntime() && !isMobileNativeRuntime()) {
+      await invoke('preview_filter_toast', { payload });
+      return { mode: 'desktop', message: '已在屏幕右下角弹出自定义提醒' };
+    }
+    return { mode: 'web', message: '已在当前页面右下角展示样式预览' };
+  },
+
+  async sendTestNotification(): Promise<{ ok: boolean; mode?: 'desktop' | 'web'; message: string }> {
     if (isTauriRuntime()) {
       try {
         await invoke('send_test_notification');
-        return { ok: true, message: '已触发系统原生通知' };
+        return {
+          ok: true,
+          mode: 'desktop',
+          message: isMobileNativeRuntime()
+            ? '已触发系统通知'
+            : '已在屏幕右下角弹出过滤器样式提醒',
+        };
       } catch (e) {
         return { ok: false, message: String(e) };
       }
     }
-    if (typeof Notification !== 'undefined') {
-      if (Notification.permission === 'granted') {
-        new Notification('素笺 LinenMail', {
-          body: '桌面新邮件通知测试成功',
-        });
-        return { ok: true, message: '已触发浏览器桌面通知' };
-      }
-      if (Notification.permission !== 'denied') {
-        const perm = await Notification.requestPermission();
-        if (perm === 'granted') {
-          new Notification('素笺 LinenMail', { body: '桌面新邮件通知测试成功' });
-          return { ok: true, message: '已授权并发送桌面通知' };
-        }
-      }
-    }
     return {
       ok: true,
-      message: '通知开关已启用（在 Windows 桌面端将使用系统原生 Toast 通知）',
+      mode: 'web',
+      message: '已在页面右下角展示自定义提醒预览（Windows 桌面端将浮于屏幕右下角）',
     };
   },
 
@@ -1132,6 +1138,7 @@ export const mailService = {
     onSyncComplete?: (summary: SyncSummary) => void;
     onTrayCompose?: () => void;
     onScheduledSent?: (id: string) => void;
+    onOpenEmail?: (emailId: string) => void;
   }): Promise<() => void> {
     if (!isTauriRuntime()) return () => {};
     const unlisteners: UnlistenFn[] = [];
@@ -1151,6 +1158,13 @@ export const mailService = {
       unlisteners.push(
         await listen<string>('linenmail://scheduled-sent', (ev) =>
           handlers.onScheduledSent?.(ev.payload)
+        )
+      );
+    }
+    if (handlers.onOpenEmail) {
+      unlisteners.push(
+        await listen<string>('linenmail://open-email', (ev) =>
+          handlers.onOpenEmail?.(ev.payload)
         )
       );
     }

@@ -11,10 +11,8 @@ use crate::models::*;
 use base64::{engine::general_purpose::STANDARD as B64, Engine};
 use chrono::Local;
 use std::fs;
-use std::sync::{Arc, Mutex};
-#[cfg(not(desktop))]
-use tauri::Manager;
-use tauri::{AppHandle, Emitter, State};
+use std::sync::{Arc, Mutex, OnceLock};
+use tauri::{AppHandle, Emitter, Manager, State};
 #[cfg(desktop)]
 use tauri_plugin_dialog::DialogExt;
 use tauri_plugin_notification::NotificationExt;
@@ -22,6 +20,7 @@ use uuid::Uuid;
 
 pub struct AppState {
     pub db: Arc<Mutex<Database>>,
+    pub toast_queue: Arc<Mutex<Vec<FilterToastItem>>>,
 }
 
 #[tauri::command]
@@ -351,11 +350,18 @@ pub async fn move_email_to_folder(
     db.move_email_folder(&email_id, &stored_folder_key, is_archive)
 }
 
+fn sync_mutex() -> &'static tokio::sync::Mutex<()> {
+    static LOCK: OnceLock<tokio::sync::Mutex<()>> = OnceLock::new();
+    LOCK.get_or_init(|| tokio::sync::Mutex::new(()))
+}
+
 pub async fn run_sync_all_internal(
     app: &AppHandle,
     db_arc: Arc<Mutex<Database>>,
     emit_event: bool,
 ) -> Result<SyncSummary, String> {
+    let _sync_guard = sync_mutex().lock().await;
+
     let accounts = {
         let db = db_arc.lock().map_err(|_| "数据库锁异常".to_string())?;
         db.list_accounts_with_secrets()?
@@ -396,19 +402,9 @@ pub async fn run_sync_all_internal(
 
     let new_unread_count = notifications.len();
 
-    // Send native Windows desktop notification for newly arrived unread emails
+    // Deliver new unread mail alerts (filter-styled bottom-right overlay on desktop, native notification on mobile)
     if notify_enabled && new_unread_count > 0 && !is_in_quiet_hours(quiet_night) {
-        let (title, body) = if new_unread_count == 1 {
-            let n = &notifications[0];
-            (format!("新邮件 · {}", n.sender), n.subject.clone())
-        } else {
-            let first = &notifications[0];
-            (
-                format!("收到 {} 封新邮件", new_unread_count),
-                format!("{}：{}", first.sender, first.subject),
-            )
-        };
-        let _ = app.notification().builder().title(&title).body(&body).show();
+        deliver_incoming_mail_notifications(app, &notifications);
     }
 
     let summary = SyncSummary {
@@ -420,6 +416,69 @@ pub async fn run_sync_all_internal(
     };
 
     if emit_event {
+        let _ = app.emit("linenmail://sync-complete", &summary);
+    }
+    Ok(summary)
+}
+
+#[cfg(desktop)]
+pub async fn run_sync_account_internal(
+    app: &AppHandle,
+    db_arc: Arc<Mutex<Database>>,
+    account_id: String,
+    emit_event: bool,
+) -> Result<SyncSummary, String> {
+    let _sync_guard = sync_mutex().lock().await;
+
+    let target_account = {
+        let db = db_arc.lock().map_err(|_| "数据库锁异常".to_string())?;
+        db.list_accounts_with_secrets()?
+            .into_iter()
+            .find(|a| a.account.id == account_id && a.account.has_credentials)
+    };
+
+    let Some(acc) = target_account else {
+        return Ok(SyncSummary {
+            fetched_count: 0,
+            new_unread_count: 0,
+            synced_accounts: 0,
+            errors: vec![],
+            synced_at: Local::now().format("%H:%M:%S").to_string(),
+        });
+    };
+
+    let (notify_enabled, quiet_night) = {
+        let db = db_arc.lock().map_err(|_| "数据库锁异常".to_string())?;
+        let settings = db.get_system_settings()?;
+        let profile = db.get_user_profile()?;
+        (settings.desktop_notifications, profile.quiet_night_mode)
+    };
+
+    let db_for_task = Arc::clone(&db_arc);
+    let (fetched_count, errors, notifications) = tokio::task::spawn_blocking(move || {
+        match sync_account_blocking(&db_for_task, &acc) {
+            Ok((cnt, ns)) => (cnt, vec![], ns),
+            Err(e) => (0, vec![format!("{}: {}", acc.account.email, e)], vec![]),
+        }
+    })
+    .await
+    .map_err(|e| format!("实时推送同步任务中断: {}", e))?;
+
+    let new_unread_count = notifications.len();
+
+    if notify_enabled && new_unread_count > 0 && !is_in_quiet_hours(quiet_night) {
+        deliver_incoming_mail_notifications(app, &notifications);
+    }
+
+    let summary = SyncSummary {
+        fetched_count,
+        new_unread_count,
+        synced_accounts: 1,
+        errors,
+        synced_at: Local::now().format("%H:%M:%S").to_string(),
+    };
+
+    if emit_event && (fetched_count > 0 || !summary.errors.is_empty()) {
         let _ = app.emit("linenmail://sync-complete", &summary);
     }
     Ok(summary)
@@ -1301,14 +1360,408 @@ pub fn toggle_contact_star(
     db.toggle_contact_star(&email)
 }
 
+#[cfg(desktop)]
+pub fn ensure_toast_window(app: &AppHandle) -> Result<tauri::WebviewWindow, String> {
+    if let Some(existing) = app.get_webview_window("mail-toast") {
+        return Ok(existing);
+    }
+
+    let builder = tauri::WebviewWindowBuilder::new(
+        app,
+        "mail-toast",
+        tauri::WebviewUrl::App("index.html?window=toast".into()),
+    )
+    .title("素笺新邮件提醒")
+    .inner_size(408.0, 184.0)
+    .decorations(false)
+    .resizable(false)
+    .always_on_top(true)
+    .skip_taskbar(true)
+    .focused(false)
+    .visible(false)
+    .shadow(false);
+
+    #[cfg(not(target_os = "macos"))]
+    let builder = builder.transparent(true);
+
+    let win = builder
+        .build()
+        .map_err(|e| format!("创建桌面右下角提醒窗口失败: {}", e))?;
+
+    position_toast_window_bottom_right(app, &win, 184.0);
+    Ok(win)
+}
+
+#[cfg(desktop)]
+fn position_toast_window_bottom_right(
+    app: &AppHandle,
+    win: &tauri::WebviewWindow,
+    logical_height: f64,
+) {
+    let width_logical = 408.0_f64;
+    let clamped_h = logical_height.clamp(84.0, 580.0);
+    let _ = win.set_size(tauri::Size::Logical(tauri::LogicalSize::new(
+        width_logical,
+        clamped_h,
+    )));
+    if let Ok(Some(monitor)) = app.primary_monitor() {
+        let work = monitor.work_area();
+        let scale = monitor.scale_factor();
+        let margin = (16.0 * scale).round() as i32;
+        let phys_w = (width_logical * scale).round() as i32;
+        let phys_h = (clamped_h * scale).round() as i32;
+        let x = work.position.x + (work.size.width as i32) - phys_w - margin;
+        let y = work.position.y + (work.size.height as i32) - phys_h - margin;
+        let _ = win.set_position(tauri::Position::Physical(tauri::PhysicalPosition::new(
+            x, y,
+        )));
+    }
+}
+
+#[cfg(desktop)]
+fn dispatch_desktop_toasts(
+    app: &AppHandle,
+    new_items: Vec<FilterToastItem>,
+) -> Result<(), String> {
+    if new_items.is_empty() {
+        return Ok(());
+    }
+
+    let snapshot = {
+        let state = app.state::<AppState>();
+        let mut queue = state
+            .toast_queue
+            .lock()
+            .map_err(|_| "提醒队列锁异常".to_string())?;
+        for item in new_items {
+            if !item.is_preview {
+                queue.retain(|q| q.email_id != item.email_id);
+            }
+            queue.push(item);
+        }
+        if queue.len() > 4 {
+            let overflow = queue.len() - 4;
+            queue.drain(0..overflow);
+        }
+        queue.clone()
+    };
+
+    let win = ensure_toast_window(app)?;
+    let estimated_height: f64 = snapshot
+        .iter()
+        .map(|it| match it.notify_style.as_str() {
+            "minimal" => 100.0,
+            "urgent" => 168.0,
+            _ => 154.0,
+        })
+        .sum::<f64>()
+        + 24.0;
+    position_toast_window_bottom_right(app, &win, estimated_height);
+    let _ = win.emit("linenmail://toast-queue", &snapshot);
+    let _ = win.show();
+    Ok(())
+}
+
+fn deliver_incoming_mail_notifications(
+    app: &AppHandle,
+    notifications: &[crate::mail_protocol::SyncedMailNotification],
+) {
+    if notifications.is_empty() {
+        return;
+    }
+
+    #[cfg(desktop)]
+    {
+        let start = notifications.len().saturating_sub(3);
+        let toasts: Vec<FilterToastItem> = notifications[start..]
+            .iter()
+            .map(|n| FilterToastItem {
+                id: format!("toast-{}", Uuid::new_v4()),
+                email_id: n.email_id.clone(),
+                account_id: n.account_id.clone(),
+                sender: n.sender.clone(),
+                sender_email: n.sender_email.clone(),
+                initials: n.initials.clone(),
+                subject: n.subject.clone(),
+                preview: n.preview.clone(),
+                time_label: n.time_label.clone(),
+                rule_id: n.rule_id.clone(),
+                rule_name: n.rule_name.clone(),
+                tag: n.tag.clone(),
+                folder: n.folder.clone(),
+                notify_color: n
+                    .notify_color
+                    .clone()
+                    .unwrap_or_else(|| "terracotta".to_string()),
+                notify_style: n
+                    .notify_style
+                    .clone()
+                    .unwrap_or_else(|| "letterpress".to_string()),
+                has_attachment: n.has_attachment,
+                is_preview: false,
+            })
+            .collect();
+
+        if dispatch_desktop_toasts(app, toasts).is_ok() {
+            return;
+        }
+    }
+
+    let new_unread_count = notifications.len();
+    let (title, body) = if new_unread_count == 1 {
+        let n = &notifications[0];
+        let prefix = n
+            .rule_name
+            .as_deref()
+            .map(|r| format!("【{}】", r))
+            .unwrap_or_default();
+        (format!("{}新邮件 · {}", prefix, n.sender), n.subject.clone())
+    } else {
+        let first = &notifications[0];
+        (
+            format!("收到 {} 封新邮件", new_unread_count),
+            format!("{}：{}", first.sender, first.subject),
+        )
+    };
+    let _ = app.notification().builder().title(&title).body(&body).show();
+}
+
 #[tauri::command]
-pub fn send_test_notification(app: AppHandle) -> Result<(), String> {
-    app.notification()
-        .builder()
-        .title("素笺 LinenMail")
-        .body("桌面新邮件提醒已就绪，后台同步时将自动静默通知。")
-        .show()
-        .map_err(|e| format!("发送桌面通知失败: {}", e))
+pub fn get_pending_toasts(state: State<'_, AppState>) -> Result<Vec<FilterToastItem>, String> {
+    let queue = state
+        .toast_queue
+        .lock()
+        .map_err(|_| "提醒队列锁异常".to_string())?;
+    Ok(queue.clone())
+}
+
+#[tauri::command]
+pub fn dismiss_toast(
+    #[allow(unused_variables)] app: AppHandle,
+    state: State<'_, AppState>,
+    toast_id: Option<String>,
+) -> Result<(), String> {
+    #[allow(unused_variables)]
+    let remaining = {
+        let mut queue = state
+            .toast_queue
+            .lock()
+            .map_err(|_| "提醒队列锁异常".to_string())?;
+        match toast_id {
+            Some(id) => queue.retain(|item| item.id != id),
+            None => queue.clear(),
+        }
+        queue.clone()
+    };
+
+    #[cfg(desktop)]
+    {
+        if let Some(win) = app.get_webview_window("mail-toast") {
+            let _ = win.emit("linenmail://toast-queue", &remaining);
+            if remaining.is_empty() {
+                let _ = win.hide();
+            }
+        }
+    }
+    Ok(())
+}
+
+#[tauri::command]
+pub fn resize_toast_window(
+    #[allow(unused_variables)] app: AppHandle,
+    #[allow(unused_variables)] height: f64,
+) -> Result<(), String> {
+    #[cfg(desktop)]
+    {
+        if let Some(win) = app.get_webview_window("mail-toast") {
+            if height <= 4.0 {
+                let _ = win.hide();
+            } else {
+                position_toast_window_bottom_right(&app, &win, height);
+            }
+        }
+    }
+    Ok(())
+}
+
+#[tauri::command]
+pub fn open_email_from_toast(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    email_id: String,
+    toast_id: String,
+    is_preview: bool,
+) -> Result<(), String> {
+    #[allow(unused_variables)]
+    let remaining = {
+        let mut queue = state
+            .toast_queue
+            .lock()
+            .map_err(|_| "提醒队列锁异常".to_string())?;
+        queue.retain(|item| item.id != toast_id);
+        queue.clone()
+    };
+
+    #[cfg(desktop)]
+    {
+        if let Some(toast_win) = app.get_webview_window("mail-toast") {
+            let _ = toast_win.emit("linenmail://toast-queue", &remaining);
+            if remaining.is_empty() {
+                let _ = toast_win.hide();
+            }
+        }
+        if let Some(main_win) = app.get_webview_window("main") {
+            let _ = main_win.show();
+            let _ = main_win.unminimize();
+            let _ = main_win.set_focus();
+        }
+    }
+
+    if !is_preview && !email_id.trim().is_empty() {
+        let _ = app.emit("linenmail://open-email", &email_id);
+    }
+    Ok(())
+}
+
+#[tauri::command]
+pub async fn mark_read_from_toast(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    email_id: String,
+    toast_id: String,
+) -> Result<(), String> {
+    #[allow(unused_variables)]
+    let remaining = {
+        let mut queue = state
+            .toast_queue
+            .lock()
+            .map_err(|_| "提醒队列锁异常".to_string())?;
+        queue.retain(|item| item.id != toast_id);
+        queue.clone()
+    };
+
+    #[cfg(desktop)]
+    {
+        if let Some(toast_win) = app.get_webview_window("mail-toast") {
+            let _ = toast_win.emit("linenmail://toast-queue", &remaining);
+            if remaining.is_empty() {
+                let _ = toast_win.hide();
+            }
+        }
+    }
+
+    if email_id.trim().is_empty() || email_id.starts_with("preview-") {
+        return Ok(());
+    }
+
+    let remote_info = {
+        let db = state.db.lock().map_err(|_| "数据库锁异常".to_string())?;
+        db.update_email_flags(&email_id, Some(false), None, None, None)?;
+        let r = db.get_email_remote_ref(&email_id)?;
+        let acc = match &r {
+            Some((aid, _, _)) => db.get_account_with_secret(Some(aid))?,
+            None => None,
+        };
+        (r, acc)
+    };
+
+    if let (Some((_, uid, mailbox)), Some(acc)) = remote_info {
+        if acc.account.has_credentials {
+            let _ = tokio::task::spawn_blocking(move || {
+                let _ = sync_flag_to_imap_blocking(&acc, &mailbox, uid, "+FLAGS.SILENT (\\Seen)");
+            })
+            .await;
+        }
+    }
+
+    let summary = SyncSummary {
+        fetched_count: 0,
+        new_unread_count: 0,
+        synced_accounts: 0,
+        errors: vec![],
+        synced_at: Local::now().format("%H:%M:%S").to_string(),
+    };
+    let _ = app.emit("linenmail://sync-complete", &summary);
+    Ok(())
+}
+
+#[tauri::command]
+pub fn preview_filter_toast(
+    #[allow(unused_variables)] app: AppHandle,
+    #[allow(unused_variables)] payload: FilterToastItem,
+) -> Result<(), String> {
+    #[cfg(desktop)]
+    {
+        let mut item = payload;
+        if item.id.trim().is_empty() {
+            item.id = format!("preview-{}", Uuid::new_v4());
+        }
+        item.is_preview = true;
+        dispatch_desktop_toasts(&app, vec![item])?;
+    }
+    Ok(())
+}
+
+#[tauri::command]
+pub fn send_test_notification(
+    app: AppHandle,
+    #[allow(unused_variables)] state: State<'_, AppState>,
+) -> Result<(), String> {
+    #[cfg(desktop)]
+    {
+        let custom_rule = state
+            .db
+            .lock()
+            .ok()
+            .and_then(|db| db.list_filters().ok())
+            .and_then(|rules| {
+                rules.into_iter().find(|r| {
+                    r.enabled
+                        && r.notify_enabled != Some(false)
+                        && (r.notify_color.is_some() || r.notify_style.is_some())
+                })
+            });
+
+        let toast = FilterToastItem {
+            id: format!("preview-{}", Uuid::new_v4()),
+            email_id: "preview-test".into(),
+            account_id: None,
+            sender: "素笺 LinenMail".into(),
+            sender_email: "notify@linenmail.cn".into(),
+            initials: "素".into(),
+            subject: match &custom_rule {
+                Some(r) => format!("规则「{}」右下角样式测试", r.name),
+                None => "桌面右下角新邮件提醒已就绪".into(),
+            },
+            preview: "收到新邮件时将按命中的过滤器配色与卡片样式在屏幕右下角轻盈弹出，点击即可直达邮件详情。".into(),
+            time_label: Local::now().format("%H:%M").to_string(),
+            rule_id: custom_rule.as_ref().map(|r| r.id.clone()),
+            rule_name: custom_rule.as_ref().map(|r| r.name.clone()),
+            tag: custom_rule.as_ref().and_then(|r| r.action_tag.clone()),
+            folder: "inbox".into(),
+            notify_color: custom_rule
+                .as_ref()
+                .and_then(|r| r.notify_color.clone())
+                .unwrap_or_else(|| "terracotta".into()),
+            notify_style: custom_rule
+                .as_ref()
+                .and_then(|r| r.notify_style.clone())
+                .unwrap_or_else(|| "letterpress".into()),
+            has_attachment: false,
+            is_preview: true,
+        };
+        return dispatch_desktop_toasts(&app, vec![toast]);
+    }
+
+    #[cfg(not(desktop))]
+    {
+        app.notification()
+            .builder()
+            .title("素笺 LinenMail")
+            .body("新邮件提醒已就绪，后台同步时将自动通知。")
+            .show()
+            .map_err(|e| format!("发送通知失败: {}", e))
+    }
 }
 
 #[tauri::command]

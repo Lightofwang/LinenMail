@@ -141,6 +141,20 @@ export interface FilterCondition {
   value: string;
 }
 
+export type FilterNotifyColor =
+  | 'terracotta'
+  | 'crimson'
+  | 'jade'
+  | 'cobalt'
+  | 'amber'
+  | 'obsidian';
+
+export type FilterNotifyStyle =
+  | 'letterpress'
+  | 'urgent'
+  | 'wax-seal'
+  | 'minimal';
+
 export interface FilterRuleItem {
   id: string;
   name: string;
@@ -157,6 +171,29 @@ export interface FilterRuleItem {
   actionArchive?: boolean;
   actionMarkRead?: boolean;
   actionStar?: boolean;
+  notifyEnabled?: boolean | null;
+  notifyColor?: FilterNotifyColor | string | null;
+  notifyStyle?: FilterNotifyStyle | string | null;
+}
+
+export interface FilterToastItem {
+  id: string;
+  emailId: string;
+  accountId?: string | null;
+  sender: string;
+  senderEmail: string;
+  initials: string;
+  subject: string;
+  preview: string;
+  timeLabel: string;
+  ruleId?: string | null;
+  ruleName?: string | null;
+  tag?: string | null;
+  folder: string;
+  notifyColor: FilterNotifyColor | string;
+  notifyStyle: FilterNotifyStyle | string;
+  hasAttachment?: boolean;
+  isPreview?: boolean;
 }
 
 export type LlmApiFormat = 'openai' | 'anthropic';

@@ -3,7 +3,7 @@
   "identifier": "desktop-only",
   "description": "Desktop-only capabilities for native file dialogs on Windows, macOS, and Linux.",
   "platforms": ["linux", "macOS", "windows"],
-  "windows": ["main"],
+  "windows": ["main", "mail-toast"],
   "permissions": [
     "dialog:default",
     "core:window:allow-start-dragging",
@@ -11,6 +11,10 @@
     "core:window:allow-toggle-maximize",
     "core:window:allow-maximize",
     "core:window:allow-unmaximize",
-    "core:window:allow-close"
+    "core:window:allow-close",
+    "core:window:allow-hide",
+    "core:window:allow-show",
+    "core:window:allow-set-size",
+    "core:window:allow-set-position"
   ]
 }

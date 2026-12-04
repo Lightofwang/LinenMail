@@ -307,9 +307,24 @@ fn build_smtp_transport(
     Ok(builder.port(smtp_port).credentials(creds).build())
 }
 
+#[derive(Debug, Clone)]
+#[allow(dead_code)]
 pub struct SyncedMailNotification {
+    pub email_id: String,
+    pub account_id: Option<String>,
     pub sender: String,
+    pub sender_email: String,
+    pub initials: String,
     pub subject: String,
+    pub preview: String,
+    pub time_label: String,
+    pub folder: String,
+    pub tag: Option<String>,
+    pub has_attachment: bool,
+    pub rule_id: Option<String>,
+    pub rule_name: Option<String>,
+    pub notify_color: Option<String>,
+    pub notify_style: Option<String>,
 }
 
 pub fn sync_account_blocking(
@@ -1133,9 +1148,15 @@ fn fetch_and_store_uids<T: std::io::Read + std::io::Write>(
         };
 
         // Run blocklist & filter rules only for INBOX messages so custom folder emails stay in place
-        if folder_key == "inbox" && db.evaluate_incoming_email(&mut mail) {
-            continue;
-        }
+        let filter_outcome = if folder_key == "inbox" {
+            let outcome = db.evaluate_incoming_email(&mut mail);
+            if outcome.blocked {
+                continue;
+            }
+            outcome
+        } else {
+            crate::db::IncomingFilterOutcome::default()
+        };
 
         // If a filter rule moved this incoming INBOX email into a remote IMAP folder, queue server-side move
         if folder_key == "inbox" && mail.folder.starts_with("imap:") {
@@ -1151,10 +1172,28 @@ fn fetch_and_store_uids<T: std::io::Read + std::io::Write>(
         let _ = db.upsert_directory_contacts_batch(&harvested_contacts);
         fetched_count += 1;
 
-        if collect_notifications && mail.unread && !mail.archived {
+        if collect_notifications && mail.unread && !mail.archived && !filter_outcome.notify_muted {
+            let clean_tag = if mail.tag.trim().is_empty() {
+                None
+            } else {
+                Some(mail.tag.clone())
+            };
             notifications.push(SyncedMailNotification {
+                email_id: mail.id,
+                account_id: mail.account_id,
                 sender: mail.sender,
+                sender_email: mail.email,
+                initials: mail.initials,
                 subject: mail.subject,
+                preview: mail.preview,
+                time_label: mail.time,
+                folder: mail.folder,
+                tag: clean_tag,
+                has_attachment: mail.attachment.is_some() || !mail.attachments.is_empty(),
+                rule_id: filter_outcome.matched_rule_id,
+                rule_name: filter_outcome.matched_rule_name,
+                notify_color: filter_outcome.notify_color,
+                notify_style: filter_outcome.notify_style,
             });
         }
     }
@@ -2855,3 +2894,569 @@ fn decode_numeric_html_entities(input: &str) -> String {
     }
     out
 }
+
+#[cfg(desktop)]
+#[allow(dead_code)]
+enum IdleSessionExit {
+    Stopped,
+    Unsupported,
+    Disconnected(String),
+}
+
+#[cfg(desktop)]
+fn escape_imap_quoted(input: &str) -> String {
+    let mut out = String::with_capacity(input.len());
+    for ch in input.chars() {
+        match ch {
+            '\\' => out.push_str("\\\\"),
+            '"' => out.push_str("\\\""),
+            '\r' | '\n' => {}
+            _ => out.push(ch),
+        }
+    }
+    out
+}
+
+#[cfg(desktop)]
+fn is_tagged_line(line: &str, tag: &str) -> bool {
+    let trimmed = line.trim_start();
+    matches!(
+        trimmed.strip_prefix(tag),
+        Some(rest) if rest.starts_with(' ') || rest.starts_with('\t')
+    )
+}
+
+#[cfg(desktop)]
+fn is_tagged_ok(line: &str, tag: &str) -> bool {
+    let trimmed = line.trim_start();
+    if let Some(rest) = trimmed.strip_prefix(tag) {
+        let status = rest.trim_start();
+        status
+            .as_bytes()
+            .get(..2)
+            .map(|b| b.eq_ignore_ascii_case(b"OK"))
+            .unwrap_or(false)
+    } else {
+        false
+    }
+}
+
+#[cfg(desktop)]
+fn line_advertises_idle(line: &str) -> bool {
+    if !line.to_ascii_uppercase().contains("CAPABILITY") {
+        return false;
+    }
+    line.split_whitespace()
+        .any(|tok| tok.trim_matches(|c| c == '[' || c == ']' || c == '(' || c == ')').eq_ignore_ascii_case("IDLE"))
+}
+
+#[cfg(desktop)]
+fn parse_untagged_exists_or_recent(line: &str) -> Option<(u32, bool)> {
+    let trimmed = line.trim();
+    let rest = trimmed.strip_prefix('*')?.trim_start();
+    let mut parts = rest.split_whitespace();
+    let num_str = parts.next()?;
+    let kind = parts.next()?;
+    let count = num_str.parse::<u32>().ok()?;
+    if kind.eq_ignore_ascii_case("EXISTS") {
+        Some((count, false))
+    } else if kind.eq_ignore_ascii_case("RECENT") {
+        Some((count, true))
+    } else {
+        None
+    }
+}
+
+#[cfg(desktop)]
+fn open_raw_imap_tls(
+    host: &str,
+    port: u16,
+) -> Result<std::io::BufReader<StreamOwned<ClientConnection, TcpStream>>, String> {
+    let addrs: Vec<_> = (host, port)
+        .to_socket_addrs()
+        .map_err(|e| format!("解析服务器 {} 失败: {}", host, e))?
+        .collect();
+    if addrs.is_empty() {
+        return Err(format!("未解析到服务器 {} 的网络地址", host));
+    }
+    let mut last_err = None;
+    let mut tcp_opt = None;
+    for addr in addrs {
+        match TcpStream::connect_timeout(&addr, Duration::from_secs(15)) {
+            Ok(stream) => {
+                tcp_opt = Some(stream);
+                break;
+            }
+            Err(e) => {
+                last_err = Some(e);
+            }
+        }
+    }
+    let tcp = tcp_opt.ok_or_else(|| {
+        format!(
+            "无法连接 IMAP IDLE {}:{} ({})",
+            host,
+            port,
+            last_err
+                .map(|e| e.to_string())
+                .unwrap_or_else(|| "连接超时".into())
+        )
+    })?;
+    let _ = tcp.set_read_timeout(Some(Duration::from_secs(2)));
+    let _ = tcp.set_write_timeout(Some(Duration::from_secs(15)));
+
+    let server_name = ServerName::try_from(host.to_string())
+        .map_err(|_| format!("无效的 IMAP 服务器主机名: {}", host))?;
+    let conn = ClientConnection::new(imap_tls_config(), server_name)
+        .map_err(|e| format!("IMAP IDLE TLS 初始化失败: {}", e))?;
+    let stream = StreamOwned::new(conn, tcp);
+    Ok(std::io::BufReader::new(stream))
+}
+
+#[cfg(desktop)]
+fn read_imap_line_interruptible<R: std::io::BufRead>(
+    reader: &mut R,
+    partial: &mut Vec<u8>,
+    stop_flag: &AtomicBool,
+    deadline: Instant,
+    last_wall: &mut std::time::SystemTime,
+) -> Result<Option<String>, String> {
+    use std::io::BufRead;
+    loop {
+        if stop_flag.load(Ordering::Relaxed) {
+            return Ok(None);
+        }
+        if Instant::now() >= deadline {
+            return Ok(None);
+        }
+
+        match reader.read_until(b'\n', partial) {
+            Ok(0) => return Err("IMAP IDLE 连接已被服务器关闭".into()),
+            Ok(_) => {
+                *last_wall = std::time::SystemTime::now();
+                if partial.ends_with(b"\n") || partial.len() >= 65_536 {
+                    let bytes = std::mem::take(partial);
+                    return Ok(Some(String::from_utf8_lossy(&bytes).into_owned()));
+                }
+            }
+            Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
+            Err(e)
+                if e.kind() == io::ErrorKind::WouldBlock
+                    || e.kind() == io::ErrorKind::TimedOut =>
+            {
+                let now_wall = std::time::SystemTime::now();
+                if let Ok(delta) = now_wall.duration_since(*last_wall) {
+                    if delta > Duration::from_secs(30) {
+                        return Err("检测到系统休眠或时间跳变，重建 IDLE 连接".into());
+                    }
+                }
+                *last_wall = now_wall;
+                if stop_flag.load(Ordering::Relaxed) || Instant::now() >= deadline {
+                    return Ok(None);
+                }
+            }
+            Err(e) => return Err(format!("IMAP IDLE 读取异常: {}", e)),
+        }
+    }
+}
+
+#[cfg(desktop)]
+fn send_imap_raw(
+    reader: &mut std::io::BufReader<StreamOwned<ClientConnection, TcpStream>>,
+    cmd: &str,
+) -> Result<(), String> {
+    reader
+        .get_mut()
+        .write_all(cmd.as_bytes())
+        .map_err(|e| format!("IMAP IDLE 发送失败: {}", e))?;
+    reader
+        .get_mut()
+        .flush()
+        .map_err(|e| format!("IMAP IDLE 刷新失败: {}", e))
+}
+
+#[cfg(desktop)]
+fn read_until_tag(
+    reader: &mut std::io::BufReader<StreamOwned<ClientConnection, TcpStream>>,
+    partial: &mut Vec<u8>,
+    tag: &str,
+    stop_flag: &AtomicBool,
+    timeout: Duration,
+    last_wall: &mut std::time::SystemTime,
+) -> Result<Vec<String>, String> {
+    let deadline = Instant::now() + timeout;
+    let mut lines = Vec::new();
+    loop {
+        match read_imap_line_interruptible(reader, partial, stop_flag, deadline, last_wall)? {
+            Some(line) => {
+                let done = is_tagged_line(&line, tag);
+                lines.push(line);
+                if done {
+                    return Ok(lines);
+                }
+            }
+            None => {
+                if stop_flag.load(Ordering::Relaxed) {
+                    return Err("STOPPED".into());
+                }
+                return Err(format!("等待 IMAP 命令 {} 响应超时", tag));
+            }
+        }
+    }
+}
+
+#[cfg(desktop)]
+fn run_single_idle_session<F>(
+    host: &str,
+    port: u16,
+    email: &str,
+    auth_code: &str,
+    stop_flag: &AtomicBool,
+    idle_active: &AtomicBool,
+    on_connected_ready: &mut bool,
+    on_trigger: &mut F,
+) -> IdleSessionExit
+where
+    F: FnMut(),
+{
+    let mut reader = match open_raw_imap_tls(host, port) {
+        Ok(r) => r,
+        Err(e) => return IdleSessionExit::Disconnected(e),
+    };
+    let mut partial: Vec<u8> = Vec::with_capacity(256);
+    let mut last_wall = std::time::SystemTime::now();
+
+    // 1. Read server greeting (* OK ...)
+    let greeting = match read_imap_line_interruptible(
+        &mut reader,
+        &mut partial,
+        stop_flag,
+        Instant::now() + Duration::from_secs(15),
+        &mut last_wall,
+    ) {
+        Ok(Some(line)) => line,
+        Ok(None) => {
+            return if stop_flag.load(Ordering::Relaxed) {
+                IdleSessionExit::Stopped
+            } else {
+                IdleSessionExit::Disconnected("等待服务器欢迎消息超时".into())
+            };
+        }
+        Err(e) => return IdleSessionExit::Disconnected(e),
+    };
+    let mut supports_idle = line_advertises_idle(&greeting);
+
+    // 2. LOGIN
+    let login_cmd = format!(
+        "L1 LOGIN \"{}\" \"{}\"\r\n",
+        escape_imap_quoted(email),
+        escape_imap_quoted(auth_code)
+    );
+    if let Err(e) = send_imap_raw(&mut reader, &login_cmd) {
+        return IdleSessionExit::Disconnected(e);
+    }
+    let login_lines = match read_until_tag(
+        &mut reader,
+        &mut partial,
+        "L1",
+        stop_flag,
+        Duration::from_secs(20),
+        &mut last_wall,
+    ) {
+        Ok(lines) => lines,
+        Err(e) if e == "STOPPED" => return IdleSessionExit::Stopped,
+        Err(e) => return IdleSessionExit::Disconnected(e),
+    };
+    for l in &login_lines {
+        if line_advertises_idle(l) {
+            supports_idle = true;
+        }
+    }
+    if !login_lines.last().map(|l| is_tagged_ok(l, "L1")).unwrap_or(false) {
+        return IdleSessionExit::Disconnected("IMAP IDLE 登录失败".into());
+    }
+
+    // 3. RFC 2971 ID (required by NetEase 163/126 before SELECT)
+    let id_cmd = "L2 ID (\"name\" \"LinenMail\" \"version\" \"1.0.1\" \"vendor\" \"LinenMail\" \"support-email\" \"support@linenmail.cn\")\r\n";
+    if send_imap_raw(&mut reader, id_cmd).is_ok() {
+        let _ = read_until_tag(
+            &mut reader,
+            &mut partial,
+            "L2",
+            stop_flag,
+            Duration::from_secs(10),
+            &mut last_wall,
+        );
+    }
+
+    // 4. CAPABILITY check (if IDLE wasn't already advertised in greeting/login)
+    if !supports_idle {
+        if let Err(e) = send_imap_raw(&mut reader, "L3 CAPABILITY\r\n") {
+            return IdleSessionExit::Disconnected(e);
+        }
+        let cap_lines = match read_until_tag(
+            &mut reader,
+            &mut partial,
+            "L3",
+            stop_flag,
+            Duration::from_secs(10),
+            &mut last_wall,
+        ) {
+            Ok(lines) => lines,
+            Err(e) if e == "STOPPED" => return IdleSessionExit::Stopped,
+            Err(e) => return IdleSessionExit::Disconnected(e),
+        };
+        for l in &cap_lines {
+            if line_advertises_idle(l) {
+                supports_idle = true;
+            }
+        }
+        if !supports_idle {
+            let _ = send_imap_raw(&mut reader, "L9 LOGOUT\r\n");
+            return IdleSessionExit::Unsupported;
+        }
+    }
+
+    // 5. SELECT INBOX
+    if let Err(e) = send_imap_raw(&mut reader, "L4 SELECT INBOX\r\n") {
+        return IdleSessionExit::Disconnected(e);
+    }
+    let select_lines = match read_until_tag(
+        &mut reader,
+        &mut partial,
+        "L4",
+        stop_flag,
+        Duration::from_secs(15),
+        &mut last_wall,
+    ) {
+        Ok(lines) => lines,
+        Err(e) if e == "STOPPED" => return IdleSessionExit::Stopped,
+        Err(e) => return IdleSessionExit::Disconnected(e),
+    };
+    if !select_lines.last().map(|l| is_tagged_ok(l, "L4")).unwrap_or(false) {
+        return IdleSessionExit::Disconnected("IMAP IDLE 打开 INBOX 失败".into());
+    }
+    let mut last_exists: Option<u32> = None;
+    for l in &select_lines {
+        if let Some((count, false)) = parse_untagged_exists_or_recent(l) {
+            last_exists = Some(count);
+        }
+    }
+
+    idle_active.store(true, Ordering::SeqCst);
+    // If recovering from a previous disconnect/sleep, run a catch-up sync once immediately
+    if *on_connected_ready {
+        on_trigger();
+    } else {
+        *on_connected_ready = true;
+    }
+
+    // 6. RFC 2177 IDLE keepalive loop (refreshes every 10 minutes to survive NAT/ISP timeouts)
+    let mut tag_seq: u64 = 1;
+    loop {
+        if stop_flag.load(Ordering::Relaxed) {
+            let _ = send_imap_raw(&mut reader, "Q1 LOGOUT\r\n");
+            return IdleSessionExit::Stopped;
+        }
+
+        let tag = format!("I{}", tag_seq);
+        tag_seq += 1;
+        if let Err(e) = send_imap_raw(&mut reader, &format!("{} IDLE\r\n", tag)) {
+            return IdleSessionExit::Disconnected(e);
+        }
+
+        // Wait for continuation '+' line
+        let cont_deadline = Instant::now() + Duration::from_secs(15);
+        let mut entered_idle = false;
+        let mut trigger_before_idle = false;
+        loop {
+            match read_imap_line_interruptible(
+                &mut reader,
+                &mut partial,
+                stop_flag,
+                cont_deadline,
+                &mut last_wall,
+            ) {
+                Ok(Some(line)) => {
+                    let trimmed = line.trim_start();
+                    if trimmed.starts_with('+') {
+                        entered_idle = true;
+                        break;
+                    }
+                    if is_tagged_line(trimmed, &tag) {
+                        if !is_tagged_ok(trimmed, &tag) {
+                            let _ = send_imap_raw(&mut reader, "Q1 LOGOUT\r\n");
+                            return IdleSessionExit::Unsupported;
+                        }
+                        break;
+                    }
+                    if let Some((count, is_recent)) = parse_untagged_exists_or_recent(trimmed) {
+                        if !is_recent {
+                            if last_exists.map(|prev| count > prev).unwrap_or(true) {
+                                trigger_before_idle = true;
+                            }
+                            last_exists = Some(count);
+                        } else if count > 0 {
+                            trigger_before_idle = true;
+                        }
+                    }
+                }
+                Ok(None) => {
+                    return if stop_flag.load(Ordering::Relaxed) {
+                        IdleSessionExit::Stopped
+                    } else {
+                        IdleSessionExit::Disconnected("等待 IDLE 握手超时".into())
+                    };
+                }
+                Err(e) => return IdleSessionExit::Disconnected(e),
+            }
+        }
+
+        if trigger_before_idle {
+            on_trigger();
+        }
+        if !entered_idle {
+            continue;
+        }
+
+        let idle_deadline = Instant::now() + Duration::from_secs(600);
+        let mut should_trigger_sync = false;
+        let mut server_ended_idle = false;
+
+        loop {
+            match read_imap_line_interruptible(
+                &mut reader,
+                &mut partial,
+                stop_flag,
+                idle_deadline,
+                &mut last_wall,
+            ) {
+                Ok(Some(line)) => {
+                    let trimmed = line.trim_start();
+                    if trimmed
+                        .as_bytes()
+                        .get(..5)
+                        .map(|b| b.eq_ignore_ascii_case(b"* BYE"))
+                        .unwrap_or(false)
+                    {
+                        return IdleSessionExit::Disconnected("服务器主动断开 IDLE 连接".into());
+                    }
+                    if is_tagged_line(trimmed, &tag) {
+                        server_ended_idle = true;
+                        break;
+                    }
+                    if let Some((count, is_recent)) = parse_untagged_exists_or_recent(trimmed) {
+                        if !is_recent {
+                            if last_exists.map(|prev| count > prev).unwrap_or(true) {
+                                should_trigger_sync = true;
+                            }
+                            last_exists = Some(count);
+                        } else if count > 0 {
+                            should_trigger_sync = true;
+                        }
+                        if should_trigger_sync {
+                            break;
+                        }
+                    }
+                }
+                Ok(None) => {
+                    // Either stop_flag set or 10-minute keepalive refresh reached
+                    break;
+                }
+                Err(e) => return IdleSessionExit::Disconnected(e),
+            }
+        }
+
+        if !server_ended_idle {
+            if let Err(e) = send_imap_raw(&mut reader, "DONE\r\n") {
+                return IdleSessionExit::Disconnected(e);
+            }
+            match read_until_tag(
+                &mut reader,
+                &mut partial,
+                &tag,
+                stop_flag,
+                Duration::from_secs(10),
+                &mut last_wall,
+            ) {
+                Ok(lines) => {
+                    for l in &lines {
+                        if let Some((count, is_recent)) = parse_untagged_exists_or_recent(l) {
+                            if !is_recent {
+                                if last_exists.map(|prev| count > prev).unwrap_or(true) {
+                                    should_trigger_sync = true;
+                                }
+                                last_exists = Some(count);
+                            } else if count > 0 {
+                                should_trigger_sync = true;
+                            }
+                        }
+                    }
+                }
+                Err(e) if e == "STOPPED" => return IdleSessionExit::Stopped,
+                Err(e) => return IdleSessionExit::Disconnected(e),
+            }
+        }
+
+        if should_trigger_sync {
+            on_trigger();
+        }
+    }
+}
+
+/// Long-running desktop IMAP IDLE loop for a single account.
+/// Automatically reconnects with exponential backoff on network/sleep drops,
+/// and exits cleanly when `stop_flag` is set or when the server does not support IDLE.
+#[cfg(desktop)]
+pub fn run_account_imap_idle_loop<F>(
+    rec: AccountSecretRecord,
+    stop_flag: Arc<AtomicBool>,
+    idle_active: Arc<AtomicBool>,
+    mut on_trigger: F,
+) where
+    F: FnMut(),
+{
+    let host = rec.account.imap_host.as_deref().unwrap_or("").trim().to_string();
+    let port = rec.account.imap_port.unwrap_or(993);
+    let email = rec.account.email.clone();
+    let auth_code = rec.auth_code.clone();
+    if host.is_empty() || email.is_empty() || auth_code.is_empty() {
+        idle_active.store(false, Ordering::SeqCst);
+        return;
+    }
+
+    let mut backoff_secs: u64 = 5;
+    let mut had_connected_before = false;
+
+    while !stop_flag.load(Ordering::Relaxed) {
+        let session_started = Instant::now();
+        let outcome = run_single_idle_session(
+            &host,
+            port,
+            &email,
+            &auth_code,
+            &stop_flag,
+            &idle_active,
+            &mut had_connected_before,
+            &mut on_trigger,
+        );
+        idle_active.store(false, Ordering::SeqCst);
+
+        match outcome {
+            IdleSessionExit::Stopped | IdleSessionExit::Unsupported => break,
+            IdleSessionExit::Disconnected(_) => {
+                if session_started.elapsed() >= Duration::from_secs(60) {
+                    backoff_secs = 5;
+                }
+                let sleep_deadline = Instant::now() + Duration::from_secs(backoff_secs);
+                while Instant::now() < sleep_deadline && !stop_flag.load(Ordering::Relaxed) {
+                    std::thread::sleep(Duration::from_millis(500));
+                }
+                backoff_secs = (backoff_secs * 2).min(60);
+            }
+        }
+    }
+
+    idle_active.store(false, Ordering::SeqCst);
+}
+

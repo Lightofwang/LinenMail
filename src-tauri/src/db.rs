@@ -1,6 +1,6 @@
 use crate::crypto::LocalCipher;
 use crate::models::*;
-use chrono::{DateTime, Local, TimeZone};
+use chrono::{DateTime, Datelike, Local, TimeZone};
 #[cfg(not(any(target_os = "android", target_os = "ios")))]
 use directories::ProjectDirs;
 use rusqlite::{params, params_from_iter, types::Value, Connection, OptionalExtension};
@@ -22,6 +22,16 @@ pub struct AttachmentCacheRecord {
     pub size_bytes: i64,
     pub cache_rel_path: Option<String>,
     pub part_index: usize,
+}
+
+#[derive(Debug, Default, Clone)]
+pub struct IncomingFilterOutcome {
+    pub blocked: bool,
+    pub matched_rule_id: Option<String>,
+    pub matched_rule_name: Option<String>,
+    pub notify_muted: bool,
+    pub notify_color: Option<String>,
+    pub notify_style: Option<String>,
 }
 
 pub struct Database {
@@ -260,7 +270,10 @@ impl Database {
                     action_folder_name TEXT,
                     action_archive INTEGER,
                     action_mark_read INTEGER,
-                    action_star INTEGER
+                    action_star INTEGER,
+                    notify_enabled INTEGER,
+                    notify_color TEXT,
+                    notify_style TEXT
                 );
 
                 CREATE TABLE IF NOT EXISTS llm_profiles (
@@ -356,6 +369,15 @@ impl Database {
             "ALTER TABLE llm_profiles ADD COLUMN api_format TEXT NOT NULL DEFAULT ''",
             [],
         );
+        let _ = self
+            .conn
+            .execute("ALTER TABLE filter_rules ADD COLUMN notify_enabled INTEGER", []);
+        let _ = self
+            .conn
+            .execute("ALTER TABLE filter_rules ADD COLUMN notify_color TEXT", []);
+        let _ = self
+            .conn
+            .execute("ALTER TABLE filter_rules ADD COLUMN notify_style TEXT", []);
         Ok(())
     }
 
@@ -1245,7 +1267,7 @@ impl Database {
                     subject: row.get(9)?,
                     preview: row.get(10)?,
                     time: format_short_time(ts_ms),
-                    full_time: row.get(12)?,
+                    full_time: format_full_time(ts_ms),
                     timestamp_ms: ts_ms,
                     unread: row.get::<_, i64>(14)? != 0,
                     starred: row.get::<_, i64>(15)? != 0,
@@ -1402,7 +1424,7 @@ impl Database {
                     subject: row.get(9)?,
                     preview: row.get(10)?,
                     time: format_short_time(ts_ms),
-                    full_time: row.get(12)?,
+                    full_time: format_full_time(ts_ms),
                     timestamp_ms: ts_ms,
                     unread: row.get::<_, i64>(14)? != 0,
                     starred: row.get::<_, i64>(15)? != 0,
@@ -1718,7 +1740,7 @@ impl Database {
         let mut stmt = self
             .conn
             .prepare(
-                "SELECT id, name, condition_text, action_text, hits, enabled, logic, conditions_json, has_attachment, action_tag, action_folder, action_folder_name, action_archive, action_mark_read, action_star
+                "SELECT id, name, condition_text, action_text, hits, enabled, logic, conditions_json, has_attachment, action_tag, action_folder, action_folder_name, action_archive, action_mark_read, action_star, notify_enabled, notify_color, notify_style
                  FROM filter_rules ORDER BY rowid DESC",
             )
             .map_err(|e| format!("读取过滤规则失败: {}", e))?;
@@ -1744,6 +1766,9 @@ impl Database {
                     action_archive: row.get::<_, Option<i64>>(12)?.map(|v| v != 0),
                     action_mark_read: row.get::<_, Option<i64>>(13)?.map(|v| v != 0),
                     action_star: row.get::<_, Option<i64>>(14)?.map(|v| v != 0),
+                    notify_enabled: row.get::<_, Option<i64>>(15)?.map(|v| v != 0),
+                    notify_color: row.get(16)?,
+                    notify_style: row.get(17)?,
                 })
             })
             .map_err(|e| format!("解析过滤规则失败: {}", e))?;
@@ -1753,7 +1778,7 @@ impl Database {
     pub fn get_filter_rule(&self, id: &str) -> Result<Option<FilterRuleItem>, String> {
         self.conn
             .query_row(
-                "SELECT id, name, condition_text, action_text, hits, enabled, logic, conditions_json, has_attachment, action_tag, action_folder, action_folder_name, action_archive, action_mark_read, action_star
+                "SELECT id, name, condition_text, action_text, hits, enabled, logic, conditions_json, has_attachment, action_tag, action_folder, action_folder_name, action_archive, action_mark_read, action_star, notify_enabled, notify_color, notify_style
                  FROM filter_rules WHERE id = ?1",
                 params![id],
                 |row| {
@@ -1777,6 +1802,9 @@ impl Database {
                         action_archive: row.get::<_, Option<i64>>(12)?.map(|v| v != 0),
                         action_mark_read: row.get::<_, Option<i64>>(13)?.map(|v| v != 0),
                         action_star: row.get::<_, Option<i64>>(14)?.map(|v| v != 0),
+                        notify_enabled: row.get::<_, Option<i64>>(15)?.map(|v| v != 0),
+                        notify_color: row.get(16)?,
+                        notify_style: row.get(17)?,
                     })
                 },
             )
@@ -1792,8 +1820,8 @@ impl Database {
         self.conn
             .execute(
                 "INSERT OR REPLACE INTO filter_rules
-                 (id, name, condition_text, action_text, hits, enabled, logic, conditions_json, has_attachment, action_tag, action_folder, action_folder_name, action_archive, action_mark_read, action_star)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15)",
+                 (id, name, condition_text, action_text, hits, enabled, logic, conditions_json, has_attachment, action_tag, action_folder, action_folder_name, action_archive, action_mark_read, action_star, notify_enabled, notify_color, notify_style)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18)",
                 params![
                     rule.id,
                     rule.name,
@@ -1810,6 +1838,9 @@ impl Database {
                     rule.action_archive.map(|b| if b { 1 } else { 0 }),
                     rule.action_mark_read.map(|b| if b { 1 } else { 0 }),
                     rule.action_star.map(|b| if b { 1 } else { 0 }),
+                    rule.notify_enabled.map(|b| if b { 1 } else { 0 }),
+                    rule.notify_color,
+                    rule.notify_style,
                 ],
             )
             .map_err(|e| format!("保存过滤规则失败: {}", e))?;
@@ -1893,8 +1924,10 @@ impl Database {
     }
 
     /// Evaluates blocklist & active filter rules against an incoming email.
-    /// Returns `true` if the email should be blocked (dropped/deleted), `false` otherwise.
-    pub fn evaluate_incoming_email(&self, mail: &mut EmailItem) -> bool {
+    /// Returns matched rule notification theme & whether the email was blocked.
+    pub fn evaluate_incoming_email(&self, mail: &mut EmailItem) -> IncomingFilterOutcome {
+        let mut outcome = IncomingFilterOutcome::default();
+
         if let Ok(settings) = self.get_system_settings() {
             let sender_lower = mail.email.to_lowercase();
             for blocked in &settings.blocklist {
@@ -1903,15 +1936,18 @@ impl Database {
                     continue;
                 }
                 if b.starts_with('@') && sender_lower.ends_with(&b) {
-                    return true;
+                    outcome.blocked = true;
+                    return outcome;
                 }
                 if sender_lower == b || sender_lower.contains(&b) {
-                    return true;
+                    outcome.blocked = true;
+                    return outcome;
                 }
             }
         }
 
         if let Ok(rules) = self.list_filters() {
+            let mut has_custom_style = false;
             for rule in rules.into_iter().filter(|r| r.enabled) {
                 if email_matches_rule(mail, &rule) {
                     if let Some(ref tag) = rule.action_tag {
@@ -1935,6 +1971,35 @@ impl Database {
                     if rule.action_star.unwrap_or(false) {
                         mail.starred = true;
                     }
+
+                    if rule.notify_enabled == Some(false) {
+                        outcome.notify_muted = true;
+                    }
+
+                    let rule_color = rule
+                        .notify_color
+                        .as_deref()
+                        .map(|s| s.trim())
+                        .filter(|s| !s.is_empty())
+                        .map(|s| s.to_string());
+                    let rule_style = rule
+                        .notify_style
+                        .as_deref()
+                        .map(|s| s.trim())
+                        .filter(|s| !s.is_empty())
+                        .map(|s| s.to_string());
+                    let rule_has_custom = rule_color.is_some() || rule_style.is_some();
+
+                    if outcome.matched_rule_id.is_none() || (!has_custom_style && rule_has_custom) {
+                        outcome.matched_rule_id = Some(rule.id.clone());
+                        outcome.matched_rule_name = Some(rule.name.clone());
+                        outcome.notify_color = rule_color;
+                        outcome.notify_style = rule_style;
+                        if rule_has_custom {
+                            has_custom_style = true;
+                        }
+                    }
+
                     let _ = self.conn.execute(
                         "UPDATE filter_rules SET hits = hits + 1 WHERE id = ?1",
                         params![rule.id],
@@ -1942,7 +2007,7 @@ impl Database {
                 }
             }
         }
-        false
+        outcome
     }
 
     pub fn list_smart_folders(&self, emails: &[EmailItem]) -> Result<Vec<SmartFolderItem>, String> {
@@ -3096,8 +3161,10 @@ pub fn format_short_time(ts_ms: i64) -> String {
         dt.format("%H:%M").to_string()
     } else if (now.date_naive() - dt.date_naive()).num_days() == 1 {
         "昨天".into()
-    } else {
+    } else if dt.year() == now.year() {
         dt.format("%m月%d日").to_string()
+    } else {
+        dt.format("%Y/%m/%d").to_string()
     }
 }
 
@@ -3111,8 +3178,10 @@ pub fn format_full_time(ts_ms: i64) -> String {
         format!("今天 {}", dt.format("%H:%M"))
     } else if (now.date_naive() - dt.date_naive()).num_days() == 1 {
         format!("昨天 {}", dt.format("%H:%M"))
-    } else {
+    } else if dt.year() == now.year() {
         dt.format("%m月%d日 %H:%M").to_string()
+    } else {
+        dt.format("%Y年%m月%d日 %H:%M").to_string()
     }
 }
 

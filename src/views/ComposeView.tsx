@@ -58,6 +58,7 @@ interface ComposeViewProps {
   contacts: ContactItem[];
   prefill: ComposePrefill | null;
   onBackToInbox: () => void;
+  onSentSuccess?: (info: { recipientCount: number; scheduledLabel?: string }) => void;
   onSendEmail: (payload: {
     accountId?: string;
     recipients: string[];
@@ -80,6 +81,7 @@ export const ComposeView: React.FC<ComposeViewProps> = ({
   contacts,
   prefill,
   onBackToInbox,
+  onSentSuccess,
   onSendEmail,
   onScheduleEmail,
   onSaveDraft,
@@ -226,6 +228,11 @@ export const ComposeView: React.FC<ComposeViewProps> = ({
     };
   }, [addAttachmentsAndSyncSubject]);
 
+  const draftIdRef = useRef(draftId);
+  draftIdRef.current = draftId;
+  const onDeleteDraftRef = useRef(onDeleteDraft);
+  onDeleteDraftRef.current = onDeleteDraft;
+
   // Clean up timers on unmount (flush pending send if user navigates away)
   useEffect(() => {
     return () => {
@@ -235,7 +242,12 @@ export const ComposeView: React.FC<ComposeViewProps> = ({
         if (pendingPayloadRef.current) {
           const payload = pendingPayloadRef.current;
           pendingPayloadRef.current = null;
-          void onSendEmail(payload);
+          const pendingDraftId = draftIdRef.current;
+          void onSendEmail(payload).then((res) => {
+            if (res.ok) {
+              void onDeleteDraftRef.current?.(pendingDraftId);
+            }
+          });
         }
       }
     };
@@ -415,9 +427,12 @@ export const ComposeView: React.FC<ComposeViewProps> = ({
       setSentBannerInfo(null);
       setSaveStatus('发送失败，内容已保留在草稿中');
     } else {
-      setSentBannerInfo({ count: payload.recipients.length, pendingUndo: false, secondsLeft: 0 });
-      setSaveStatus('邮件已通过 SMTP 发送成功');
       void onDeleteDraft?.(draftId);
+      if (onSentSuccess) {
+        onSentSuccess({ recipientCount: payload.recipients.length });
+      } else {
+        onBackToInbox();
+      }
     }
   };
 
@@ -549,7 +564,15 @@ export const ComposeView: React.FC<ComposeViewProps> = ({
       scheduledLabel: `${label} ${timeStr}`,
       status: 'pending',
     });
-    setSaveStatus(`已加入后台定时发送队列 · ${label} ${timeStr}`);
+    void onDeleteDraft?.(draftId);
+    if (onSentSuccess) {
+      onSentSuccess({
+        recipientCount: finalRecipients.length,
+        scheduledLabel: `${label} ${timeStr}`,
+      });
+    } else {
+      onBackToInbox();
+    }
   };
 
   const handleDiscard = () => {

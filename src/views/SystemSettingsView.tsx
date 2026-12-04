@@ -1,4 +1,5 @@
 import React, { useMemo, useState } from 'react';
+import { FilterToastCard } from '../components/FilterToastCard';
 import { ResponsiveFormSheet } from '../components/ResponsiveFormSheet';
 import { SwitchToggle } from '../components/SwitchToggle';
 import { mailService, matchesFilterRule } from '../services/mailService';
@@ -6,13 +7,24 @@ import {
   AppRoute,
   EmailItem,
   FilterCondition,
+  FilterNotifyColor,
+  FilterNotifyStyle,
   FilterRuleItem,
+  FilterToastItem,
   ImapFolderItem,
   LabelItem,
   LlmApiFormat,
   LlmProfile,
   SystemSettingsState,
 } from '../types/mail';
+import {
+  buildPreviewToastForRule,
+  describeRuleNotification,
+  FILTER_NOTIFY_COLORS,
+  FILTER_NOTIFY_STYLES,
+  resolveNotifyColor,
+  resolveNotifyStyle,
+} from '../utils/filterNotificationStyles';
 import { useMobileBackHandler } from '../utils/mobileBackHandler';
 
 interface SystemSettingsViewProps {
@@ -130,11 +142,15 @@ export const SystemSettingsView: React.FC<SystemSettingsViewProps> = ({
   const [actionArchiveCheck, setActionArchiveCheck] = useState(false);
   const [actionReadCheck, setActionReadCheck] = useState(false);
   const [actionStarCheck, setActionStarCheck] = useState(false);
+  const [notifyEnabledCheck, setNotifyEnabledCheck] = useState(true);
+  const [notifyColorValue, setNotifyColorValue] = useState<FilterNotifyColor>('terracotta');
+  const [notifyStyleValue, setNotifyStyleValue] = useState<FilterNotifyStyle>('letterpress');
   const [applyExistingCheck, setApplyExistingCheck] = useState(true);
   const [ruleFormError, setRuleFormError] = useState<string | null>(null);
   const [savingRule, setSavingRule] = useState(false);
   const [runningRuleId, setRunningRuleId] = useState<string | null>(null);
   const [ruleToast, setRuleToast] = useState<string | null>(null);
+  const [webPreviewToasts, setWebPreviewToasts] = useState<FilterToastItem[]>([]);
 
   const selectableFolders = useMemo(() => {
     const custom = imapFolders.filter((f) => f.kind === 'custom');
@@ -200,6 +216,9 @@ export const SystemSettingsView: React.FC<SystemSettingsViewProps> = ({
     setActionArchiveCheck(false);
     setActionReadCheck(false);
     setActionStarCheck(false);
+    setNotifyEnabledCheck(true);
+    setNotifyColorValue('terracotta');
+    setNotifyStyleValue('letterpress');
     setApplyExistingCheck(true);
     setRuleModalOpen(true);
   };
@@ -225,8 +244,23 @@ export const SystemSettingsView: React.FC<SystemSettingsViewProps> = ({
     setActionArchiveCheck(Boolean(rule.actionArchive) && !rule.actionFolder);
     setActionReadCheck(Boolean(rule.actionMarkRead));
     setActionStarCheck(Boolean(rule.actionStar));
+    setNotifyEnabledCheck(rule.notifyEnabled !== false);
+    setNotifyColorValue(resolveNotifyColor(rule.notifyColor).id);
+    setNotifyStyleValue(resolveNotifyStyle(rule.notifyStyle).id);
     setApplyExistingCheck(true);
     setRuleModalOpen(true);
+  };
+
+  const triggerFilterToastPreview = async (toast: FilterToastItem) => {
+    try {
+      const res = await mailService.previewFilterToast(toast);
+      if (res.mode === 'web') {
+        setWebPreviewToasts((prev) => [...prev.slice(-2), toast]);
+      }
+      showRuleToast(res.message);
+    } catch (err) {
+      showRuleToast(`触发右下角预览失败：${String(err)}`);
+    }
   };
 
   // Live summary & match preview for Rule Builder Modal
@@ -256,12 +290,23 @@ export const SystemSettingsView: React.FC<SystemSettingsViewProps> = ({
       : null;
   const effectiveFolderName = effectiveFolderKey ? resolvedFolderName || '目标文件夹' : null;
 
+  const hasCustomNotifySetting =
+    !notifyEnabledCheck ||
+    notifyColorValue !== 'terracotta' ||
+    notifyStyleValue !== 'letterpress';
+  const notifyActionLabel = !notifyEnabledCheck
+    ? '静默免打扰（不弹右下角提醒）'
+    : hasCustomNotifySetting
+    ? `右下角弹出「${resolveNotifyColor(notifyColorValue).name} · ${resolveNotifyStyle(notifyStyleValue).name}」提醒`
+    : null;
+
   const selectedActionLabels = [
     effectiveFolderName ? `直接放入文件夹「${effectiveFolderName}」` : null,
     actionTagCheck && cleanTag ? `添加标签「${cleanTag}」` : null,
     actionArchiveCheck ? '跳过收件箱直接归档' : null,
     actionReadCheck ? '自动标记为已读' : null,
     actionStarCheck ? '星标重点标记' : null,
+    notifyActionLabel,
   ].filter(Boolean) as string[];
   const actionSummary = selectedActionLabels.length
     ? selectedActionLabels.join('、')
@@ -285,6 +330,9 @@ export const SystemSettingsView: React.FC<SystemSettingsViewProps> = ({
       actionArchive: actionArchiveCheck,
       actionMarkRead: actionReadCheck,
       actionStar: actionStarCheck,
+      notifyEnabled: notifyEnabledCheck,
+      notifyColor: notifyColorValue,
+      notifyStyle: notifyStyleValue,
     }),
     [
       editingRuleId,
@@ -304,6 +352,30 @@ export const SystemSettingsView: React.FC<SystemSettingsViewProps> = ({
       actionArchiveCheck,
       actionReadCheck,
       actionStarCheck,
+      notifyEnabledCheck,
+      notifyColorValue,
+      notifyStyleValue,
+    ]
+  );
+
+  const modalPreviewToast = useMemo(
+    () =>
+      buildPreviewToastForRule({
+        ruleId: editingRuleId,
+        ruleName: ruleName.trim() || '新建过滤规则',
+        tag: actionTagCheck && cleanTag ? cleanTag : null,
+        folderName: effectiveFolderName,
+        notifyColor: notifyColorValue,
+        notifyStyle: notifyStyleValue,
+      }),
+    [
+      editingRuleId,
+      ruleName,
+      actionTagCheck,
+      cleanTag,
+      effectiveFolderName,
+      notifyColorValue,
+      notifyStyleValue,
     ]
   );
 
@@ -724,9 +796,49 @@ export const SystemSettingsView: React.FC<SystemSettingsViewProps> = ({
                       <p className="font-body text-body-sm text-light-on-surface break-words">
                         动作：{rule.action}
                       </p>
+                      <div className="flex flex-wrap items-center gap-1.5 pt-0.5 text-body-sm text-light-on-surface-variant">
+                        {rule.notifyEnabled !== false && (
+                          <span
+                            className="w-2.5 h-2.5 rounded-full shrink-0 border border-black/10"
+                            style={{ backgroundColor: resolveNotifyColor(rule.notifyColor).swatchHex }}
+                            aria-hidden="true"
+                          />
+                        )}
+                        <span className="font-label text-label-sm text-light-on-surface-variant">
+                          右下角提醒：{describeRuleNotification(rule)}
+                        </span>
+                      </div>
                     </div>
 
                     <div className="flex flex-wrap items-center justify-end gap-gutter-xs shrink-0 self-end sm:self-auto">
+                      {rule.notifyEnabled !== false && (
+                        <button
+                          type="button"
+                          onClick={() =>
+                            void triggerFilterToastPreview(
+                              buildPreviewToastForRule({
+                                ruleId: rule.id,
+                                ruleName: rule.name,
+                                tag: rule.actionTag,
+                                folderName:
+                                  rule.actionFolderName ||
+                                  imapFolders.find((f) => f.folderKey === rule.actionFolder)
+                                    ?.displayName ||
+                                  null,
+                                notifyColor: rule.notifyColor,
+                                notifyStyle: rule.notifyStyle,
+                              })
+                            )
+                          }
+                          title="在右下角试看此规则的新邮件弹窗样式"
+                          className="inline-flex items-center gap-1 px-gutter-sm py-1 rounded-full bg-light-surface-container-lowest text-light-on-surface-variant hover:bg-light-surface-container hover:text-light-on-surface font-label text-label-sm transition-colors whitespace-nowrap cursor-pointer"
+                        >
+                          <span className="material-symbols-outlined text-body-md" aria-hidden="true">
+                            notifications_active
+                          </span>
+                          <span>试看弹窗</span>
+                        </button>
+                      )}
                       <button
                         type="button"
                         disabled={runningRuleId !== null}
@@ -1172,7 +1284,7 @@ export const SystemSettingsView: React.FC<SystemSettingsViewProps> = ({
                   收件同步频率
                 </span>
                 <span className="font-body text-body-sm text-light-on-surface-variant">
-                  选择后台拉取新邮件的时间间隔（移动端打开或切回前台时也会自动增量同步）
+                  桌面端「实时推送」使用 IMAP IDLE 长连接实现秒级来信提醒（不支持的服务器将自动降级为 60 秒轮询）；移动端切回前台自动增量同步
                 </span>
               </div>
 
@@ -1209,7 +1321,7 @@ export const SystemSettingsView: React.FC<SystemSettingsViewProps> = ({
                   关闭窗口时最小化到系统托盘
                 </span>
                 <span className="font-body text-body-sm text-light-on-surface-variant">
-                  桌面端在后台静默保持 IMAP 轮询与定时发送任务运行
+                  桌面端在后台静默保持 IMAP IDLE 实时推送与定时发送任务运行
                 </span>
               </div>
               <div className="shrink-0">
@@ -1226,10 +1338,11 @@ export const SystemSettingsView: React.FC<SystemSettingsViewProps> = ({
             <div className="flex flex-wrap items-center justify-between gap-3">
               <div className="flex flex-col min-w-0 flex-1">
                 <span className="font-title text-title-md text-light-on-surface">
-                  新邮件原生系统通知
+                  Windows 桌面右下角过滤器提醒弹窗
                 </span>
                 <span className="font-body text-body-sm text-light-on-surface-variant">
-                  {notifyToast || '后台同步到未读新邮件时自动推送系统通知'}
+                  {notifyToast ||
+                    '新邮件到达时按命中的自动过滤规则专属配色与卡片样式在屏幕右下角弹出，不抢占输入焦点，点击直达邮件'}
                 </span>
               </div>
               <div className="flex items-center gap-gutter-sm shrink-0">
@@ -1237,12 +1350,28 @@ export const SystemSettingsView: React.FC<SystemSettingsViewProps> = ({
                   type="button"
                   onClick={async () => {
                     const res = await mailService.sendTestNotification();
+                    if (res.mode === 'web') {
+                      const customRule = filters.find(
+                        (r) =>
+                          r.enabled &&
+                          r.notifyEnabled !== false &&
+                          (r.notifyColor || r.notifyStyle)
+                      );
+                      const toast = buildPreviewToastForRule({
+                        ruleId: customRule?.id,
+                        ruleName: customRule?.name || '收件箱新邮件',
+                        tag: customRule?.actionTag,
+                        notifyColor: customRule?.notifyColor || 'terracotta',
+                        notifyStyle: customRule?.notifyStyle || 'letterpress',
+                      });
+                      setWebPreviewToasts((prev) => [...prev.slice(-2), toast]);
+                    }
                     setNotifyToast(res.message);
                     setTimeout(() => setNotifyToast(null), 3200);
                   }}
                   className="px-gutter-md py-gutter-xs rounded-full bg-light-surface-container-low text-light-on-surface hover:bg-light-surface-container font-label text-label-md transition-colors duration-state-change whitespace-nowrap cursor-pointer"
                 >
-                  测试通知
+                  测试右下角弹窗
                 </button>
                 <SwitchToggle
                   checked={systemSettings.desktopNotifications ?? true}
@@ -1637,6 +1766,133 @@ export const SystemSettingsView: React.FC<SystemSettingsViewProps> = ({
           </div>
         </div>
 
+        {/* Section 3: Filter-Specific Windows Bottom-Right Notification Style */}
+        <div className="flex flex-col gap-gutter-sm pt-1">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="flex flex-col gap-0.5 min-w-0">
+              <span className="font-title text-title-md text-light-on-surface">
+                3. Windows 右下角新邮件提醒样式
+              </span>
+              <span className="font-body text-body-sm text-light-on-surface-variant">
+                为不同过滤规则设置专属配色与卡片造型，收到重要来信一眼可辨；也可关闭提醒实现静默免打扰。
+              </span>
+            </div>
+            <div className="flex items-center gap-2 shrink-0">
+              <span className="font-label text-label-sm text-light-on-surface-variant">
+                {notifyEnabledCheck ? '弹出提醒' : '静默免打扰'}
+              </span>
+              <SwitchToggle
+                checked={notifyEnabledCheck}
+                onChange={setNotifyEnabledCheck}
+                ariaLabel="命中此规则时是否弹出桌面右下角提醒"
+              />
+            </div>
+          </div>
+
+          {notifyEnabledCheck ? (
+            <div className="flex flex-col gap-gutter-md p-3.5 sm:p-gutter-md rounded-xl bg-light-surface-container-low/75">
+              {/* Color Swatches */}
+              <div className="flex flex-col gap-2">
+                <span className="font-label text-label-md text-light-on-surface-variant">
+                  提示配色
+                </span>
+                <div className="grid grid-cols-2 sm:grid-cols-3 gap-2">
+                  {FILTER_NOTIFY_COLORS.map((preset) => {
+                    const active = notifyColorValue === preset.id;
+                    return (
+                      <button
+                        key={preset.id}
+                        type="button"
+                        onClick={() => setNotifyColorValue(preset.id)}
+                        className={`flex items-center gap-2.5 px-3 py-2 rounded-lg text-left transition-colors duration-state-change cursor-pointer border ${
+                          active
+                            ? 'bg-light-surface-container-lowest border-light-primary text-light-on-surface shadow-sm'
+                            : 'bg-light-surface-container-lowest/60 border-transparent text-light-on-surface-variant hover:bg-light-surface-container-lowest hover:text-light-on-surface'
+                        }`}
+                      >
+                        <span
+                          className="w-4 h-4 rounded-full shrink-0 border border-black/15"
+                          style={{ backgroundColor: preset.swatchHex }}
+                          aria-hidden="true"
+                        />
+                        <div className="min-w-0 flex flex-col">
+                          <span className="font-label text-label-md leading-4 truncate">
+                            {preset.name}
+                          </span>
+                          <span className="font-body text-[11px] leading-4 text-light-on-surface-variant truncate">
+                            {preset.hint}
+                          </span>
+                        </div>
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+
+              {/* Card Style Selector */}
+              <div className="flex flex-col gap-2">
+                <span className="font-label text-label-md text-light-on-surface-variant">
+                  卡片样式
+                </span>
+                <div className="grid grid-cols-2 gap-2">
+                  {FILTER_NOTIFY_STYLES.map((preset) => {
+                    const active = notifyStyleValue === preset.id;
+                    return (
+                      <button
+                        key={preset.id}
+                        type="button"
+                        onClick={() => setNotifyStyleValue(preset.id)}
+                        className={`flex flex-col gap-0.5 px-3 py-2 rounded-lg text-left transition-colors duration-state-change cursor-pointer border ${
+                          active
+                            ? 'bg-light-surface-container-lowest border-light-primary text-light-on-surface shadow-sm'
+                            : 'bg-light-surface-container-lowest/60 border-transparent text-light-on-surface-variant hover:bg-light-surface-container-lowest hover:text-light-on-surface'
+                        }`}
+                      >
+                        <span className="font-label text-label-md text-light-on-surface">
+                          {preset.name}
+                        </span>
+                        <span className="font-body text-[11.5px] leading-4 text-light-on-surface-variant">
+                          {preset.summary}
+                        </span>
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+
+              {/* Live Visual Preview */}
+              <div className="flex flex-col gap-2 pt-1">
+                <div className="flex items-center justify-between gap-2">
+                  <span className="font-label text-label-md text-light-on-surface-variant">
+                    实时效果预览
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => void triggerFilterToastPreview(modalPreviewToast)}
+                    className="inline-flex items-center gap-1 px-3 py-1 rounded-full bg-light-surface-container-lowest text-light-primary hover:bg-light-surface-container font-label text-label-sm transition-colors whitespace-nowrap cursor-pointer"
+                  >
+                    <span className="material-symbols-outlined text-body-md" aria-hidden="true">
+                      open_in_new
+                    </span>
+                    <span>在右下角实时试看</span>
+                  </button>
+                </div>
+                <div className="w-full max-w-[388px] mx-auto pointer-events-none">
+                  <FilterToastCard
+                    item={modalPreviewToast}
+                    autoDismiss={false}
+                    interactive={false}
+                  />
+                </div>
+              </div>
+            </div>
+          ) : (
+            <div className="px-gutter-md py-3 rounded-xl bg-light-surface-container-low/65 font-body text-body-sm text-light-on-surface-variant">
+              已为该规则开启静默免打扰：命中此规则的新邮件仍会正常收取并执行分类动作，但不会在屏幕右下角弹出提醒窗口。
+            </div>
+          )}
+        </div>
+
         {/* Live Summary */}
         <div className="bg-light-secondary-container/40 rounded-lg px-gutter-md py-gutter-sm flex flex-wrap items-center justify-between gap-2">
           <p className="font-body text-body-sm text-light-on-surface text-pretty">
@@ -1980,6 +2236,30 @@ export const SystemSettingsView: React.FC<SystemSettingsViewProps> = ({
           </span>
         </div>
       </ResponsiveFormSheet>
+
+      {/* In-Page Bottom-Right Preview Stack (Web Preview Mode Only; Desktop uses native floating overlay window) */}
+      {webPreviewToasts.length > 0 && (
+        <div
+          className="fixed bottom-4 right-4 z-[70] w-[min(392px,calc(100vw-2rem))] flex flex-col gap-2.5 pointer-events-none"
+          aria-live="polite"
+        >
+          {webPreviewToasts.map((toast) => (
+            <div key={toast.id} className="pointer-events-auto linen-toast-enter">
+              <FilterToastCard
+                item={toast}
+                onOpen={(item) =>
+                  setWebPreviewToasts((prev) => prev.filter((t) => t.id !== item.id))
+                }
+                onDismiss={(item) =>
+                  setWebPreviewToasts((prev) => prev.filter((t) => t.id !== item.id))
+                }
+                autoDismiss
+                interactive
+              />
+            </div>
+          ))}
+        </div>
+      )}
     </div>
   );
 };
