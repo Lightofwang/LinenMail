@@ -178,13 +178,13 @@ body,
 }
 
 @media (max-width: 767.98px) {
-  .linen-mobile-touch button:not([role="switch"]),
-  .linen-mobile-touch a[href],
-  .linen-mobile-touch select,
-  .linen-mobile-touch summary,
-  .linen-mobile-touch [role="button"],
-  .linen-mobile-touch [role="tab"],
-  .linen-mobile-touch [role="menuitem"],
+  .linen-mobile-touch button:not([role="switch"]):not(.linen-touch-compact),
+  .linen-mobile-touch a[href]:not(.linen-touch-compact),
+  .linen-mobile-touch select:not(.linen-touch-compact),
+  .linen-mobile-touch summary:not(.linen-touch-compact),
+  .linen-mobile-touch [role="button"]:not(.linen-touch-compact),
+  .linen-mobile-touch [role="tab"]:not(.linen-touch-compact),
+  .linen-mobile-touch [role="menuitem"]:not(.linen-touch-compact),
   .linen-mobile-touch label:has(input[type="checkbox"]),
   .linen-mobile-touch label:has(input[type="radio"]) {
     min-height: 44px;

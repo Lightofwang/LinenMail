@@ -171,7 +171,7 @@ export const RecipientAutocompleteInput: React.FC<RecipientAutocompleteInputProp
             title={email}
             className="inline-flex items-center gap-gutter-xs pl-gutter-md pr-gutter-xs py-gutter-xs rounded-full bg-light-secondary-container text-light-on-secondary-container max-w-full"
           >
-            <span className="font-label text-label-md truncate max-w-[260px]">
+            <span className="font-label text-label-md truncate max-w-[190px] sm:max-w-[260px]">
               {formatChipLabel(email)}
             </span>
             <button
@@ -181,7 +181,7 @@ export const RecipientAutocompleteInput: React.FC<RecipientAutocompleteInputProp
                 ev.stopPropagation();
                 onChange(values.filter((item) => item !== email));
               }}
-              className="inline-flex items-center justify-center w-5 h-5 rounded-full hover:bg-light-surface-container-lowest transition-colors duration-state-change cursor-pointer shrink-0"
+              className="linen-touch-compact inline-flex items-center justify-center w-6 h-6 sm:w-5 sm:h-5 rounded-full hover:bg-light-surface-container-lowest transition-colors duration-state-change cursor-pointer shrink-0"
             >
               <span className="material-symbols-outlined text-body-sm" aria-hidden="true">
                 close
@@ -215,7 +215,7 @@ export const RecipientAutocompleteInput: React.FC<RecipientAutocompleteInputProp
           }}
           aria-label={ariaLabel}
           placeholder={values.length === 0 ? placeholder : '继续添加...'}
-          className="min-w-[180px] flex-1 bg-transparent border-0 p-0 font-body text-body-md text-light-on-surface placeholder:text-light-on-surface-variant focus:ring-0 focus:outline-none"
+          className="min-w-[80px] sm:min-w-[160px] w-full flex-1 bg-transparent border-0 p-0 font-body text-body-md text-light-on-surface placeholder:text-light-on-surface-variant focus:ring-0 focus:outline-none"
         />
       </div>
 

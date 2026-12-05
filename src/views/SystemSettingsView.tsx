@@ -10,7 +10,6 @@ import {
   FilterNotifyColor,
   FilterNotifyStyle,
   FilterRuleItem,
-  FilterToastItem,
   ImapFolderItem,
   LabelItem,
   LlmApiFormat,
@@ -118,9 +117,7 @@ export const SystemSettingsView: React.FC<SystemSettingsViewProps> = ({
   onClearCache,
 }) => {
   const [activeNav, setActiveNav] = useState('filters-section');
-  const [savedToast, setSavedToast] = useState(false);
   const [blockInput, setBlockInput] = useState('');
-  const [notifyToast, setNotifyToast] = useState<string | null>(null);
   const [clearingCache, setClearingCache] = useState(false);
 
   // Auto-Filter Rule Builder / Editor Modal State
@@ -150,7 +147,6 @@ export const SystemSettingsView: React.FC<SystemSettingsViewProps> = ({
   const [savingRule, setSavingRule] = useState(false);
   const [runningRuleId, setRunningRuleId] = useState<string | null>(null);
   const [ruleToast, setRuleToast] = useState<string | null>(null);
-  const [webPreviewToasts, setWebPreviewToasts] = useState<FilterToastItem[]>([]);
 
   const selectableFolders = useMemo(() => {
     const custom = imapFolders.filter((f) => f.kind === 'custom');
@@ -249,18 +245,6 @@ export const SystemSettingsView: React.FC<SystemSettingsViewProps> = ({
     setNotifyStyleValue(resolveNotifyStyle(rule.notifyStyle).id);
     setApplyExistingCheck(true);
     setRuleModalOpen(true);
-  };
-
-  const triggerFilterToastPreview = async (toast: FilterToastItem) => {
-    try {
-      const res = await mailService.previewFilterToast(toast);
-      if (res.mode === 'web') {
-        setWebPreviewToasts((prev) => [...prev.slice(-2), toast]);
-      }
-      showRuleToast(res.message);
-    } catch (err) {
-      showRuleToast(`触发右下角预览失败：${String(err)}`);
-    }
   };
 
   // Live summary & match preview for Rule Builder Modal
@@ -466,11 +450,6 @@ export const SystemSettingsView: React.FC<SystemSettingsViewProps> = ({
     if (el) el.scrollIntoView({ behavior: 'smooth', block: 'start' });
   };
 
-  const handleSaveAll = () => {
-    setSavedToast(true);
-    setTimeout(() => setSavedToast(false), 2400);
-  };
-
   const handleAddBlock = () => {
     const val = blockInput.trim();
     if (!val || systemSettings.blocklist.includes(val)) return;
@@ -580,9 +559,12 @@ export const SystemSettingsView: React.FC<SystemSettingsViewProps> = ({
         </div>
 
         <div className="flex items-center gap-2 md:gap-gutter-md shrink-0">
-          {savedToast && (
-            <span className="hidden sm:inline font-label text-label-md text-light-secondary">设置已保存</span>
-          )}
+          <span className="inline-flex items-center gap-1 font-label text-label-sm sm:text-label-md text-light-on-surface-variant whitespace-nowrap">
+            <span className="material-symbols-outlined text-body-md text-light-secondary" aria-hidden="true">
+              check_circle
+            </span>
+            <span>更改自动生效</span>
+          </span>
           <button
             type="button"
             onClick={() => onNavigate('account')}
@@ -592,16 +574,6 @@ export const SystemSettingsView: React.FC<SystemSettingsViewProps> = ({
               person
             </span>
             <span>账户与资料</span>
-          </button>
-          <button
-            type="button"
-            onClick={handleSaveAll}
-            className="inline-flex items-center justify-center gap-gutter-xs min-h-[40px] px-3.5 md:px-gutter-lg py-gutter-sm rounded-full bg-light-primary text-light-on-primary transition-colors duration-state-change hover:bg-light-primary-container focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-light-primary focus-visible:ring-offset-2 whitespace-nowrap cursor-pointer"
-          >
-            <span className="material-symbols-outlined text-title-md" aria-hidden="true">
-              check
-            </span>
-            <span className="font-label text-label-md md:text-label-lg">保存设置</span>
           </button>
         </div>
       </header>
@@ -811,34 +783,6 @@ export const SystemSettingsView: React.FC<SystemSettingsViewProps> = ({
                     </div>
 
                     <div className="flex flex-wrap items-center justify-end gap-gutter-xs shrink-0 self-end sm:self-auto">
-                      {rule.notifyEnabled !== false && (
-                        <button
-                          type="button"
-                          onClick={() =>
-                            void triggerFilterToastPreview(
-                              buildPreviewToastForRule({
-                                ruleId: rule.id,
-                                ruleName: rule.name,
-                                tag: rule.actionTag,
-                                folderName:
-                                  rule.actionFolderName ||
-                                  imapFolders.find((f) => f.folderKey === rule.actionFolder)
-                                    ?.displayName ||
-                                  null,
-                                notifyColor: rule.notifyColor,
-                                notifyStyle: rule.notifyStyle,
-                              })
-                            )
-                          }
-                          title="在右下角试看此规则的新邮件弹窗样式"
-                          className="inline-flex items-center gap-1 px-gutter-sm py-1 rounded-full bg-light-surface-container-lowest text-light-on-surface-variant hover:bg-light-surface-container hover:text-light-on-surface font-label text-label-sm transition-colors whitespace-nowrap cursor-pointer"
-                        >
-                          <span className="material-symbols-outlined text-body-md" aria-hidden="true">
-                            notifications_active
-                          </span>
-                          <span>试看弹窗</span>
-                        </button>
-                      )}
                       <button
                         type="button"
                         disabled={runningRuleId !== null}
@@ -1341,38 +1285,10 @@ export const SystemSettingsView: React.FC<SystemSettingsViewProps> = ({
                   Windows 桌面右下角过滤器提醒弹窗
                 </span>
                 <span className="font-body text-body-sm text-light-on-surface-variant">
-                  {notifyToast ||
-                    '新邮件到达时按命中的自动过滤规则专属配色与卡片样式在屏幕右下角弹出，不抢占输入焦点，点击直达邮件'}
+                  新邮件到达时按命中的自动过滤规则专属配色与卡片样式在屏幕右下角弹出，不抢占输入焦点，点击直达邮件
                 </span>
               </div>
               <div className="flex items-center gap-gutter-sm shrink-0">
-                <button
-                  type="button"
-                  onClick={async () => {
-                    const res = await mailService.sendTestNotification();
-                    if (res.mode === 'web') {
-                      const customRule = filters.find(
-                        (r) =>
-                          r.enabled &&
-                          r.notifyEnabled !== false &&
-                          (r.notifyColor || r.notifyStyle)
-                      );
-                      const toast = buildPreviewToastForRule({
-                        ruleId: customRule?.id,
-                        ruleName: customRule?.name || '收件箱新邮件',
-                        tag: customRule?.actionTag,
-                        notifyColor: customRule?.notifyColor || 'terracotta',
-                        notifyStyle: customRule?.notifyStyle || 'letterpress',
-                      });
-                      setWebPreviewToasts((prev) => [...prev.slice(-2), toast]);
-                    }
-                    setNotifyToast(res.message);
-                    setTimeout(() => setNotifyToast(null), 3200);
-                  }}
-                  className="px-gutter-md py-gutter-xs rounded-full bg-light-surface-container-low text-light-on-surface hover:bg-light-surface-container font-label text-label-md transition-colors duration-state-change whitespace-nowrap cursor-pointer"
-                >
-                  测试右下角弹窗
-                </button>
                 <SwitchToggle
                   checked={systemSettings.desktopNotifications ?? true}
                   onChange={(next) => onUpdateSystemSettings({ desktopNotifications: next })}
@@ -1862,21 +1778,9 @@ export const SystemSettingsView: React.FC<SystemSettingsViewProps> = ({
 
               {/* Live Visual Preview */}
               <div className="flex flex-col gap-2 pt-1">
-                <div className="flex items-center justify-between gap-2">
-                  <span className="font-label text-label-md text-light-on-surface-variant">
-                    实时效果预览
-                  </span>
-                  <button
-                    type="button"
-                    onClick={() => void triggerFilterToastPreview(modalPreviewToast)}
-                    className="inline-flex items-center gap-1 px-3 py-1 rounded-full bg-light-surface-container-lowest text-light-primary hover:bg-light-surface-container font-label text-label-sm transition-colors whitespace-nowrap cursor-pointer"
-                  >
-                    <span className="material-symbols-outlined text-body-md" aria-hidden="true">
-                      open_in_new
-                    </span>
-                    <span>在右下角实时试看</span>
-                  </button>
-                </div>
+                <span className="font-label text-label-md text-light-on-surface-variant">
+                  卡片样式示意图
+                </span>
                 <div className="w-full max-w-[388px] mx-auto pointer-events-none">
                   <FilterToastCard
                     item={modalPreviewToast}
@@ -2236,30 +2140,6 @@ export const SystemSettingsView: React.FC<SystemSettingsViewProps> = ({
           </span>
         </div>
       </ResponsiveFormSheet>
-
-      {/* In-Page Bottom-Right Preview Stack (Web Preview Mode Only; Desktop uses native floating overlay window) */}
-      {webPreviewToasts.length > 0 && (
-        <div
-          className="fixed bottom-4 right-4 z-[70] w-[min(392px,calc(100vw-2rem))] flex flex-col gap-2.5 pointer-events-none"
-          aria-live="polite"
-        >
-          {webPreviewToasts.map((toast) => (
-            <div key={toast.id} className="pointer-events-auto linen-toast-enter">
-              <FilterToastCard
-                item={toast}
-                onOpen={(item) =>
-                  setWebPreviewToasts((prev) => prev.filter((t) => t.id !== item.id))
-                }
-                onDismiss={(item) =>
-                  setWebPreviewToasts((prev) => prev.filter((t) => t.id !== item.id))
-                }
-                autoDismiss
-                interactive
-              />
-            </div>
-          ))}
-        </div>
-      )}
     </div>
   );
 };

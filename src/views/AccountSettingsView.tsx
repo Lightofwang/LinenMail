@@ -40,7 +40,6 @@ export const AccountSettingsView: React.FC<AccountSettingsViewProps> = ({
   onNavigate,
 }) => {
   const [activeNav, setActiveNav] = useState('accounts-section');
-  const [saveToast, setSaveToast] = useState<string | null>(null);
   const [securityNotice, setSecurityNotice] = useState<string | null>(null);
 
   // Edit Profile Modal
@@ -100,11 +99,6 @@ export const AccountSettingsView: React.FC<AccountSettingsViewProps> = ({
     } finally {
       setTestingConn(false);
     }
-  };
-
-  const handleSaveSettings = () => {
-    setSaveToast('偏好设置已保存至本地数据库');
-    setTimeout(() => setSaveToast(null), 2400);
   };
 
   const handleSaveProfileModal = () => {
@@ -171,9 +165,12 @@ export const AccountSettingsView: React.FC<AccountSettingsViewProps> = ({
         </div>
 
         <div className="flex items-center gap-2 md:gap-gutter-md shrink-0">
-          {saveToast && (
-            <span className="hidden sm:inline font-label text-label-md text-light-secondary">{saveToast}</span>
-          )}
+          <span className="inline-flex items-center gap-1 font-label text-label-sm sm:text-label-md text-light-on-surface-variant whitespace-nowrap">
+            <span className="material-symbols-outlined text-body-md text-light-secondary" aria-hidden="true">
+              check_circle
+            </span>
+            <span>更改自动生效</span>
+          </span>
           <button
             type="button"
             onClick={() => onNavigate('system-settings')}
@@ -183,16 +180,6 @@ export const AccountSettingsView: React.FC<AccountSettingsViewProps> = ({
               tune
             </span>
             <span>系统设置</span>
-          </button>
-          <button
-            type="button"
-            onClick={handleSaveSettings}
-            className="inline-flex items-center justify-center gap-gutter-xs min-h-[40px] px-3.5 md:px-gutter-lg py-gutter-sm rounded-full bg-light-primary text-light-on-primary transition-colors duration-state-change hover:bg-light-primary-container focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-light-primary focus-visible:ring-offset-2 whitespace-nowrap cursor-pointer"
-          >
-            <span className="material-symbols-outlined text-title-md" aria-hidden="true">
-              check
-            </span>
-            <span className="font-label text-label-md md:text-label-lg">保存更改</span>
           </button>
         </div>
       </header>
