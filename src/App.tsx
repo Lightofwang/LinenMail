@@ -8,16 +8,11 @@ import {
   resolveAndroidBackAction,
 } from './utils/mobileBackHandler';
 import {
-  INITIAL_ACCOUNTS,
-  INITIAL_CONTACTS,
-  INITIAL_EMAILS,
-  INITIAL_FILTERS,
-  INITIAL_LABELS,
-  INITIAL_LLM_PROFILES,
-  INITIAL_PROFILE,
-  INITIAL_SMART_FOLDERS,
-  INITIAL_SYSTEM_SETTINGS,
-} from './data/initialData';
+  createEmptyWorkspaceState,
+  DEFAULT_LLM_PROFILES,
+  DEFAULT_SYSTEM_SETTINGS,
+  WorkspacePersistedState,
+} from './data/productionDefaults';
 import {
   aggregateContactsFromEmails,
   mailService,
@@ -78,110 +73,56 @@ const SELECTED_ACCOUNT_STORAGE_KEY = 'linenmail_selected_account_v1';
 // and enforce >=44px touch targets on interactive elements for narrow mobile viewports.
 const MOBILE_TOUCH_LAYOUT_CLASS = 'touch-manipulation linen-mobile-touch';
 
-interface PersistedState {
-  emails: EmailItem[];
-  contacts: ContactItem[];
-  smartFolders: SmartFolderItem[];
-  labels: LabelItem[];
-  filters: FilterRuleItem[];
-  llmProfiles: LlmProfile[];
-  accounts: ConnectedAccount[];
-  profile: UserProfile;
-  systemSettings: SystemSettingsState;
-  drafts?: DraftItem[];
-  scheduledEmails?: ScheduledEmailItem[];
-  starredContacts?: string[];
-  directoryContacts?: DirectoryContact[];
-  imapFolders?: ImapFolderItem[];
-}
+type PersistedState = WorkspacePersistedState;
 
-function loadWebFallbackState(): PersistedState {
+function loadInitialWorkspaceState(): { state: PersistedState; hasSavedWebState: boolean } {
+  const empty = createEmptyWorkspaceState();
   if (mailService.isDesktop()) {
-    return {
-      emails: [],
-      contacts: [],
-      smartFolders: [],
-      labels: [],
-      filters: [],
-      llmProfiles: INITIAL_LLM_PROFILES,
-      accounts: [],
-      profile: {
-        name: '我的邮箱',
-        initial: '我',
-        primaryEmail: '',
-        signature: '',
-        undoSeconds: 5,
-        minimalReading: true,
-        enableShortcuts: true,
-        quietNightMode: false,
-      },
-      systemSettings: {
-        minimizeToTray: true,
-        desktopNotifications: true,
-        ...INITIAL_SYSTEM_SETTINGS,
-      },
-      drafts: [],
-      scheduledEmails: [],
-      starredContacts: [],
-      directoryContacts: [],
-    };
+    return { state: empty, hasSavedWebState: true };
   }
   try {
     const raw = localStorage.getItem(STORAGE_KEY);
     if (raw) {
       const parsed = JSON.parse(raw);
       return {
-        emails: parsed.emails || INITIAL_EMAILS,
-        contacts: parsed.contacts || INITIAL_CONTACTS,
-        smartFolders: parsed.smartFolders || INITIAL_SMART_FOLDERS,
-        labels: parsed.labels || INITIAL_LABELS,
-        filters: parsed.filters || INITIAL_FILTERS,
-        llmProfiles: Array.isArray(parsed.llmProfiles)
-          ? parsed.llmProfiles.filter(
-              (p: LlmProfile) =>
-                !((p.id === 'llm-1' || p.id === 'llm-2') && !p.apiKey?.trim() && !p.hasApiKey)
-            )
-          : INITIAL_LLM_PROFILES,
-        accounts: parsed.accounts || INITIAL_ACCOUNTS,
-        profile: parsed.profile || INITIAL_PROFILE,
-        systemSettings: {
-          minimizeToTray: true,
-          desktopNotifications: true,
-          ...(parsed.systemSettings || INITIAL_SYSTEM_SETTINGS),
+        hasSavedWebState: true,
+        state: {
+          emails: Array.isArray(parsed.emails) ? parsed.emails : empty.emails,
+          contacts: Array.isArray(parsed.contacts) ? parsed.contacts : empty.contacts,
+          smartFolders: Array.isArray(parsed.smartFolders) ? parsed.smartFolders : empty.smartFolders,
+          labels: Array.isArray(parsed.labels) ? parsed.labels : empty.labels,
+          filters: Array.isArray(parsed.filters) ? parsed.filters : empty.filters,
+          llmProfiles: Array.isArray(parsed.llmProfiles)
+            ? parsed.llmProfiles.filter(
+                (p: LlmProfile) =>
+                  !((p.id === 'llm-1' || p.id === 'llm-2') && !p.apiKey?.trim() && !p.hasApiKey)
+              )
+            : DEFAULT_LLM_PROFILES,
+          accounts: Array.isArray(parsed.accounts) ? parsed.accounts : empty.accounts,
+          profile: parsed.profile ? { ...empty.profile, ...parsed.profile } : empty.profile,
+          systemSettings: {
+            ...DEFAULT_SYSTEM_SETTINGS,
+            ...(parsed.systemSettings || {}),
+          },
+          drafts: Array.isArray(parsed.drafts) ? parsed.drafts : [],
+          scheduledEmails: Array.isArray(parsed.scheduledEmails) ? parsed.scheduledEmails : [],
+          starredContacts: Array.isArray(parsed.starredContacts) ? parsed.starredContacts : [],
+          directoryContacts: Array.isArray(parsed.directoryContacts) ? parsed.directoryContacts : [],
+          imapFolders: Array.isArray(parsed.imapFolders) ? parsed.imapFolders : [],
         },
-        drafts: parsed.drafts || [],
-        scheduledEmails: parsed.scheduledEmails || [],
-        starredContacts: parsed.starredContacts || [],
-        directoryContacts: parsed.directoryContacts || [],
-        imapFolders: parsed.imapFolders || [],
       };
     }
   } catch {
     // ignore corrupted storage
   }
-  return {
-    emails: INITIAL_EMAILS,
-    contacts: INITIAL_CONTACTS,
-    smartFolders: INITIAL_SMART_FOLDERS,
-    labels: INITIAL_LABELS,
-    filters: INITIAL_FILTERS,
-    llmProfiles: INITIAL_LLM_PROFILES,
-    accounts: INITIAL_ACCOUNTS,
-    profile: INITIAL_PROFILE,
-    systemSettings: {
-      minimizeToTray: true,
-      desktopNotifications: true,
-      ...INITIAL_SYSTEM_SETTINGS,
-    },
-    drafts: [],
-    scheduledEmails: [],
-    starredContacts: [],
-    directoryContacts: [],
-  };
+  return { state: empty, hasSavedWebState: false };
 }
 
 export default function App() {
-  const initial = useMemo(() => loadWebFallbackState(), []);
+  const { state: initial, hasSavedWebState } = useMemo(() => loadInitialWorkspaceState(), []);
+  const [webStorageReady, setWebStorageReady] = useState<boolean>(
+    () => mailService.isDesktop() || hasSavedWebState || !import.meta.env.DEV
+  );
 
   const [emails, setEmails] = useState<EmailItem[]>(initial.emails);
   const [seedContacts, setSeedContacts] = useState<ContactItem[]>(initial.contacts);
@@ -330,9 +271,39 @@ export default function App() {
     return () => cleanup();
   }, [refreshFromSqlite]);
 
+  // Dev-only browser preview: hydrate demo fixtures exclusively during `vite dev` outside Tauri.
+  // In production builds (`npm run build` / Tauri releases), `import.meta.env.DEV` is statically false
+  // so demoFixtures.ts is completely tree-shaken out of the packaged bundle.
+  useEffect(() => {
+    if (!import.meta.env.DEV || mailService.isDesktop() || hasSavedWebState) return;
+    let cancelled = false;
+    void import('./data/demoFixtures')
+      .then(({ createDemoWorkspaceState }) => {
+        if (cancelled) return;
+        const demo = createDemoWorkspaceState();
+        setEmails(demo.emails);
+        setSeedContacts(demo.contacts);
+        setSmartFolders(demo.smartFolders);
+        setLabels(demo.labels);
+        setFilters(demo.filters);
+        setLlmProfiles(demo.llmProfiles);
+        setAccounts(demo.accounts);
+        setProfile(demo.profile);
+        setSystemSettings(demo.systemSettings);
+        setActiveEmailId(demo.emails[0]?.id || '');
+        setWebStorageReady(true);
+      })
+      .catch(() => {
+        if (!cancelled) setWebStorageReady(true);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [hasSavedWebState]);
+
   // Persist workspace state to localStorage when in web preview mode
   useEffect(() => {
-    if (mailService.isDesktop()) return;
+    if (mailService.isDesktop() || !webStorageReady) return;
     try {
       const payload: PersistedState = {
         emails,
@@ -369,6 +340,7 @@ export default function App() {
     starredContacts,
     directoryContacts,
     imapFolders,
+    webStorageReady,
   ]);
 
   // Browser preview fallback scheduler for scheduled emails

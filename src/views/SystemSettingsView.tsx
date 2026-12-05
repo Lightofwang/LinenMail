@@ -1192,7 +1192,7 @@ export const SystemSettingsView: React.FC<SystemSettingsViewProps> = ({
                     自动转发邮件副本
                   </span>
                   <span className="font-body text-body-sm text-light-on-surface-variant break-words">
-                    将收件箱新邮件静默转发至备用归档邮箱 backup@atelier.cn
+                    将收件箱新邮件静默转发至您设置的备用归档邮箱
                   </span>
                 </div>
                 <div className="shrink-0">

@@ -357,14 +357,8 @@ export function aggregateContactsFromEmails(
         email: mail.email,
         avatarImg: mail.avatarImg,
         initials: mail.initials || cleanName.charAt(0).toUpperCase(),
-        group:
-          isSameCompany || domain.includes('atelier') || domain.includes('nexus')
-            ? 'team'
-            : 'partner',
-        groupLabel:
-          isSameCompany || domain.includes('atelier') || domain.includes('nexus')
-            ? '团队协作'
-            : '往来联系人',
+        group: isSameCompany ? 'team' : 'partner',
+        groupLabel: isSameCompany ? '团队协作' : '往来联系人',
         starred: starSet.has(key),
         lastActive: formatEmailFullTime(mail.timestampMs, mail.fullTime),
         attachments: [],

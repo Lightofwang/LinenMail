@@ -391,15 +391,24 @@ export const ComposeView: React.FC<ComposeViewProps> = ({
 
   const handlePolish = async () => {
     if (!body.trim() || polishing) return;
-    if (originalDraftBeforePolish === null) {
-      setOriginalDraftBeforePolish(body);
-    }
+    const snapshot = body;
+    setSendError(null);
     setPolishing(true);
-    const res = await polishEmailDraftWithAi(body, activeLlm);
-    setBody(res.text);
-    setPolishModel(res.model);
-    setPolishing(false);
-    setSaveStatus('草稿已自动保存 · 刚刚');
+    try {
+      const res = await polishEmailDraftWithAi(snapshot, activeLlm);
+      if (originalDraftBeforePolish === null) {
+        setOriginalDraftBeforePolish(snapshot);
+      }
+      setBody(res.text);
+      setPolishModel(res.model);
+      setSaveStatus('AI 润色完成 · 草稿已更新');
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      setSendError(msg || 'AI 美化失败，请检查 AI 大模型配置');
+      setSaveStatus('AI 美化未完成');
+    } finally {
+      setPolishing(false);
+    }
   };
 
   const handleUndoPolish = () => {

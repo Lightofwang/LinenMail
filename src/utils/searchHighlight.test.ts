@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { INITIAL_EMAILS } from '../data/initialData';
+import { DEMO_EMAILS } from '../data/demoFixtures';
 import { mailService } from '../services/mailService';
 import { EmailItem } from '../types/mail';
 import {
@@ -109,7 +109,7 @@ assert.deepEqual(tokenizeSearchQuery('   '), []);
 async function runServiceTests() {
   // Body-only keyword "64ch" hits both inbox mail-1 (deep in paragraph 3) and sent mail-sent-1
   const res64 = await mailService.searchEmails('64ch', {
-    fallbackEmails: INITIAL_EMAILS,
+    fallbackEmails: DEMO_EMAILS,
   });
   assert.equal(res64.source, 'memory');
   assert.equal(res64.total, 2);
@@ -121,7 +121,7 @@ async function runServiceTests() {
 
   // Body-only keyword "245ms" hits mail-2 (not in subject or preview)
   const res245 = await mailService.searchEmails('245ms', {
-    fallbackEmails: INITIAL_EMAILS,
+    fallbackEmails: DEMO_EMAILS,
   });
   assert.equal(res245.total, 1);
   assert.equal(res245.emails[0].id, 'mail-2');
@@ -131,13 +131,13 @@ async function runServiceTests() {
   // Account scoping excludes emails belonging to another account
   const scoped = await mailService.searchEmails('245ms', {
     accountId: 'acc-1',
-    fallbackEmails: INITIAL_EMAILS,
+    fallbackEmails: DEMO_EMAILS,
   });
   assert.equal(scoped.total, 0);
 
   // Empty query returns empty result cleanly
   const empty = await mailService.searchEmails('   ', {
-    fallbackEmails: INITIAL_EMAILS,
+    fallbackEmails: DEMO_EMAILS,
   });
   assert.equal(empty.total, 0);
   assert.deepEqual(empty.terms, []);

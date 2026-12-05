@@ -176,54 +176,56 @@ export async function translateEmailUnified(params: {
   }
 }
 
+export class AiPolishError extends Error {
+  code: 'NO_AI_KEY' | 'POLISH_FAILED';
+  constructor(message: string, code: 'NO_AI_KEY' | 'POLISH_FAILED' = 'POLISH_FAILED') {
+    super(message);
+    this.name = 'AiPolishError';
+    this.code = code;
+  }
+}
+
 export async function polishEmailDraftWithAi(
   currentText: string,
   cfg?: LlmProfile | null
 ): Promise<{ text: string; model: string }> {
-  const modelName = cfg?.model || '本地润色';
+  if (!cfg || !isLlmProfileConfigured(cfg)) {
+    throw new AiPolishError(
+      '尚未配置可用的 AI 大模型，请前往「系统设置 → 邮件翻译与 AI 大模型配置」填写 API Key 或本地模型地址后再使用 AI 美化。',
+      'NO_AI_KEY'
+    );
+  }
 
-  if (cfg && isLlmProfileConfigured(cfg)) {
-    try {
-      const polished = (
-        await mailService.invokeLlmChat({
-          profileId: cfg.id,
-          baseUrl: cfg.baseUrl,
-          apiKey: cfg.apiKey,
-          model: modelName,
-          temperature: cfg.temperature ?? 0.3,
-          apiFormat: cfg.apiFormat,
-          messages: [
-            {
-              role: 'system',
-              content:
-                '你是一位专业的中文商务邮件编辑。请在不改变原意的前提下，优化以下邮件正文的措辞、结构与礼貌度，使段落更清晰自然。直接返回润色后的正文。',
-            },
-            { role: 'user', content: currentText },
-          ],
-        })
-      ).trim();
-      if (polished) {
-        return { text: polished, model: modelName };
-      }
-    } catch {
-      // Fallback gracefully
+  const modelName = cfg.model?.trim() || 'gpt-4o-mini';
+
+  try {
+    const polished = (
+      await mailService.invokeLlmChat({
+        profileId: cfg.id,
+        baseUrl: cfg.baseUrl,
+        apiKey: cfg.apiKey,
+        model: modelName,
+        temperature: cfg.temperature ?? 0.3,
+        apiFormat: cfg.apiFormat,
+        messages: [
+          {
+            role: 'system',
+            content:
+              '你是一位专业的商务邮件编辑。请在不改变原意的前提下，优化以下邮件正文的措辞、结构与礼貌度，使段落更清晰自然。严格遵守以下规则：1. 直接返回润色后的正文，不要添加任何解释、说明或 Markdown 代码块；2. 严禁虚构、猜测或擅自追加任何未在原文中出现的发件人姓名、收件人姓名、公司名或落款签名（如果原文末尾没有落款署名，输出中也绝对不要添加落款姓名）。',
+          },
+          { role: 'user', content: currentText },
+        ],
+      })
+    ).trim();
+
+    if (!polished) {
+      throw new Error('AI 返回的润色内容为空');
     }
-  }
 
-  if (currentText.includes('晨曦、思远')) {
-    return {
-      text: `晨曦、思远，你们好：\n\n昨晚已与团队完成排版规范及同步引擎基准测试的最终核对，各项指标表现稳健，已具备上线条件。\n\n为确保平稳推进，建议接下来的发布节奏安排如下：\n1. 周四上午：完成主收件箱与智能分类视图的终版走查；\n2. 周五 15:00：启动线上灰度发布，优先面向桌面端用户开放；\n3. 下周一早会：复盘首批用户的实际阅读体验与反馈。\n\n更新后的排期表已随信附上，如有任何补充或调整建议，欢迎随时沟通。\n\n顺颂商祺，\n明远`,
-      model: modelName,
-    };
+    return { text: polished, model: modelName };
+  } catch (err) {
+    if (err instanceof AiPolishError) throw err;
+    const msg = err instanceof Error ? err.message : String(err);
+    throw new AiPolishError(`AI 美化失败：${msg}`, 'POLISH_FAILED');
   }
-
-  const lines = currentText
-    .split('\n')
-    .map((l) => l.trim())
-    .filter(Boolean);
-  const bodyCore = lines.join('\n\n');
-  return {
-    text: `您好：\n\n感谢您的关注。关于您提到的相关事宜，现简要同步如下：\n\n${bodyCore}\n\n如有任何需要进一步沟通或补充之处，请随时告知。\n\n顺颂商祺，\n周明远`,
-    model: modelName,
-  };
 }

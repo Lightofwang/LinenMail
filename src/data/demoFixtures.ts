@@ -6,24 +6,29 @@ import {
   LabelItem,
   LlmProfile,
   SmartFolderItem,
-  SystemSettingsState,
   UserProfile,
 } from '../types/mail';
+import { DEFAULT_SYSTEM_SETTINGS, WorkspacePersistedState } from './productionDefaults';
 
-export const AVATAR_LIN =
+/**
+ * 仅用于本地开发环境（浏览器预览）与单元测试的示例测试数据。
+ * 生产构建（npm run build / Tauri 桌面端与移动端打包）中不会引入或打包此文件。
+ */
+
+export const DEMO_AVATAR_LIN =
   'https://lh3.googleusercontent.com/aida/ALJJyrCr_JqJeDDSZgZ09hiPLFzeiprnA6uAzuBSGC0UR3VNl_y8IcpLzRO4DNB7hMDMvLHlLDIrb1zPv0Te2s_r6luoAusxLgs7L_4lGveAB_YqsyDnTS6FCsBdjJnx1XK85e1lVIrFlcfomi5REhA13K7S90FEcjr73MpbqNilN0D9KBT6V6LIai0NDi4lrNvo8E3dVThX0t5HDKPKCe00fzp-y7GD9YSkyagSa4-6YZetPnSAPHc';
-export const AVATAR_CHEN =
+export const DEMO_AVATAR_CHEN =
   'https://lh3.googleusercontent.com/aida/ALJJyrAemjNN_sgNF0trJ4OKgLnyi-qzlely-UcRzlyyD5NvwCsTdtb3RaItCUmoqiQPJ3bzXvUMxzMN2VL2womqxuaSlNXDjWbkoRDE8bMf1vKfOE50CwwD0ozffzZSXtx9_2i2Z4afWSjo0e7hfWpAG6CGSGybLzweDWSrgVyZkRF0YBtIgkLHrjert8vGHoRPJT-67Lo7bOv_MDe-LnFFYorZSIEqVd-NJ3N6wOhWRsjsMKy3IgHQ';
-export const AVATAR_SU =
+export const DEMO_AVATAR_SU =
   'https://lh3.googleusercontent.com/aida/ALJJyrD5OxdWjb12kzBmGOrM5X1pkdLQyubQliaWsUemVqJ3qoK5-4En0tsKPCBnVFfHtvklOghioBXQ62QcHhHkge1midpsDHMhH02TXwBpU9RhkDZDYaI4tFd-WZQ3yRwdlP0BcM6Ha911e_XF24m5nxEV7XfHdtCb75-ApJwyxfz5jxd947glMrZ1MwZTIdV6isf6GMk7chsvPaJVd9uXmyZxUiosc30IMlTOFK92A-DRf6f7kg';
 
-export const INITIAL_EMAILS: EmailItem[] = [
+export const DEMO_EMAILS: EmailItem[] = [
   {
     id: 'mail-1',
     accountId: 'acc-1',
     sender: '林晨曦',
     email: 'lin.chenxi@atelier.cn',
-    avatarImg: AVATAR_LIN,
+    avatarImg: DEMO_AVATAR_LIN,
     initials: '林',
     subject: 'Q4 设计系统排版规范与暖色系组件库终稿确认',
     preview: '昨晚我们已经把 Q4 桌面端设计系统的排版尺度与暖白表面层级全部整理完毕...',
@@ -47,7 +52,7 @@ export const INITIAL_EMAILS: EmailItem[] = [
     accountId: 'acc-2',
     sender: '陈思远',
     email: 'siyuan.chen@nexuslab.io',
-    avatarImg: AVATAR_CHEN,
+    avatarImg: DEMO_AVATAR_CHEN,
     initials: '陈',
     subject: '邮件同步引擎性能优化测试报告（冷启动缩短 42%）',
     preview: '本周我们对本地索引缓存和增量拉取策略做了一轮压测，结果比预期更理想...',
@@ -70,7 +75,7 @@ export const INITIAL_EMAILS: EmailItem[] = [
     accountId: 'acc-2',
     sender: '苏婉清',
     email: 'wanqing.su@monocle-studio.cn',
-    avatarImg: AVATAR_SU,
+    avatarImg: DEMO_AVATAR_SU,
     initials: '苏',
     subject: '下周三品牌视觉工作坊议程与静物摄影参考',
     preview: '整理了几组偏暖色调纸张与自然光影的视觉参考，方便大家现场对齐审美方向...',
@@ -164,7 +169,7 @@ export const INITIAL_EMAILS: EmailItem[] = [
     sender: '我 → 林晨曦',
     email: 'lin.chenxi@atelier.cn',
     recipient: 'lin.chenxi@atelier.cn',
-    avatarImg: AVATAR_LIN,
+    avatarImg: DEMO_AVATAR_LIN,
     initials: '林',
     subject: '回复：桌面端阅读视图留白比例讨论',
     preview: '正文栏宽限制在 64ch 后长文阅读的沉浸感明显更好了，暖白纸面对比度也很舒适。',
@@ -207,35 +212,13 @@ export const INITIAL_EMAILS: EmailItem[] = [
   },
 ];
 
-export const FALLBACK_TRANSLATIONS: Record<string, { subject: string; paragraphs: string[] }> = {
-  'mail-1': {
-    subject: 'Final Confirmation: Q4 Design System Typography & Warm Palette Kit',
-    paragraphs: [
-      'Good morning Mingyuan,',
-      'Last night we finalized the Q4 desktop design system typography scale and warm-white surface hierarchy. The core goal of this refactor is to reduce visual fatigue during long reading sessions while keeping a clear information hierarchy.',
-      'Please confirm these key updates: body reading width is capped at 64ch; list items use soft apricot tonal hover states instead of 1px dividers; all timestamps and unread counts use tabular numerals.',
-      'If there are no further edits by 3:00 PM today, we will hand this off to the frontend team for release.',
-      'Best regards, Chenxi',
-    ],
-  },
-  'mail-2': {
-    subject: 'Mail Sync Engine Performance Benchmark (42% Faster Cold Start)',
-    paragraphs: [
-      'Hi Mingyuan,',
-      'This week we benchmarked the local index cache and incremental fetch strategy. Cold-start first paint dropped from 420ms to 245ms, and memory usage decreased by 28%.',
-      'Full comparison metrics are attached—we can review them together during the weekend release rehearsal.',
-      'Best, Siyuan',
-    ],
-  },
-};
-
-export const INITIAL_CONTACTS: ContactItem[] = [
+export const DEMO_CONTACTS: ContactItem[] = [
   {
     id: 'c-1',
     name: '林晨曦',
     role: '设计负责人 · Atelier Studio',
     email: 'lin.chenxi@atelier.cn',
-    avatarImg: AVATAR_LIN,
+    avatarImg: DEMO_AVATAR_LIN,
     initials: '林',
     group: 'team',
     groupLabel: '团队协作',
@@ -258,7 +241,7 @@ export const INITIAL_CONTACTS: ContactItem[] = [
     name: '陈思远',
     role: '系统架构师 · NexusLab',
     email: 'siyuan.chen@nexuslab.io',
-    avatarImg: AVATAR_CHEN,
+    avatarImg: DEMO_AVATAR_CHEN,
     initials: '陈',
     group: 'team',
     groupLabel: '团队协作',
@@ -279,7 +262,7 @@ export const INITIAL_CONTACTS: ContactItem[] = [
     name: '苏婉清',
     role: '创意总监 · Monocle Studio',
     email: 'wanqing.su@monocle-studio.cn',
-    avatarImg: AVATAR_SU,
+    avatarImg: DEMO_AVATAR_SU,
     initials: '苏',
     group: 'partner',
     groupLabel: '外部伙伴',
@@ -333,15 +316,12 @@ export const INITIAL_CONTACTS: ContactItem[] = [
   },
 ];
 
-export const INITIAL_SMART_FOLDERS: SmartFolderItem[] = [];
+export const DEMO_SMART_FOLDERS: SmartFolderItem[] = [];
+export const DEMO_LABELS: LabelItem[] = [];
+export const DEMO_FILTERS: FilterRuleItem[] = [];
+export const DEMO_LLM_PROFILES: LlmProfile[] = [];
 
-export const INITIAL_LABELS: LabelItem[] = [];
-
-export const INITIAL_FILTERS: FilterRuleItem[] = [];
-
-export const INITIAL_LLM_PROFILES: LlmProfile[] = [];
-
-export const INITIAL_ACCOUNTS: ConnectedAccount[] = [
+export const DEMO_ACCOUNTS: ConnectedAccount[] = [
   {
     id: 'acc-1',
     email: 'zhou@linenmail.cn',
@@ -360,7 +340,7 @@ export const INITIAL_ACCOUNTS: ConnectedAccount[] = [
   },
 ];
 
-export const INITIAL_PROFILE: UserProfile = {
+export const DEMO_PROFILE: UserProfile = {
   name: '周明远',
   initial: '周',
   primaryEmail: 'zhou@linenmail.cn',
@@ -371,10 +351,21 @@ export const INITIAL_PROFILE: UserProfile = {
   quietNightMode: false,
 };
 
-export const INITIAL_SYSTEM_SETTINGS: SystemSettingsState = {
-  vacationResponder: false,
-  autoForward: false,
-  blocklist: [],
-  syncFrequency: '每 5 分钟',
-  cacheText: '本地附件缓存当前占用 0 KB',
-};
+export function createDemoWorkspaceState(): WorkspacePersistedState {
+  return {
+    emails: DEMO_EMAILS,
+    contacts: DEMO_CONTACTS,
+    smartFolders: DEMO_SMART_FOLDERS,
+    labels: DEMO_LABELS,
+    filters: DEMO_FILTERS,
+    llmProfiles: DEMO_LLM_PROFILES,
+    accounts: DEMO_ACCOUNTS,
+    profile: { ...DEMO_PROFILE },
+    systemSettings: { ...DEFAULT_SYSTEM_SETTINGS, blocklist: [] },
+    drafts: [],
+    scheduledEmails: [],
+    starredContacts: [],
+    directoryContacts: [],
+    imapFolders: [],
+  };
+}
