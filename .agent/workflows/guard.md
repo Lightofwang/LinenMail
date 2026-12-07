@@ -13,3 +13,4 @@ description: 拉取最新代码并执行看守任务（新功能补漏规划 或
      - 扮演【质检总监】，在终端运行 `npm run build` 和 `cargo check --manifest-path src-tauri/Cargo.toml` 验证前后端编译。
      - 逐条对照架构红线审查变更代码。
      - 将完整报告写入 `docs/REVIEW_REPORT.md`（标明 **[PASS]** 或 **[REJECT]**），若发现问题，直接在对话中输出一段**《AI Studio 返工修复 Prompt》**。
+4. **文档自动提交与推送**：在模式 A / 模式 B 生成或更新 `docs/` 下的 Markdown 文档（如 `docs/ROADMAP.md` 或 `docs/REVIEW_REPORT.md`）后，自动精准暂存该文档（严禁使用 `git add .` 误提交 `src-tauri/Cargo.lock` 等编译副产物或无关文件），执行 `git commit` 并 `git push` 推送至远程仓库，确保云端与本地文档实时同步。
