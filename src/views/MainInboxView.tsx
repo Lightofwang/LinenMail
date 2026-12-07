@@ -204,6 +204,7 @@ export const MainInboxView: React.FC<MainInboxViewProps> = ({
   const [replyToast, setReplyToast] = useState<string | null>(null);
   const [readerNotice, setReaderNotice] = useState<string | null>(null);
   const [snoozeOpen, setSnoozeOpen] = useState(false);
+  const [tagPickerOpen, setTagPickerOpen] = useState(false);
 
   const [translating, setTranslating] = useState(false);
   const [showTranslation, setShowTranslation] = useState(false);
@@ -253,6 +254,7 @@ export const MainInboxView: React.FC<MainInboxViewProps> = ({
   const [emptyingTrash, setEmptyingTrash] = useState(false);
 
   useMobileBackHandler(snoozeOpen, () => setSnoozeOpen(false));
+  useMobileBackHandler(tagPickerOpen, () => setTagPickerOpen(false));
   useMobileBackHandler(emptyTrashConfirmOpen, () => setEmptyTrashConfirmOpen(false));
   useMobileBackHandler(mobileSheetId !== null, () => {
     setMobileSheetId(null);
@@ -492,6 +494,7 @@ export const MainInboxView: React.FC<MainInboxViewProps> = ({
     setTranslating(false);
     setReplyRecipientVisible(true);
     setSnoozeOpen(false);
+    setTagPickerOpen(false);
 
     if (!activeMail) return;
     const defaultLang = detectDefaultTargetLang(activeMail, translationTargetLang);
@@ -549,15 +552,18 @@ export const MainInboxView: React.FC<MainInboxViewProps> = ({
     };
   }, [activeMail?.id, activeMail?.remoteUid, activeMail?.bodyHtml, onFetchEmailHtml]);
 
-  // Close context menu on global click or escape
+  // Close context menu and popovers on global click or escape
   useEffect(() => {
     const handleGlobalClick = () => {
       setCtxMenu((prev) => (prev.open ? { ...prev, open: false } : prev));
+      setTagPickerOpen(false);
+      setSnoozeOpen(false);
     };
     const handleKey = (e: KeyboardEvent) => {
       if (e.key === 'Escape') {
         setCtxMenu((prev) => (prev.open ? { ...prev, open: false } : prev));
         setSnoozeOpen(false);
+        setTagPickerOpen(false);
         setMobileSheetId(null);
         setMobileSheetView('main');
       }
@@ -672,6 +678,20 @@ export const MainInboxView: React.FC<MainInboxViewProps> = ({
       } else if (key === 'f' && activeMail) {
         e.preventDefault();
         handleForwardMail(activeMail);
+      } else if (activeMail && /^[1-9]$/.test(e.key)) {
+        const targetLabel = labels[Number(e.key) - 1];
+        if (targetLabel) {
+          e.preventDefault();
+          const nextTag = activeMail.tag === targetLabel.name ? '' : targetLabel.name;
+          onChangeTag(activeMail.id, nextTag);
+          setReaderNotice(nextTag ? `已标记为「${nextTag}」` : `已取消标签「${targetLabel.name}」`);
+          window.setTimeout(() => setReaderNotice(null), 2200);
+        }
+      } else if (activeMail && e.key === '0' && activeMail.tag) {
+        e.preventDefault();
+        onChangeTag(activeMail.id, '');
+        setReaderNotice('已清除当前标签');
+        window.setTimeout(() => setReaderNotice(null), 2200);
       }
     };
     window.addEventListener('keydown', handleKeyDown);
@@ -680,9 +700,11 @@ export const MainInboxView: React.FC<MainInboxViewProps> = ({
     enableShortcuts,
     filteredEmails,
     activeMail,
+    labels,
     onSelectEmail,
     onArchiveEmail,
     onToggleStar,
+    onChangeTag,
     handleForwardMail,
   ]);
 
@@ -1733,9 +1755,24 @@ export const MainInboxView: React.FC<MainInboxViewProps> = ({
                   </span>
                 )}
                 {activeMail.tag && (
-                  <span className="inline-flex items-center px-2.5 py-0.5 rounded-sm bg-light-secondary-container/75 text-light-on-secondary-container font-label text-label-sm whitespace-nowrap shrink-0">
-                    {activeMail.tag}
-                  </span>
+                  <button
+                    type="button"
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      setSnoozeOpen(false);
+                      setTagPickerOpen((o) => !o);
+                    }}
+                    title="点击切换或清除个人标签"
+                    className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-sm bg-light-secondary-container/75 text-light-on-secondary-container hover:bg-light-secondary-container font-label text-label-sm whitespace-nowrap shrink-0 cursor-pointer transition-colors"
+                  >
+                    <span
+                      className={`w-2 h-2 rounded-xs shrink-0 ${
+                        labels.find((l) => l.name === activeMail.tag)?.dotClass || 'bg-light-secondary'
+                      }`}
+                      aria-hidden="true"
+                    />
+                    <span>{activeMail.tag}</span>
+                  </button>
                 )}
                 {readerNotice && (
                   <span className="font-label text-label-sm text-light-secondary truncate">
@@ -1816,10 +1853,124 @@ export const MainInboxView: React.FC<MainInboxViewProps> = ({
                   </button>
                 )}
 
+                <button
+                  type="button"
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    setSnoozeOpen(false);
+                    setTagPickerOpen((o) => !o);
+                  }}
+                  aria-label="设置个人标签"
+                  title="设置个人标签（快捷键 1–9，0 清除）"
+                  className={`inline-flex items-center justify-center w-9 h-9 rounded-full transition-colors duration-state-change ease-state-change hover:bg-light-surface-container hover:text-light-primary focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-light-primary cursor-pointer ${
+                    activeMail.tag || tagPickerOpen
+                      ? 'text-light-primary bg-light-surface-container-low'
+                      : 'text-light-on-surface-variant'
+                  }`}
+                >
+                  <span className="material-symbols-outlined text-title-lg" aria-hidden="true">
+                    label
+                  </span>
+                </button>
+
+                {tagPickerOpen && (
+                  <div
+                    onClick={(e) => e.stopPropagation()}
+                    className="absolute right-24 top-11 w-56 bg-light-surface-container-lowest rounded-xl p-gutter-xs shadow-[0_16px_40px_-8px_rgba(35,25,20,0.18)] ring-1 ring-light-outline-variant/40 flex flex-col gap-0.5 z-30"
+                  >
+                    <div className="px-gutter-sm py-1 flex items-center justify-between">
+                      <span className="font-label text-label-sm text-light-on-surface-variant">
+                        手动贴标签
+                      </span>
+                      <span className="font-mono text-[11px] text-light-on-surface-variant">
+                        快捷键 1–9
+                      </span>
+                    </div>
+                    {labels.length === 0 ? (
+                      <div className="px-gutter-sm py-2 font-body text-body-sm text-light-on-surface-variant">
+                        暂无个人标签
+                      </div>
+                    ) : (
+                      labels.map((lbl, idx) => (
+                        <button
+                          key={lbl.id}
+                          type="button"
+                          onClick={() => {
+                            const nextTag = activeMail.tag === lbl.name ? '' : lbl.name;
+                            onChangeTag(activeMail.id, nextTag);
+                            setTagPickerOpen(false);
+                            showNotice(nextTag ? `已标记为「${nextTag}」` : `已取消标签「${lbl.name}」`);
+                          }}
+                          className="w-full text-left px-gutter-sm py-1.5 rounded-lg hover:bg-light-surface-container-low font-body text-body-sm text-light-on-surface flex items-center justify-between gap-2 cursor-pointer"
+                        >
+                          <span className="inline-flex items-center gap-2 min-w-0">
+                            <span
+                              className={`w-2.5 h-2.5 rounded-xs shrink-0 ${lbl.dotClass}`}
+                              aria-hidden="true"
+                            />
+                            <span className="truncate">{lbl.name}</span>
+                          </span>
+                          <span className="inline-flex items-center gap-1.5 shrink-0">
+                            {idx < 9 && (
+                              <span className="font-mono text-[11px] text-light-on-surface-variant">
+                                {idx + 1}
+                              </span>
+                            )}
+                            {activeMail.tag === lbl.name && (
+                              <span
+                                className="material-symbols-outlined text-title-md text-light-secondary"
+                                aria-hidden="true"
+                              >
+                                check
+                              </span>
+                            )}
+                          </span>
+                        </button>
+                      ))
+                    )}
+                    {activeMail.tag && (
+                      <>
+                        <div className="h-px bg-light-surface-container-high my-0.5" aria-hidden="true" />
+                        <button
+                          type="button"
+                          onClick={() => {
+                            onChangeTag(activeMail.id, '');
+                            setTagPickerOpen(false);
+                            showNotice('已清除当前标签');
+                          }}
+                          className="w-full text-left px-gutter-sm py-1.5 rounded-lg hover:bg-light-surface-container-low font-body text-body-sm text-light-on-surface-variant flex items-center justify-between cursor-pointer"
+                        >
+                          <span>清除当前标签</span>
+                          <span className="font-mono text-[11px]">0</span>
+                        </button>
+                      </>
+                    )}
+                    {onOpenAiSettings && (
+                      <>
+                        <div className="h-px bg-light-surface-container-high my-0.5" aria-hidden="true" />
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setTagPickerOpen(false);
+                            onOpenAiSettings();
+                          }}
+                          className="w-full text-left px-gutter-sm py-1.5 rounded-lg hover:bg-light-surface-container-low font-label text-label-sm text-light-primary cursor-pointer"
+                        >
+                          管理个人标签…
+                        </button>
+                      </>
+                    )}
+                  </div>
+                )}
+
                 {activeFolder !== 'trash' && (
                   <button
                     type="button"
-                    onClick={() => setSnoozeOpen((o) => !o)}
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      setTagPickerOpen(false);
+                      setSnoozeOpen((o) => !o);
+                    }}
                     aria-label="稍后提醒"
                     title="稍后提醒"
                     className="inline-flex items-center justify-center w-9 h-9 rounded-full text-light-on-surface-variant transition-colors duration-state-change ease-state-change hover:bg-light-surface-container hover:text-light-on-surface focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-light-primary cursor-pointer"
@@ -1831,7 +1982,10 @@ export const MainInboxView: React.FC<MainInboxViewProps> = ({
                 )}
 
                 {snoozeOpen && (
-                  <div className="absolute right-16 top-11 w-48 bg-light-surface-container-lowest rounded-xl p-gutter-xs shadow-[0_16px_40px_-8px_rgba(35,25,20,0.16)] ring-1 ring-light-outline-variant/40 flex flex-col gap-0.5 z-30">
+                  <div
+                    onClick={(e) => e.stopPropagation()}
+                    className="absolute right-16 top-11 w-48 bg-light-surface-container-lowest rounded-xl p-gutter-xs shadow-[0_16px_40px_-8px_rgba(35,25,20,0.16)] ring-1 ring-light-outline-variant/40 flex flex-col gap-0.5 z-30"
+                  >
                     <span className="px-gutter-sm py-1 font-label text-label-sm text-light-on-surface-variant">
                       稍后提醒时间
                     </span>
@@ -2536,26 +2690,39 @@ export const MainInboxView: React.FC<MainInboxViewProps> = ({
                   暂无个人标签，请在「系统设置 → 个人标签」中新建
                 </div>
               ) : (
-                labels.map((lbl) => (
+                labels.map((lbl, idx) => (
                   <button
                     key={lbl.id}
                     type="button"
                     role="menuitem"
                     onClick={() => {
-                      onChangeTag(ctxTargetMail.id, lbl.name);
+                      onChangeTag(ctxTargetMail.id, ctxTargetMail.tag === lbl.name ? '' : lbl.name);
                       setCtxMenu((p) => ({ ...p, open: false }));
                     }}
-                    className="w-full flex items-center justify-between px-gutter-sm py-gutter-xs rounded-lg text-light-on-surface hover:bg-light-surface-container-low font-body text-body-md transition-colors duration-state-change cursor-pointer"
+                    className="w-full flex items-center justify-between gap-2 px-gutter-sm py-gutter-xs rounded-lg text-light-on-surface hover:bg-light-surface-container-low font-body text-body-md transition-colors duration-state-change cursor-pointer"
                   >
-                    <span className="truncate">{lbl.name}</span>
-                    {ctxTargetMail.tag === lbl.name && (
+                    <span className="inline-flex items-center gap-2 min-w-0">
                       <span
-                        className="material-symbols-outlined text-title-md text-light-secondary shrink-0"
+                        className={`w-2.5 h-2.5 rounded-xs shrink-0 ${lbl.dotClass}`}
                         aria-hidden="true"
-                      >
-                        check
-                      </span>
-                    )}
+                      />
+                      <span className="truncate">{lbl.name}</span>
+                    </span>
+                    <span className="inline-flex items-center gap-1.5 shrink-0">
+                      {idx < 9 && (
+                        <span className="font-mono text-[11px] text-light-on-surface-variant">
+                          {idx + 1}
+                        </span>
+                      )}
+                      {ctxTargetMail.tag === lbl.name && (
+                        <span
+                          className="material-symbols-outlined text-title-md text-light-secondary shrink-0"
+                          aria-hidden="true"
+                        >
+                          check
+                        </span>
+                      )}
+                    </span>
                   </button>
                 ))
               )}

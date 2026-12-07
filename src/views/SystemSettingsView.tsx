@@ -39,8 +39,8 @@ interface SystemSettingsViewProps {
   onAddFilter: (rule: FilterRuleItem, applyExisting: boolean) => Promise<number>;
   onRunFilter: (id: string) => Promise<number>;
   onDeleteFilter: (id: string) => void;
-  onAddLabel: (name: string) => void;
-  onRenameLabel: (id: string, name: string) => void;
+  onAddLabel: (name: string, dotClass?: string) => void;
+  onRenameLabel: (id: string, name: string, dotClass?: string) => void;
   onDeleteLabel: (id: string) => void;
   onViewTagInInbox: (tag: string) => void;
   onViewFolderInInbox: (folderKey: string) => void;
@@ -92,6 +92,15 @@ const LLM_PRESETS = {
     apiFormat: 'openai' as LlmApiFormat,
   },
 } as const;
+
+const LABEL_COLOR_OPTIONS = [
+  { label: '青碧', dotClass: 'bg-light-secondary' },
+  { label: '琥珀', dotClass: 'bg-amber-500' },
+  { label: '赤陶', dotClass: 'bg-light-primary' },
+  { label: '翠绿', dotClass: 'bg-emerald-600' },
+  { label: '丁香', dotClass: 'bg-purple-600' },
+  { label: '靛蓝', dotClass: 'bg-light-tertiary' },
+] as const;
 
 export const SystemSettingsView: React.FC<SystemSettingsViewProps> = ({
   emails,
@@ -163,6 +172,7 @@ export const SystemSettingsView: React.FC<SystemSettingsViewProps> = ({
   const [labelModalOpen, setLabelModalOpen] = useState(false);
   const [editingLabelId, setEditingLabelId] = useState<string | null>(null);
   const [labelNameInput, setLabelNameInput] = useState('');
+  const [labelColorInput, setLabelColorInput] = useState<string>(LABEL_COLOR_OPTIONS[0].dotClass);
 
   // Add Custom LLM Modal State
   const [llmModalOpen, setLlmModalOpen] = useState(false);
@@ -436,9 +446,9 @@ export const SystemSettingsView: React.FC<SystemSettingsViewProps> = ({
     const name = labelNameInput.trim();
     if (name) {
       if (editingLabelId) {
-        onRenameLabel(editingLabelId, name);
+        onRenameLabel(editingLabelId, name, labelColorInput);
       } else {
-        onAddLabel(name);
+        onAddLabel(name, labelColorInput);
       }
     }
     setLabelModalOpen(false);
@@ -636,9 +646,9 @@ export const SystemSettingsView: React.FC<SystemSettingsViewProps> = ({
             id="filters-section"
             className="bg-light-surface-container-lowest rounded-xl p-4 sm:p-gutter-xl shadow-[0_12px_36px_-8px_rgba(35,25,20,0.07)] flex flex-col gap-gutter-md scroll-mt-24 min-w-0"
           >
-            <div className="flex flex-wrap items-center justify-between gap-gutter-md">
-              <div className="flex flex-col gap-gutter-xs">
-                <div className="flex items-center gap-gutter-sm">
+            <div className="flex flex-col sm:flex-row sm:items-start sm:justify-between gap-3 sm:gap-gutter-md">
+              <div className="flex flex-col gap-gutter-xs flex-1 min-w-0">
+                <div className="flex flex-wrap items-center gap-gutter-sm">
                   <h2 className="font-headline text-headline-md text-light-on-surface">
                     自动过滤规则
                   </h2>
@@ -654,7 +664,7 @@ export const SystemSettingsView: React.FC<SystemSettingsViewProps> = ({
               <button
                 type="button"
                 onClick={() => openNewRuleModal()}
-                className="inline-flex items-center justify-center gap-gutter-xs px-gutter-md py-gutter-sm rounded-full bg-light-primary text-light-on-primary hover:bg-light-primary-container transition-colors duration-state-change shrink-0 cursor-pointer"
+                className="inline-flex items-center justify-center gap-gutter-xs px-gutter-md py-gutter-sm rounded-full bg-light-primary text-light-on-primary hover:bg-light-primary-container transition-colors duration-state-change shrink-0 whitespace-nowrap self-start cursor-pointer"
               >
                 <span className="material-symbols-outlined text-title-md" aria-hidden="true">
                   add
@@ -839,9 +849,9 @@ export const SystemSettingsView: React.FC<SystemSettingsViewProps> = ({
             id="labels-section"
             className="bg-light-surface-container-lowest rounded-xl p-4 sm:p-gutter-xl shadow-[0_12px_36px_-8px_rgba(35,25,20,0.07)] flex flex-col gap-gutter-md scroll-mt-24 min-w-0"
           >
-            <div className="flex flex-wrap items-center justify-between gap-gutter-md">
-              <div className="flex flex-col gap-gutter-xs">
-                <div className="flex items-center gap-gutter-sm">
+            <div className="flex flex-col sm:flex-row sm:items-start sm:justify-between gap-3 sm:gap-gutter-md">
+              <div className="flex flex-col gap-gutter-xs flex-1 min-w-0">
+                <div className="flex flex-wrap items-center gap-gutter-sm">
                   <h2 className="font-headline text-headline-md text-light-on-surface">
                     个人标签
                   </h2>
@@ -850,7 +860,7 @@ export const SystemSettingsView: React.FC<SystemSettingsViewProps> = ({
                   </span>
                 </div>
                 <p className="font-body text-body-sm text-light-on-surface-variant">
-                  在邮件列表中可右键为单封邮件贴标签，也可点击下方标签直接筛选邮件或一键关联自动过滤规则。
+                  统一管理邮件个人标签与颜色。可在邮件阅读栏「标签」按钮、列表右键菜单或直接按数字键 1–9 手动为邮件贴标签（按 0 清除），也可在自动过滤规则中选择使用。
                 </p>
               </div>
 
@@ -859,9 +869,12 @@ export const SystemSettingsView: React.FC<SystemSettingsViewProps> = ({
                 onClick={() => {
                   setEditingLabelId(null);
                   setLabelNameInput('');
+                  setLabelColorInput(
+                    LABEL_COLOR_OPTIONS[labels.length % LABEL_COLOR_OPTIONS.length].dotClass
+                  );
                   setLabelModalOpen(true);
                 }}
-                className="inline-flex items-center justify-center gap-gutter-xs px-gutter-md py-gutter-sm rounded-full bg-light-surface-container-low text-light-on-surface hover:bg-light-surface-container transition-colors duration-state-change shrink-0 cursor-pointer"
+                className="inline-flex items-center justify-center gap-gutter-xs px-gutter-md py-gutter-sm rounded-full bg-light-surface-container-low text-light-on-surface hover:bg-light-surface-container transition-colors duration-state-change shrink-0 whitespace-nowrap self-start cursor-pointer"
               >
                 <span className="material-symbols-outlined text-title-md" aria-hidden="true">
                   add
@@ -879,12 +892,12 @@ export const SystemSettingsView: React.FC<SystemSettingsViewProps> = ({
                   label_off
                 </span>
                 <p className="font-body text-body-sm text-light-on-surface-variant">
-                  还没有个人标签，点击右上角「新建标签」即可开始整理重点邮件。
+                  还没有个人标签，点击右上角「新建标签」即可开始手动分类整理邮件。
                 </p>
               </div>
             ) : (
               <ul className="divide-y divide-light-outline-variant/25 min-w-0">
-                {labels.map((lbl) => (
+                {labels.map((lbl, idx) => (
                   <li
                     key={lbl.id}
                     className="group flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2.5 py-3 px-2 rounded-lg hover:bg-light-surface-container-low/70 transition-colors min-w-0"
@@ -895,12 +908,20 @@ export const SystemSettingsView: React.FC<SystemSettingsViewProps> = ({
                       className="flex items-center gap-gutter-sm min-w-0 text-left cursor-pointer"
                     >
                       <span
-                        className={`w-2.5 h-2.5 rounded-full shrink-0 ${lbl.dotClass}`}
+                        className={`w-3 h-3 rounded-sm shrink-0 ${lbl.dotClass}`}
                         aria-hidden="true"
                       />
                       <span className="font-title text-title-md text-light-on-surface truncate hover:text-light-primary transition-colors">
                         {lbl.name}
                       </span>
+                      {idx < 9 && (
+                        <span
+                          title={`阅读邮件时按数字键 ${idx + 1} 可快速切换此标签`}
+                          className="font-mono text-[11px] px-1.5 py-0.5 rounded bg-light-surface-container text-light-on-surface-variant tabular-nums shrink-0"
+                        >
+                          键 {idx + 1}
+                        </span>
+                      )}
                       <span className="font-mono text-mono-sm text-light-on-surface-variant tabular-nums shrink-0">
                         · {lbl.count} 封邮件
                       </span>
@@ -916,22 +937,12 @@ export const SystemSettingsView: React.FC<SystemSettingsViewProps> = ({
                       </button>
                       <button
                         type="button"
-                        onClick={() => openNewRuleModal(lbl.name)}
-                        title="为此标签创建自动过滤规则"
-                        className="inline-flex items-center gap-1 px-gutter-sm py-1 rounded-full text-light-primary hover:bg-light-surface-container font-label text-label-sm transition-colors whitespace-nowrap cursor-pointer"
-                      >
-                        <span className="material-symbols-outlined text-body-md" aria-hidden="true">
-                          filter_alt
-                        </span>
-                        <span>建规则</span>
-                      </button>
-                      <button
-                        type="button"
                         aria-label={`编辑标签 ${lbl.name}`}
-                        title="重命名"
+                        title="编辑名称与颜色"
                         onClick={() => {
                           setEditingLabelId(lbl.id);
                           setLabelNameInput(lbl.name);
+                          setLabelColorInput(lbl.dotClass || LABEL_COLOR_OPTIONS[0].dotClass);
                           setLabelModalOpen(true);
                         }}
                         className="inline-flex items-center justify-center w-8 h-8 rounded-full text-light-on-surface-variant hover:bg-light-surface-container transition-colors cursor-pointer"
@@ -963,8 +974,8 @@ export const SystemSettingsView: React.FC<SystemSettingsViewProps> = ({
             id="llm-section"
             className="bg-light-surface-container-lowest rounded-xl p-4 sm:p-gutter-xl shadow-[0_12px_36px_-8px_rgba(35,25,20,0.07)] flex flex-col gap-gutter-md scroll-mt-24 min-w-0"
           >
-            <div className="flex flex-wrap items-center justify-between gap-gutter-md">
-              <div className="flex flex-col gap-gutter-xs min-w-0">
+            <div className="flex flex-col sm:flex-row sm:items-start sm:justify-between gap-3 sm:gap-gutter-md">
+              <div className="flex flex-col gap-gutter-xs flex-1 min-w-0">
                 <div className="flex flex-wrap items-center gap-gutter-sm">
                   <h2 className="font-headline text-headline-md text-light-on-surface">
                     邮件翻译与 AI 大模型配置
@@ -981,7 +992,7 @@ export const SystemSettingsView: React.FC<SystemSettingsViewProps> = ({
               <button
                 type="button"
                 onClick={() => setLlmModalOpen(true)}
-                className="inline-flex items-center justify-center gap-gutter-xs px-gutter-md py-gutter-sm rounded-full bg-light-primary text-light-on-primary hover:bg-light-primary-container transition-colors duration-state-change shrink-0 whitespace-nowrap cursor-pointer"
+                className="inline-flex items-center justify-center gap-gutter-xs px-gutter-md py-gutter-sm rounded-full bg-light-primary text-light-on-primary hover:bg-light-primary-container transition-colors duration-state-change shrink-0 whitespace-nowrap self-start cursor-pointer"
               >
                 <span className="material-symbols-outlined text-title-md" aria-hidden="true">
                   add
@@ -1595,17 +1606,46 @@ export const SystemSettingsView: React.FC<SystemSettingsViewProps> = ({
               )}
             </div>
 
-            <div className="flex flex-col gap-2 p-3.5 sm:p-gutter-md rounded-xl bg-light-surface-container-low/80">
-              <div className="flex flex-wrap items-center justify-between gap-2">
-                <label className="flex items-center gap-gutter-sm cursor-pointer">
-                  <input
-                    type="checkbox"
-                    checked={actionTagCheck}
-                    onChange={(e) => setActionTagCheck(e.target.checked)}
-                    className="rounded border-light-outline-variant accent-light-primary shrink-0"
-                  />
-                  <span className="font-body text-body-md text-light-on-surface">添加标签</span>
-                </label>
+            <div className="flex items-center justify-between gap-2 p-3.5 sm:p-gutter-md rounded-xl bg-light-surface-container-low/80 min-w-0">
+              <label className="flex items-center gap-gutter-sm cursor-pointer shrink-0">
+                <input
+                  type="checkbox"
+                  checked={actionTagCheck}
+                  onChange={(e) => {
+                    const checked = e.target.checked;
+                    setActionTagCheck(checked);
+                    if (checked && !actionTagValue.trim() && labels[0]) {
+                      setActionTagValue(labels[0].name);
+                    }
+                  }}
+                  className="rounded border-light-outline-variant accent-light-primary shrink-0"
+                />
+                <span className="font-body text-body-md text-light-on-surface whitespace-nowrap">
+                  添加标签
+                </span>
+              </label>
+
+              {labels.length > 0 ? (
+                <select
+                  aria-label="选择要添加的标签"
+                  value={actionTagValue}
+                  onChange={(e) => {
+                    setActionTagValue(e.target.value);
+                    if (e.target.value) setActionTagCheck(true);
+                  }}
+                  className="linen-touch-compact min-h-[34px] flex-1 min-w-0 max-w-[170px] px-3 py-1 rounded-lg bg-light-surface-container-lowest border-0 font-label text-label-md text-light-on-surface focus:ring-1 focus:ring-light-primary focus:outline-none cursor-pointer truncate"
+                >
+                  {!actionTagValue && <option value="">选择个人标签</option>}
+                  {actionTagValue && !labels.some((l) => l.name === actionTagValue) && (
+                    <option value={actionTagValue}>{actionTagValue}</option>
+                  )}
+                  {labels.map((lbl) => (
+                    <option key={lbl.id} value={lbl.name}>
+                      {lbl.name}
+                    </option>
+                  ))}
+                </select>
+              ) : (
                 <input
                   type="text"
                   value={actionTagValue}
@@ -1613,30 +1653,9 @@ export const SystemSettingsView: React.FC<SystemSettingsViewProps> = ({
                     setActionTagValue(e.target.value);
                     if (e.target.value.trim()) setActionTagCheck(true);
                   }}
-                  placeholder="输入或选标签"
-                  className="flex-1 min-w-[120px] sm:flex-initial sm:w-36 px-gutter-sm py-1.5 rounded-full bg-light-surface-container-lowest border-0 font-label text-label-md text-light-on-surface placeholder:text-light-on-surface-variant focus:ring-1 focus:ring-light-primary focus:outline-none"
+                  placeholder="输入标签名"
+                  className="flex-1 min-w-0 max-w-[170px] px-3 py-1 rounded-lg bg-light-surface-container-lowest border-0 font-label text-label-md text-light-on-surface placeholder:text-light-on-surface-variant focus:ring-1 focus:ring-light-primary focus:outline-none"
                 />
-              </div>
-              {labels.length > 0 && (
-                <div className="flex flex-wrap gap-1.5 pt-0.5">
-                  {labels.slice(0, 6).map((lbl) => (
-                    <button
-                      key={lbl.id}
-                      type="button"
-                      onClick={() => {
-                        setActionTagCheck(true);
-                        setActionTagValue(lbl.name);
-                      }}
-                      className={`px-2.5 py-1 rounded-full font-label text-label-sm transition-colors cursor-pointer ${
-                        actionTagCheck && actionTagValue === lbl.name
-                          ? 'bg-light-primary text-light-on-primary'
-                          : 'bg-light-surface-container-lowest text-light-on-surface-variant hover:text-light-on-surface'
-                      }`}
-                    >
-                      {lbl.name}
-                    </button>
-                  ))}
-                </div>
               )}
             </div>
 
@@ -1818,7 +1837,7 @@ export const SystemSettingsView: React.FC<SystemSettingsViewProps> = ({
       <ResponsiveFormSheet
         open={labelModalOpen}
         onClose={() => setLabelModalOpen(false)}
-        title={editingLabelId ? '编辑标签名称' : '新建个人标签'}
+        title={editingLabelId ? '编辑个人标签' : '新建个人标签'}
         titleId="label-modal-title"
         maxWidthClass="md:max-w-md"
         footer={
@@ -1840,22 +1859,48 @@ export const SystemSettingsView: React.FC<SystemSettingsViewProps> = ({
           </div>
         }
       >
-        <label className="flex flex-col gap-gutter-xs">
-          <span className="font-label text-label-md text-light-on-surface-variant">标签名称</span>
-          <input
-            type="text"
-            value={labelNameInput}
-            onChange={(e) => setLabelNameInput(e.target.value)}
-            onKeyDown={(e) => {
-              if (e.key === 'Enter') {
-                e.preventDefault();
-                handleSaveLabel();
-              }
-            }}
-            placeholder="例如：重要合同"
-            className="w-full px-gutter-md py-gutter-sm rounded-md bg-light-surface-container-low border-0 font-body text-body-md text-light-on-surface placeholder:text-light-on-surface-variant focus:ring-1 focus:ring-light-primary focus:outline-none"
-          />
-        </label>
+        <div className="flex flex-col gap-gutter-md">
+          <label className="flex flex-col gap-gutter-xs">
+            <span className="font-label text-label-md text-light-on-surface-variant">标签名称</span>
+            <input
+              type="text"
+              value={labelNameInput}
+              onChange={(e) => setLabelNameInput(e.target.value)}
+              onKeyDown={(e) => {
+                if (e.key === 'Enter') {
+                  e.preventDefault();
+                  handleSaveLabel();
+                }
+              }}
+              placeholder="例如：开发中、已完成、重要合同"
+              className="w-full px-gutter-md py-gutter-sm rounded-md bg-light-surface-container-low border-0 font-body text-body-md text-light-on-surface placeholder:text-light-on-surface-variant focus:ring-1 focus:ring-light-primary focus:outline-none"
+            />
+          </label>
+
+          <div className="flex flex-col gap-gutter-xs">
+            <span className="font-label text-label-md text-light-on-surface-variant">标签颜色</span>
+            <div className="flex flex-wrap items-center gap-2">
+              {LABEL_COLOR_OPTIONS.map((opt) => {
+                const selected = labelColorInput === opt.dotClass;
+                return (
+                  <button
+                    key={opt.dotClass}
+                    type="button"
+                    onClick={() => setLabelColorInput(opt.dotClass)}
+                    className={`linen-touch-compact inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full font-label text-label-sm transition-colors cursor-pointer ${
+                      selected
+                        ? 'bg-light-surface-container text-light-on-surface ring-1 ring-light-primary'
+                        : 'bg-light-surface-container-low text-light-on-surface-variant hover:bg-light-surface-container'
+                    }`}
+                  >
+                    <span className={`w-3 h-3 rounded-sm shrink-0 ${opt.dotClass}`} aria-hidden="true" />
+                    <span>{opt.label}</span>
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+        </div>
       </ResponsiveFormSheet>
 
       {/* Custom LLM Setup — Full-Screen Subpage on Mobile APP, Centered Modal on Desktop */}

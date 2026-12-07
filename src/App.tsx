@@ -1586,24 +1586,38 @@ export default function App() {
           onAddFilter={handleAddFilter}
           onRunFilter={handleRunFilter}
           onDeleteFilter={handleDeleteFilter}
-          onAddLabel={(name) => {
+          onAddLabel={(name, dotClass) => {
             const newLbl: LabelItem = {
               id: `lbl-${Date.now()}`,
               name,
               count: 0,
-              dotClass: 'bg-light-primary',
+              dotClass: dotClass || 'bg-light-primary',
             };
             setLabels((prev) => [...prev, newLbl]);
             void mailService.saveLabel(newLbl.id, newLbl.name, newLbl.dotClass);
           }}
-          onRenameLabel={(id, name) => {
+          onRenameLabel={(id, name, dotClass) => {
+            const existing = labels.find((l) => l.id === id);
+            const nextDotClass = dotClass || existing?.dotClass || 'bg-light-primary';
             setLabels((prev) =>
               prev.map((l) => {
                 if (l.id !== id) return l;
-                void mailService.saveLabel(l.id, name, l.dotClass);
-                return { ...l, name };
+                void mailService.saveLabel(l.id, name, nextDotClass);
+                return { ...l, name, dotClass: nextDotClass };
               })
             );
+            if (existing && existing.name !== name) {
+              setEmails((prev) =>
+                prev.map((m) => {
+                  if (m.tag !== existing.name) return m;
+                  void mailService.updateEmailFlags(m.id, { tag: name });
+                  return { ...m, tag: name };
+                })
+              );
+              if (tagFilter === existing.name) {
+                setTagFilter(name);
+              }
+            }
           }}
           onDeleteLabel={(id) => {
             const target = labels.find((l) => l.id === id);
