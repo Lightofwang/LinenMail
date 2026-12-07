@@ -2097,20 +2097,75 @@ impl Database {
     }
 
     pub fn save_label(&self, id: &str, name: &str, dot_class: &str) -> Result<(), String> {
-        self.conn
-            .execute(
-                "INSERT INTO labels (id, name, dot_class) VALUES (?1, ?2, ?3)
-                 ON CONFLICT(id) DO UPDATE SET name = excluded.name",
-                params![id, name, dot_class],
+        let tx = self
+            .conn
+            .unchecked_transaction()
+            .map_err(|e| format!("开启标签保存事务失败: {}", e))?;
+
+        let old_name: Option<String> = tx
+            .query_row(
+                "SELECT name FROM labels WHERE id = ?1",
+                params![id],
+                |row| row.get(0),
             )
-            .map_err(|e| format!("保存标签失败: {}", e))?;
+            .optional()
+            .map_err(|e| format!("查询原标签失败: {}", e))?;
+
+        tx.execute(
+            "INSERT INTO labels (id, name, dot_class) VALUES (?1, ?2, ?3)
+             ON CONFLICT(id) DO UPDATE SET name = excluded.name, dot_class = excluded.dot_class",
+            params![id, name, dot_class],
+        )
+        .map_err(|e| format!("保存标签失败: {}", e))?;
+
+        if let Some(prev_name) = old_name {
+            if prev_name != name {
+                tx.execute(
+                    "UPDATE emails SET tag = ?1 WHERE tag = ?2",
+                    params![name, prev_name],
+                )
+                .map_err(|e| format!("级联更新邮件标签失败: {}", e))?;
+                tx.execute(
+                    "UPDATE filter_rules SET action_tag = ?1 WHERE action_tag = ?2",
+                    params![name, prev_name],
+                )
+                .map_err(|e| format!("级联更新过滤规则标签失败: {}", e))?;
+            }
+        }
+
+        tx.commit()
+            .map_err(|e| format!("提交标签保存事务失败: {}", e))?;
         Ok(())
     }
 
     pub fn delete_label(&self, id: &str) -> Result<(), String> {
-        self.conn
-            .execute("DELETE FROM labels WHERE id = ?1", params![id])
+        let tx = self
+            .conn
+            .unchecked_transaction()
+            .map_err(|e| format!("开启标签删除事务失败: {}", e))?;
+
+        let old_name: Option<String> = tx
+            .query_row(
+                "SELECT name FROM labels WHERE id = ?1",
+                params![id],
+                |row| row.get(0),
+            )
+            .optional()
+            .map_err(|e| format!("查询待删除标签失败: {}", e))?;
+
+        tx.execute("DELETE FROM labels WHERE id = ?1", params![id])
             .map_err(|e| format!("删除标签失败: {}", e))?;
+
+        if let Some(prev_name) = old_name {
+            tx.execute(
+                "UPDATE emails SET tag = '' WHERE tag = ?1",
+                params![prev_name],
+            )
+            .map_err(|e| format!("清理邮件残留标签失败: {}", e))?;
+        }
+
+        tx.commit()
+            .map_err(|e| format!("提交标签删除事务失败: {}", e))?;
         Ok(())
     }
 

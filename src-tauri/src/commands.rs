@@ -546,9 +546,13 @@ pub async fn update_email_flags(
     let remote_info = {
         let db = state.db.lock().map_err(|_| "数据库锁异常".to_string())?;
         db.update_email_flags(&email_id, unread, starred, archived, tag)?;
-        if let Some((aid, uid, mailbox)) = db.get_email_remote_ref(&email_id)? {
-            db.get_account_with_secret(Some(&aid))?
-                .map(|acc| (acc, uid, mailbox))
+        if unread.is_some() || starred.is_some() {
+            if let Some((aid, uid, mailbox)) = db.get_email_remote_ref(&email_id)? {
+                db.get_account_with_secret(Some(&aid))?
+                    .map(|acc| (acc, uid, mailbox))
+            } else {
+                None
+            }
         } else {
             None
         }

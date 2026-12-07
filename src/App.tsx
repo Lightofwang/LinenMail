@@ -154,6 +154,7 @@ export default function App() {
   const [syncNotice, setSyncNotice] = useState<string | null>(null);
 
   const [activeRoute, setActiveRoute] = useState<AppRoute>('inbox');
+  const [settingsInitialSection, setSettingsInitialSection] = useState<string | null>(null);
   const [activeFolder, setActiveFolder] = useState<MailFolder>('inbox');
   const [rawSelectedAccountId, setRawSelectedAccountId] = useState<AccountScope>(() => {
     try {
@@ -1512,7 +1513,15 @@ export default function App() {
   const handleNavigateRoute = (route: AppRoute) => {
     setMobileDetailOpen(false);
     setSearchQuery('');
+    setSettingsInitialSection(null);
     setActiveRoute(route);
+  };
+
+  const handleOpenSettingsSection = (section: string) => {
+    setMobileDetailOpen(false);
+    setSearchQuery('');
+    setSettingsInitialSection(section);
+    setActiveRoute('system-settings');
   };
 
   const handleSelectMailWorkspace = () => {
@@ -1575,6 +1584,8 @@ export default function App() {
           labels={computedLabels}
           llmProfiles={llmProfiles}
           systemSettings={systemSettings}
+          initialSection={settingsInitialSection}
+          onInitialSectionConsumed={() => setSettingsInitialSection(null)}
           onBackToInbox={() => handleNavigateRoute('inbox')}
           onNavigate={handleNavigateRoute}
           onToggleFilter={(id) => {
@@ -1586,41 +1597,48 @@ export default function App() {
           onAddFilter={handleAddFilter}
           onRunFilter={handleRunFilter}
           onDeleteFilter={handleDeleteFilter}
-          onAddLabel={(name, dotClass) => {
+          onAddLabel={async (name, dotClass) => {
+            const trimmed = name.trim();
+            if (!trimmed) {
+              throw new Error('请输入标签名称');
+            }
             const newLbl: LabelItem = {
               id: `lbl-${Date.now()}`,
-              name,
+              name: trimmed,
               count: 0,
               dotClass: dotClass || 'bg-light-primary',
             };
+            await mailService.saveLabel(newLbl.id, newLbl.name, newLbl.dotClass);
             setLabels((prev) => [...prev, newLbl]);
-            void mailService.saveLabel(newLbl.id, newLbl.name, newLbl.dotClass);
           }}
-          onRenameLabel={(id, name, dotClass) => {
+          onRenameLabel={async (id, name, dotClass) => {
+            const trimmed = name.trim();
+            if (!trimmed) {
+              throw new Error('请输入标签名称');
+            }
             const existing = labels.find((l) => l.id === id);
             const nextDotClass = dotClass || existing?.dotClass || 'bg-light-primary';
+            await mailService.saveLabel(id, trimmed, nextDotClass);
             setLabels((prev) =>
-              prev.map((l) => {
-                if (l.id !== id) return l;
-                void mailService.saveLabel(l.id, name, nextDotClass);
-                return { ...l, name, dotClass: nextDotClass };
-              })
+              prev.map((l) => (l.id === id ? { ...l, name: trimmed, dotClass: nextDotClass } : l))
             );
-            if (existing && existing.name !== name) {
+            if (existing && existing.name !== trimmed) {
               setEmails((prev) =>
-                prev.map((m) => {
-                  if (m.tag !== existing.name) return m;
-                  void mailService.updateEmailFlags(m.id, { tag: name });
-                  return { ...m, tag: name };
-                })
+                prev.map((m) => (m.tag === existing.name ? { ...m, tag: trimmed } : m))
+              );
+              setFilters((prev) =>
+                prev.map((f) =>
+                  f.actionTag === existing.name ? { ...f, actionTag: trimmed } : f
+                )
               );
               if (tagFilter === existing.name) {
-                setTagFilter(name);
+                setTagFilter(trimmed);
               }
             }
           }}
-          onDeleteLabel={(id) => {
+          onDeleteLabel={async (id) => {
             const target = labels.find((l) => l.id === id);
+            await mailService.deleteLabel(id);
             setLabels((prev) => prev.filter((l) => l.id !== id));
             if (target) {
               setEmails((prev) =>
@@ -1630,7 +1648,6 @@ export default function App() {
                 setTagFilter(null);
               }
             }
-            void mailService.deleteLabel(id);
           }}
           onViewTagInInbox={(tag) => {
             setTagFilter(tag);
@@ -1647,8 +1664,13 @@ export default function App() {
             void mailService.activateLlmProfile(id);
           }}
           onAddLlm={(newProfile) => {
+            const sanitizedProfile: LlmProfile = {
+              ...newProfile,
+              apiKey: '',
+              hasApiKey: Boolean(newProfile.apiKey.trim()) || newProfile.hasApiKey,
+            };
             setLlmProfiles((prev) => [
-              newProfile,
+              sanitizedProfile,
               ...prev.map((p) => ({ ...p, active: false })),
             ]);
             void mailService.saveLlmProfile(newProfile);
@@ -1831,6 +1853,7 @@ export default function App() {
           onSendQuickReply={handleSendQuickReply}
           onForwardEmail={(prefill) => openCompose(prefill)}
           onOpenAiSettings={() => handleNavigateRoute('system-settings')}
+          onOpenLabelSettings={() => handleOpenSettingsSection('labels-section')}
           onFetchEmailHtml={handleFetchEmailHtml}
           mobileDetailOpen={mobileDetailOpen}
           onOpenMobileDetail={openMobileDetail}

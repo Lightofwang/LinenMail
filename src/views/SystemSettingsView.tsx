@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import { FilterToastCard } from '../components/FilterToastCard';
 import { ResponsiveFormSheet } from '../components/ResponsiveFormSheet';
 import { SwitchToggle } from '../components/SwitchToggle';
@@ -33,15 +33,17 @@ interface SystemSettingsViewProps {
   labels: LabelItem[];
   llmProfiles: LlmProfile[];
   systemSettings: SystemSettingsState;
+  initialSection?: string | null;
+  onInitialSectionConsumed?: () => void;
   onBackToInbox: () => void;
   onNavigate: (route: AppRoute) => void;
   onToggleFilter: (id: string) => void;
   onAddFilter: (rule: FilterRuleItem, applyExisting: boolean) => Promise<number>;
   onRunFilter: (id: string) => Promise<number>;
   onDeleteFilter: (id: string) => void;
-  onAddLabel: (name: string, dotClass?: string) => void;
-  onRenameLabel: (id: string, name: string, dotClass?: string) => void;
-  onDeleteLabel: (id: string) => void;
+  onAddLabel: (name: string, dotClass?: string) => Promise<void> | void;
+  onRenameLabel: (id: string, name: string, dotClass?: string) => Promise<void> | void;
+  onDeleteLabel: (id: string) => Promise<void> | void;
   onViewTagInInbox: (tag: string) => void;
   onViewFolderInInbox: (folderKey: string) => void;
   onActivateLlm: (id: string) => void;
@@ -109,6 +111,8 @@ export const SystemSettingsView: React.FC<SystemSettingsViewProps> = ({
   labels,
   llmProfiles,
   systemSettings,
+  initialSection,
+  onInitialSectionConsumed,
   onBackToInbox,
   onNavigate,
   onToggleFilter,
@@ -125,7 +129,7 @@ export const SystemSettingsView: React.FC<SystemSettingsViewProps> = ({
   onUpdateSystemSettings,
   onClearCache,
 }) => {
-  const [activeNav, setActiveNav] = useState('filters-section');
+  const [activeNav, setActiveNav] = useState(initialSection || 'filters-section');
   const [blockInput, setBlockInput] = useState('');
   const [clearingCache, setClearingCache] = useState(false);
 
@@ -173,6 +177,21 @@ export const SystemSettingsView: React.FC<SystemSettingsViewProps> = ({
   const [editingLabelId, setEditingLabelId] = useState<string | null>(null);
   const [labelNameInput, setLabelNameInput] = useState('');
   const [labelColorInput, setLabelColorInput] = useState<string>(LABEL_COLOR_OPTIONS[0].dotClass);
+  const [labelFormError, setLabelFormError] = useState<string | null>(null);
+  const [savingLabel, setSavingLabel] = useState(false);
+
+  useEffect(() => {
+    if (!initialSection) return;
+    setActiveNav(initialSection);
+    const frame = window.requestAnimationFrame(() => {
+      const el = document.getElementById(initialSection);
+      if (el) {
+        el.scrollIntoView({ behavior: 'smooth', block: 'start' });
+      }
+    });
+    onInitialSectionConsumed?.();
+    return () => window.cancelAnimationFrame(frame);
+  }, [initialSection, onInitialSectionConsumed]);
 
   // Add Custom LLM Modal State
   const [llmModalOpen, setLlmModalOpen] = useState(false);
@@ -442,16 +461,36 @@ export const SystemSettingsView: React.FC<SystemSettingsViewProps> = ({
     }
   };
 
-  const handleSaveLabel = () => {
+  const handleSaveLabel = async () => {
+    if (savingLabel) return;
     const name = labelNameInput.trim();
-    if (name) {
-      if (editingLabelId) {
-        onRenameLabel(editingLabelId, name, labelColorInput);
-      } else {
-        onAddLabel(name, labelColorInput);
-      }
+    if (!name) {
+      setLabelFormError('请输入标签名称');
+      return;
     }
-    setLabelModalOpen(false);
+    const duplicated = labels.some(
+      (lbl) => lbl.id !== editingLabelId && lbl.name.trim() === name
+    );
+    if (duplicated) {
+      setLabelFormError(`标签「${name}」已存在，请使用其他名称`);
+      return;
+    }
+
+    setLabelFormError(null);
+    setSavingLabel(true);
+    try {
+      if (editingLabelId) {
+        await onRenameLabel(editingLabelId, name, labelColorInput);
+      } else {
+        await onAddLabel(name, labelColorInput);
+      }
+      setLabelModalOpen(false);
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      setLabelFormError(msg || '保存标签失败，请稍后重试');
+    } finally {
+      setSavingLabel(false);
+    }
   };
 
   const scrollToSection = (id: string) => {
@@ -872,6 +911,7 @@ export const SystemSettingsView: React.FC<SystemSettingsViewProps> = ({
                   setLabelColorInput(
                     LABEL_COLOR_OPTIONS[labels.length % LABEL_COLOR_OPTIONS.length].dotClass
                   );
+                  setLabelFormError(null);
                   setLabelModalOpen(true);
                 }}
                 className="inline-flex items-center justify-center gap-gutter-xs px-gutter-md py-gutter-sm rounded-full bg-light-surface-container-low text-light-on-surface hover:bg-light-surface-container transition-colors duration-state-change shrink-0 whitespace-nowrap self-start cursor-pointer"
@@ -943,6 +983,7 @@ export const SystemSettingsView: React.FC<SystemSettingsViewProps> = ({
                           setEditingLabelId(lbl.id);
                           setLabelNameInput(lbl.name);
                           setLabelColorInput(lbl.dotClass || LABEL_COLOR_OPTIONS[0].dotClass);
+                          setLabelFormError(null);
                           setLabelModalOpen(true);
                         }}
                         className="inline-flex items-center justify-center w-8 h-8 rounded-full text-light-on-surface-variant hover:bg-light-surface-container transition-colors cursor-pointer"
@@ -955,7 +996,12 @@ export const SystemSettingsView: React.FC<SystemSettingsViewProps> = ({
                         type="button"
                         aria-label={`删除标签 ${lbl.name}`}
                         title="删除标签"
-                        onClick={() => onDeleteLabel(lbl.id)}
+                        onClick={() => {
+                          void Promise.resolve(onDeleteLabel(lbl.id)).catch((err) => {
+                            const msg = err instanceof Error ? err.message : String(err);
+                            showRuleToast(`删除标签失败：${msg}`);
+                          });
+                        }}
                         className="inline-flex items-center justify-center w-8 h-8 rounded-full text-light-on-surface-variant hover:bg-light-error-container hover:text-light-on-error-container transition-colors cursor-pointer"
                       >
                         <span className="material-symbols-outlined text-title-md" aria-hidden="true">
@@ -1836,7 +1882,10 @@ export const SystemSettingsView: React.FC<SystemSettingsViewProps> = ({
       {/* New / Edit Personal Label — Full-Screen Subpage on Mobile APP, Centered Modal on Desktop */}
       <ResponsiveFormSheet
         open={labelModalOpen}
-        onClose={() => setLabelModalOpen(false)}
+        onClose={() => {
+          setLabelFormError(null);
+          setLabelModalOpen(false);
+        }}
         title={editingLabelId ? '编辑个人标签' : '新建个人标签'}
         titleId="label-modal-title"
         maxWidthClass="md:max-w-md"
@@ -1844,17 +1893,21 @@ export const SystemSettingsView: React.FC<SystemSettingsViewProps> = ({
           <div className="flex items-center justify-end gap-gutter-sm">
             <button
               type="button"
-              onClick={() => setLabelModalOpen(false)}
+              onClick={() => {
+                setLabelFormError(null);
+                setLabelModalOpen(false);
+              }}
               className="hidden md:inline-flex items-center justify-center px-gutter-md py-gutter-sm rounded-full bg-light-surface-container-low text-light-on-surface hover:bg-light-surface-container font-label text-label-lg cursor-pointer"
             >
               取消
             </button>
             <button
               type="button"
-              onClick={handleSaveLabel}
-              className="w-full md:w-auto inline-flex items-center justify-center px-gutter-lg py-gutter-sm rounded-full bg-light-primary text-light-on-primary hover:bg-light-primary-container font-label text-label-lg cursor-pointer"
+              disabled={savingLabel}
+              onClick={() => void handleSaveLabel()}
+              className="w-full md:w-auto inline-flex items-center justify-center px-gutter-lg py-gutter-sm rounded-full bg-light-primary text-light-on-primary hover:bg-light-primary-container font-label text-label-lg cursor-pointer disabled:opacity-60"
             >
-              保存标签
+              {savingLabel ? '保存中...' : '保存标签'}
             </button>
           </div>
         }
@@ -1865,11 +1918,14 @@ export const SystemSettingsView: React.FC<SystemSettingsViewProps> = ({
             <input
               type="text"
               value={labelNameInput}
-              onChange={(e) => setLabelNameInput(e.target.value)}
+              onChange={(e) => {
+                setLabelNameInput(e.target.value);
+                if (labelFormError) setLabelFormError(null);
+              }}
               onKeyDown={(e) => {
                 if (e.key === 'Enter') {
                   e.preventDefault();
-                  handleSaveLabel();
+                  void handleSaveLabel();
                 }
               }}
               placeholder="例如：开发中、已完成、重要合同"
@@ -1900,6 +1956,12 @@ export const SystemSettingsView: React.FC<SystemSettingsViewProps> = ({
               })}
             </div>
           </div>
+
+          {labelFormError && (
+            <p role="alert" className="font-body text-body-sm text-light-error px-1">
+              {labelFormError}
+            </p>
+          )}
         </div>
       </ResponsiveFormSheet>
 
