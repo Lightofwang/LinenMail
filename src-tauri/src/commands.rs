@@ -23,7 +23,28 @@ use uuid::Uuid;
 pub struct AppState {
     pub db: Arc<Mutex<Database>>,
     pub toast_queue: Arc<Mutex<Vec<FilterToastItem>>>,
-    pub update_cancel_flag: Arc<AtomicBool>,
+    pub active_download_cancel: Arc<Mutex<Option<Arc<AtomicBool>>>>,
+    pub last_update_check: Arc<Mutex<Option<UpdateCheckResult>>>,
+    pub last_downloaded_update: Arc<Mutex<Option<UpdateDownloadResult>>>,
+}
+
+struct ActiveDownloadGuard {
+    slot: Arc<Mutex<Option<Arc<AtomicBool>>>>,
+    token: Arc<AtomicBool>,
+}
+
+impl Drop for ActiveDownloadGuard {
+    fn drop(&mut self) {
+        if let Ok(mut guard) = self.slot.lock() {
+            if guard
+                .as_ref()
+                .map(|cur| Arc::ptr_eq(cur, &self.token))
+                .unwrap_or(false)
+            {
+                *guard = None;
+            }
+        }
+    }
 }
 
 #[tauri::command]
@@ -2016,21 +2037,68 @@ pub async fn check_for_updates(
         (db.portable_mode, mirror)
     };
     let effective_mirror = mirror_url.unwrap_or(saved_mirror);
-    updater::check_for_updates_async(portable_mode, &effective_mirror).await
+    let result = updater::check_for_updates_async(portable_mode, &effective_mirror).await?;
+
+    if let Ok(mut check_slot) = state.last_update_check.lock() {
+        *check_slot = Some(result.clone());
+    }
+    if let Ok(mut dl_slot) = state.last_downloaded_update.lock() {
+        let should_clear = match dl_slot.as_ref() {
+            Some(cached) => {
+                !result.has_update
+                    || cached.version != result.latest_version
+                    || cached.sha256 != result.sha256
+                    || cached.channel != result.channel
+            }
+            None => false,
+        };
+        if should_clear {
+            *dl_slot = None;
+        }
+    }
+
+    Ok(result)
 }
 
 #[tauri::command]
-#[allow(clippy::too_many_arguments)]
 pub async fn download_update_package(
     app: AppHandle,
     state: State<'_, AppState>,
-    download_url: String,
     version: String,
-    channel: String,
-    file_name: String,
-    expected_sha256: String,
-    expected_size: Option<u64>,
 ) -> Result<UpdateDownloadResult, String> {
+    let trusted_check = {
+        let guard = state
+            .last_update_check
+            .lock()
+            .map_err(|_| "更新状态锁异常".to_string())?;
+        guard.clone()
+    }
+    .ok_or_else(|| "尚未完成更新检查，请先点击「立即检查更新」".to_string())?;
+
+    if !trusted_check.has_update || trusted_check.download_url.trim().is_empty() {
+        return Err("当前没有可下载的新版本更新包".to_string());
+    }
+    if trusted_check.latest_version.trim() != version.trim() {
+        return Err("请求下载的版本与最新检查结果不一致，请重新检查更新".to_string());
+    }
+
+    let task_cancel = {
+        let mut slot = state
+            .active_download_cancel
+            .lock()
+            .map_err(|_| "下载状态锁异常".to_string())?;
+        if slot.is_some() {
+            return Err("已有更新包正在下载，请等待或先取消".to_string());
+        }
+        let token = Arc::new(AtomicBool::new(false));
+        *slot = Some(Arc::clone(&token));
+        token
+    };
+    let _download_guard = ActiveDownloadGuard {
+        slot: Arc::clone(&state.active_download_cancel),
+        token: Arc::clone(&task_cancel),
+    };
+
     let (data_dir, configured_mirror) = {
         let db = state.db.lock().map_err(|_| "数据库锁异常".to_string())?;
         let mirror = db
@@ -2039,25 +2107,35 @@ pub async fn download_update_package(
             .unwrap_or_default();
         (db.data_dir.clone(), mirror)
     };
-    let cancel_flag = Arc::clone(&state.update_cancel_flag);
-    updater::download_update_package_async(
+
+    let downloaded = updater::download_update_package_async(
         &app,
         data_dir,
-        cancel_flag,
-        download_url,
-        version,
-        channel,
-        file_name,
-        expected_sha256,
-        expected_size.unwrap_or(0),
+        task_cancel,
+        trusted_check.download_url,
+        trusted_check.latest_version,
+        trusted_check.channel,
+        trusted_check.file_name,
+        trusted_check.sha256,
+        trusted_check.size,
         configured_mirror,
     )
-    .await
+    .await?;
+
+    if let Ok(mut dl_slot) = state.last_downloaded_update.lock() {
+        *dl_slot = Some(downloaded.clone());
+    }
+
+    Ok(downloaded)
 }
 
 #[tauri::command]
 pub fn cancel_update_download(state: State<'_, AppState>) -> Result<(), String> {
-    state.update_cancel_flag.store(true, Ordering::SeqCst);
+    if let Ok(slot) = state.active_download_cancel.lock() {
+        if let Some(flag) = slot.as_ref() {
+            flag.store(true, Ordering::SeqCst);
+        }
+    }
     Ok(())
 }
 
@@ -2065,13 +2143,23 @@ pub fn cancel_update_download(state: State<'_, AppState>) -> Result<(), String> 
 pub async fn install_downloaded_update(
     app: AppHandle,
     state: State<'_, AppState>,
-    file_path: String,
-    expected_sha256: String,
-    download_url: Option<String>,
 ) -> Result<InstallUpdateResult, String> {
+    let downloaded = {
+        let guard = state
+            .last_downloaded_update
+            .lock()
+            .map_err(|_| "下载缓存锁异常".to_string())?;
+        guard.clone()
+    };
+    let last_check = {
+        let guard = state
+            .last_update_check
+            .lock()
+            .map_err(|_| "更新检查锁异常".to_string())?;
+        guard.clone()
+    };
     let db = Arc::clone(&state.db);
-    updater::install_downloaded_update_async(&app, db, file_path, expected_sha256, download_url)
-        .await
+    updater::install_downloaded_update_async(&app, db, downloaded, last_check).await
 }
 
 #[tauri::command]

@@ -8,7 +8,6 @@ mod updater;
 
 use commands::AppState;
 use db::Database;
-use std::sync::atomic::AtomicBool;
 use std::sync::{Arc, Mutex};
 use tauri::Manager;
 
@@ -23,7 +22,7 @@ use models::SendEmailPayload;
 #[cfg(desktop)]
 use std::collections::{HashMap, HashSet};
 #[cfg(desktop)]
-use std::sync::atomic::Ordering;
+use std::sync::atomic::{AtomicBool, Ordering};
 #[cfg(desktop)]
 use std::sync::OnceLock;
 #[cfg(desktop)]
@@ -228,7 +227,9 @@ pub fn run() {
         app.manage(AppState {
             db: Arc::clone(&db_arc),
             toast_queue: Arc::new(Mutex::new(Vec::new())),
-            update_cancel_flag: Arc::new(AtomicBool::new(false)),
+            active_download_cancel: Arc::new(Mutex::new(None)),
+            last_update_check: Arc::new(Mutex::new(None)),
+            last_downloaded_update: Arc::new(Mutex::new(None)),
         });
 
         #[cfg(desktop)]

@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { FilterToastCard } from '../components/FilterToastCard';
 import { ResponsiveFormSheet } from '../components/ResponsiveFormSheet';
 import { SwitchToggle } from '../components/SwitchToggle';
@@ -155,6 +155,8 @@ export const SystemSettingsView: React.FC<SystemSettingsViewProps> = ({
   const [installingUpdate, setInstallingUpdate] = useState(false);
   const [installNotice, setInstallNotice] = useState<string | null>(null);
   const [copiedXattr, setCopiedXattr] = useState(false);
+  const mirrorSavedToastTimerRef = useRef<number | null>(null);
+  const copiedXattrTimerRef = useRef<number | null>(null);
 
   // Auto-Filter Rule Builder / Editor Modal State
   const [ruleModalOpen, setRuleModalOpen] = useState(false);
@@ -235,6 +237,19 @@ export const SystemSettingsView: React.FC<SystemSettingsViewProps> = ({
       setUpdateResult(initialUpdateResult);
     }
   }, [initialUpdateResult, updateResult]);
+
+  useEffect(() => {
+    return () => {
+      if (mirrorSavedToastTimerRef.current !== null) {
+        window.clearTimeout(mirrorSavedToastTimerRef.current);
+        mirrorSavedToastTimerRef.current = null;
+      }
+      if (copiedXattrTimerRef.current !== null) {
+        window.clearTimeout(copiedXattrTimerRef.current);
+        copiedXattrTimerRef.current = null;
+      }
+    };
+  }, []);
 
   useEffect(() => {
     let unlisten: (() => void) | null = null;
@@ -577,6 +592,17 @@ export const SystemSettingsView: React.FC<SystemSettingsViewProps> = ({
     return `${(bytes / (1024 * 1024)).toFixed(2)} MB`;
   };
 
+  const showMirrorSavedToast = (message: string, durationMs = 2600) => {
+    setMirrorSavedToast(message);
+    if (mirrorSavedToastTimerRef.current !== null) {
+      window.clearTimeout(mirrorSavedToastTimerRef.current);
+    }
+    mirrorSavedToastTimerRef.current = window.setTimeout(() => {
+      setMirrorSavedToast(null);
+      mirrorSavedToastTimerRef.current = null;
+    }, durationMs);
+  };
+
   const handleSaveMirrorUrl = (): string | null => {
     const trimmed = mirrorUrlInput.trim().replace(/\/+$/, '');
     if (trimmed && !/^https?:\/\/[^\s@]+$/i.test(trimmed)) {
@@ -585,8 +611,7 @@ export const SystemSettingsView: React.FC<SystemSettingsViewProps> = ({
     }
     setMirrorError(null);
     onUpdateSystemSettings({ updateMirrorUrl: trimmed });
-    setMirrorSavedToast(trimmed ? '镜像加速地址已保存' : '已恢复直连 GitHub 官方源');
-    window.setTimeout(() => setMirrorSavedToast(null), 2600);
+    showMirrorSavedToast(trimmed ? '镜像加速地址已保存' : '已恢复直连 GitHub 官方源');
     return trimmed;
   };
 
@@ -608,7 +633,12 @@ export const SystemSettingsView: React.FC<SystemSettingsViewProps> = ({
       const res = await mailService.checkForUpdates(trimmedMirror);
       setUpdateResult(res);
       onUpdateResultChange?.(res);
-      if (downloadedPackage && downloadedPackage.version !== res.latestVersion) {
+      if (
+        !res.hasUpdate ||
+        (downloadedPackage &&
+          (downloadedPackage.version !== res.latestVersion ||
+            downloadedPackage.sha256 !== res.sha256))
+      ) {
         setDownloadedPackage(null);
         setUpdateProgress(null);
       }
@@ -633,14 +663,7 @@ export const SystemSettingsView: React.FC<SystemSettingsViewProps> = ({
       message: '正在连接更新服务器...',
     });
     try {
-      const pkg = await mailService.downloadUpdatePackage({
-        downloadUrl: updateResult.downloadUrl,
-        version: updateResult.latestVersion,
-        channel: updateResult.channel,
-        fileName: updateResult.fileName,
-        expectedSha256: updateResult.sha256,
-        expectedSize: updateResult.size,
-      });
+      const pkg = await mailService.downloadUpdatePackage(updateResult.latestVersion);
       setDownloadedPackage(pkg);
       setUpdateProgress({
         stage: 'completed',
@@ -669,20 +692,11 @@ export const SystemSettingsView: React.FC<SystemSettingsViewProps> = ({
     setUpdateError(null);
     setInstallNotice(null);
     try {
-      if (updateResult.channel === 'android-arm64') {
-        await mailService.openReleasePage(updateResult.downloadUrl || updateResult.releasePageUrl);
-        setInstallNotice('已打开新版 APK 下载链接，请在系统下载完成后安装。');
-        return;
-      }
-      if (!downloadedPackage) {
+      if (updateResult.channel !== 'android-arm64' && !downloadedPackage) {
         setUpdateError('请先下载并校验更新安装包');
         return;
       }
-      const res = await mailService.installDownloadedUpdate({
-        filePath: downloadedPackage.filePath,
-        expectedSha256: downloadedPackage.sha256,
-        downloadUrl: updateResult.downloadUrl,
-      });
+      const res = await mailService.installDownloadedUpdate();
       setInstallNotice(res.message);
       if (res.action === 'open_url' && res.downloadUrl) {
         await mailService.openReleasePage(res.downloadUrl);
@@ -712,7 +726,13 @@ export const SystemSettingsView: React.FC<SystemSettingsViewProps> = ({
     try {
       await navigator.clipboard.writeText('xattr -cr /Applications/LinenMail.app');
       setCopiedXattr(true);
-      window.setTimeout(() => setCopiedXattr(false), 2200);
+      if (copiedXattrTimerRef.current !== null) {
+        window.clearTimeout(copiedXattrTimerRef.current);
+      }
+      copiedXattrTimerRef.current = window.setTimeout(() => {
+        setCopiedXattr(false);
+        copiedXattrTimerRef.current = null;
+      }, 2200);
     } catch {
       setInstallNotice('请在终端手动复制执行：xattr -cr /Applications/LinenMail.app');
     }
@@ -1676,7 +1696,7 @@ export const SystemSettingsView: React.FC<SystemSettingsViewProps> = ({
                   国内镜像加速地址（可选）
                 </span>
                 <span className="font-body text-body-sm text-light-on-surface-variant">
-                  可填写自建镜像目录或 GitHub 加速前缀（例如 https://mirror.example.com/linenmail），检查时优先拉取镜像 latest.json，失败自动回退 GitHub 官方源。
+                  支持自建镜像目录（例如 https://mirror.example.com/linenmail）、GitHub 反向代理前缀（例如 https://ghfast.top）或含 {'{url}'} 占位符的代理模板；优先经镜像拉取清单与安装包并校验 SHA-256，失败自动回退 GitHub 官方源。
                 </span>
               </div>
               <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-2 min-w-0">
@@ -1693,7 +1713,7 @@ export const SystemSettingsView: React.FC<SystemSettingsViewProps> = ({
                       handleSaveMirrorUrl();
                     }
                   }}
-                  placeholder="留空则直连 GitHub Releases 官方源"
+                  placeholder="留空直连 GitHub 官方源；如 https://mirror.example.com/linenmail 或 https://ghfast.top"
                   className="min-w-0 flex-1 px-gutter-md py-gutter-sm rounded-lg bg-light-surface-container-low border-0 font-body text-body-md text-light-on-surface placeholder:text-light-on-surface-variant focus:ring-1 focus:ring-light-primary focus:outline-none"
                 />
                 <div className="flex items-center gap-2 shrink-0">
@@ -1711,8 +1731,7 @@ export const SystemSettingsView: React.FC<SystemSettingsViewProps> = ({
                         setMirrorUrlInput('');
                         setMirrorError(null);
                         onUpdateSystemSettings({ updateMirrorUrl: '' });
-                        setMirrorSavedToast('已清空镜像地址，将直连 GitHub 官方源');
-                        window.setTimeout(() => setMirrorSavedToast(null), 2400);
+                        showMirrorSavedToast('已清空镜像地址，将直连 GitHub 官方源', 2400);
                       }}
                       className="px-gutter-sm py-gutter-sm rounded-full text-light-on-surface-variant hover:bg-light-surface-container font-label text-label-md transition-colors whitespace-nowrap cursor-pointer"
                     >

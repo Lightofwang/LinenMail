@@ -295,15 +295,75 @@ pub fn validate_mirror_url(raw: &str) -> Result<String, String> {
     Ok(trimmed.to_string())
 }
 
-fn build_mirror_manifest_url(normalized_mirror: &str) -> String {
-    if normalized_mirror
-        .to_ascii_lowercase()
-        .ends_with("/latest.json")
-    {
-        normalized_mirror.to_string()
-    } else {
-        format!("{}/latest.json", normalized_mirror.trim_end_matches('/'))
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum MirrorMode {
+    Directory,
+    ProxyPrefix,
+    Template,
+}
+
+pub fn build_mirror_manifest_candidates(normalized_mirror: &str) -> Vec<(MirrorMode, String)> {
+    let base = normalized_mirror.trim().trim_end_matches('/');
+    if base.contains("{url}") {
+        return vec![(
+            MirrorMode::Template,
+            base.replace("{url}", GITHUB_LATEST_MANIFEST_URL),
+        )];
     }
+    if base.to_ascii_lowercase().ends_with("/latest.json") {
+        return vec![(MirrorMode::Directory, base.to_string())];
+    }
+    vec![
+        (MirrorMode::Directory, format!("{}/latest.json", base)),
+        (
+            MirrorMode::ProxyPrefix,
+            format!("{}/{}", base, GITHUB_LATEST_MANIFEST_URL),
+        ),
+    ]
+}
+
+pub fn build_mirror_asset_url(
+    mode: MirrorMode,
+    normalized_mirror: &str,
+    asset_url: &str,
+    file_name: &str,
+) -> String {
+    let base = normalized_mirror.trim().trim_end_matches('/');
+    match mode {
+        MirrorMode::Template => base.replace("{url}", asset_url),
+        MirrorMode::ProxyPrefix => {
+            if asset_url.starts_with(&format!("{}/", base)) {
+                asset_url.to_string()
+            } else {
+                format!("{}/{}", base, asset_url)
+            }
+        }
+        MirrorMode::Directory => {
+            if base.to_ascii_lowercase().ends_with("/latest.json") {
+                asset_url.to_string()
+            } else if asset_url.starts_with("https://github.com/") {
+                format!("{}/{}", base, file_name)
+            } else {
+                asset_url.to_string()
+            }
+        }
+    }
+}
+
+/// Strips Windows extended-length verbatim path prefixes (`\\?\` and `\\?\UNC\`)
+/// returned by `fs::canonicalize()` on Windows so downstream launchers and PowerShell
+/// commands always receive standard Win32 paths.
+#[cfg_attr(not(desktop), allow(dead_code))]
+pub fn strip_windows_verbatim_prefix(path: &Path) -> PathBuf {
+    if let Some(s) = path.to_str() {
+        if let Some(unc_rest) = s.strip_prefix(r"\\?\UNC\") {
+            return PathBuf::from(format!(r"\\{}", unc_rest));
+        }
+        if let Some(rest) = s.strip_prefix(r"\\?\") {
+            return PathBuf::from(rest);
+        }
+    }
+    path.to_path_buf()
 }
 
 fn is_allowed_github_url(parsed: &ParsedUrl) -> bool {
@@ -456,8 +516,16 @@ fn extract_version_from_filename(name: &str) -> Option<SemVer> {
 pub fn cleanup_stale_update_artifacts(data_dir: &Path, current_version: &str) {
     #[cfg(desktop)]
     {
-        if let Ok(exe_path) = std::env::current_exe() {
+        if let Ok(raw_exe_path) = std::env::current_exe() {
+            let exe_path = strip_windows_verbatim_prefix(&raw_exe_path);
             if let Some(exe_dir) = exe_path.parent() {
+                if let Some(exe_name) = exe_path.file_name().and_then(|n| n.to_str()) {
+                    if !exe_name.is_empty() {
+                        let _ = fs::remove_file(exe_dir.join(format!("{}.bak", exe_name)));
+                        let _ = fs::remove_file(exe_dir.join(format!("{}.new", exe_name)));
+                    }
+                }
+                // Retain cleanup of legacy hardcoded filenames for smooth upgrades
                 let _ = fs::remove_file(exe_dir.join("linenmail.exe.bak"));
                 let _ = fs::remove_file(exe_dir.join("linenmail.exe.new"));
             }
@@ -523,21 +591,28 @@ pub async fn check_for_updates_async(
         Some(validate_mirror_url(mirror_url)?)
     };
 
-    let (manifest, source_used, used_fallback) = if let Some(ref m_base) = normalized_mirror {
-        let mirror_manifest_url = build_mirror_manifest_url(m_base);
-        match fetch_manifest(&client, &mirror_manifest_url).await {
-            Ok(m) => (m, "mirror".to_string(), false),
-            Err(_mirror_err) => {
+    let (manifest, matched_mirror_mode, source_used, used_fallback) =
+        if let Some(ref m_base) = normalized_mirror {
+            let candidates = build_mirror_manifest_candidates(m_base);
+            let mut mirror_hit: Option<(RemoteManifest, MirrorMode)> = None;
+            for (mode, candidate_url) in candidates {
+                if let Ok(m) = fetch_manifest(&client, &candidate_url).await {
+                    mirror_hit = Some((m, mode));
+                    break;
+                }
+            }
+            if let Some((m, mode)) = mirror_hit {
+                (m, Some(mode), "mirror".to_string(), false)
+            } else {
                 let direct = fetch_manifest(&client, GITHUB_LATEST_MANIFEST_URL)
                     .await
                     .map_err(|e| format!("镜像源访问失败，回退 GitHub 官方源也失败：{}", e))?;
-                (direct, "github".to_string(), true)
+                (direct, None, "github".to_string(), true)
             }
-        }
-    } else {
-        let direct = fetch_manifest(&client, GITHUB_LATEST_MANIFEST_URL).await?;
-        (direct, "github".to_string(), false)
-    };
+        } else {
+            let direct = fetch_manifest(&client, GITHUB_LATEST_MANIFEST_URL).await?;
+            (direct, None, "github".to_string(), false)
+        };
 
     let has_update = is_remote_newer(&info.version, &manifest.version);
     let asset = manifest.platforms.get(&info.channel);
@@ -554,19 +629,8 @@ pub async fn check_for_updates_async(
         .unwrap_or_else(|| derive_safe_file_name("", &manifest.version, &info.channel));
 
     let raw_download_url = if let Some(a) = asset {
-        // When mirror manifest succeeded and mirror is a directory prefix, prefer mirror asset URL if manifest points to GitHub
-        if source_used == "mirror" {
-            if let Some(ref m_base) = normalized_mirror {
-                if !m_base.to_ascii_lowercase().ends_with("/latest.json")
-                    && a.url.starts_with("https://github.com/")
-                {
-                    format!("{}/{}", m_base.trim_end_matches('/'), file_name)
-                } else {
-                    a.url.clone()
-                }
-            } else {
-                a.url.clone()
-            }
+        if let (Some(mode), Some(ref m_base)) = (matched_mirror_mode, normalized_mirror) {
+            build_mirror_asset_url(mode, m_base, &a.url, &file_name)
         } else {
             a.url.clone()
         }
@@ -694,7 +758,10 @@ pub async fn download_update_package_async(
         let _ = fs::remove_file(&final_path);
     }
 
-    cancel_flag.store(false, Ordering::SeqCst);
+    if cancel_flag.load(Ordering::SeqCst) {
+        emit_progress(app, "cancelled", 0, expected_size, Some("已取消下载".to_string()));
+        return Err("已取消下载更新包".to_string());
+    }
 
     let client = reqwest::Client::builder()
         .connect_timeout(Duration::from_secs(DOWNLOAD_CONNECT_TIMEOUT_SECS))
@@ -884,7 +951,7 @@ fn resolve_confined_update_file(data_dir: &Path, raw_file_path: &str) -> Result<
     if !canon_file.starts_with(&canon_dir) || !canon_file.is_file() {
         return Err("更新文件路径不在受信任的更新目录内，已拒绝执行".to_string());
     }
-    Ok(canon_file)
+    Ok(strip_windows_verbatim_prefix(&canon_file))
 }
 
 #[cfg(desktop)]
@@ -982,9 +1049,8 @@ Start-Process -FilePath $exePath -WorkingDirectory $workDir
 pub async fn install_downloaded_update_async(
     app: &AppHandle,
     db: Arc<Mutex<Database>>,
-    file_path: String,
-    expected_sha256: String,
-    download_url: Option<String>,
+    downloaded: Option<UpdateDownloadResult>,
+    last_check: Option<UpdateCheckResult>,
 ) -> Result<InstallUpdateResult, String> {
     let (data_dir, portable_mode, configured_mirror) = {
         let guard = db.lock().map_err(|_| "数据库锁异常".to_string())?;
@@ -997,9 +1063,17 @@ pub async fn install_downloaded_update_async(
 
     #[cfg(target_os = "android")]
     {
-        let _ = (app, data_dir, portable_mode, file_path, expected_sha256);
-        let raw = download_url
-            .filter(|u| !u.trim().is_empty())
+        let _ = (app, data_dir, portable_mode, downloaded);
+        let raw = last_check
+            .and_then(|c| {
+                if !c.download_url.trim().is_empty() {
+                    Some(c.download_url)
+                } else if !c.release_page_url.trim().is_empty() {
+                    Some(c.release_page_url)
+                } else {
+                    None
+                }
+            })
             .unwrap_or_else(|| GITHUB_RELEASES_LATEST_URL.to_string());
         let validated = validate_release_page_url(&raw, &configured_mirror)?;
         Ok(InstallUpdateResult {
@@ -1011,13 +1085,16 @@ pub async fn install_downloaded_update_async(
 
     #[cfg(desktop)]
     {
-        let _ = (download_url, configured_mirror);
-        let expected_hash = expected_sha256.trim().to_ascii_lowercase();
+        let _ = (last_check, configured_mirror);
+        let pkg = downloaded.ok_or_else(|| {
+            "尚未下载并通过校验的更新安装包，请先下载更新包后再安装".to_string()
+        })?;
+        let expected_hash = pkg.sha256.trim().to_ascii_lowercase();
         if !is_valid_sha256_hex(&expected_hash) {
             return Err("安装前缺少有效的 SHA-256 校验值".to_string());
         }
 
-        let canon_file = resolve_confined_update_file(&data_dir, &file_path)?;
+        let canon_file = resolve_confined_update_file(&data_dir, &pkg.file_path)?;
         let verify_path = canon_file.clone();
         let actual_hash = tokio::task::spawn_blocking(move || compute_file_sha256(&verify_path))
             .await
@@ -1044,17 +1121,22 @@ pub async fn install_downloaded_update_async(
                 if file_name_lower.contains("-setup.exe") {
                     return Err("检测到便携版运行环境，已阻止启动 NSIS 安装器".to_string());
                 }
-                let current_exe = std::env::current_exe()
+                let raw_current_exe = std::env::current_exe()
                     .map_err(|e| format!("无法获取当前程序路径: {}", e))?;
-                let exe_dir = current_exe
+                let target_exe = strip_windows_verbatim_prefix(&raw_current_exe);
+                let exe_dir = target_exe
                     .parent()
                     .ok_or_else(|| "无法定位便携版程序所在目录".to_string())?;
-                let target_exe = exe_dir.join("linenmail.exe");
-                let new_exe = exe_dir.join("linenmail.exe.new");
-                let bak_exe = exe_dir.join("linenmail.exe.bak");
+                let exe_name = target_exe
+                    .file_name()
+                    .and_then(|n| n.to_str())
+                    .filter(|s| !s.is_empty())
+                    .ok_or_else(|| "无法解析当前便携版程序文件名".to_string())?;
+                let new_exe = exe_dir.join(format!("{}.new", exe_name));
+                let bak_exe = exe_dir.join(format!("{}.bak", exe_name));
 
                 fs::copy(&canon_file, &new_exe)
-                    .map_err(|e| format!("无法写入便携版新程序 (linenmail.exe.new): {}", e))?;
+                    .map_err(|e| format!("无法写入便携版新程序 ({}.new): {}", exe_name, e))?;
 
                 prepare_safe_desktop_exit(&db).await;
 
@@ -1140,11 +1222,24 @@ pub async fn install_downloaded_update_async(
 
     #[cfg(not(any(desktop, target_os = "android")))]
     {
-        let _ = (app, data_dir, portable_mode, file_path, expected_sha256, configured_mirror);
+        let _ = (app, data_dir, portable_mode, downloaded);
+        let raw = last_check
+            .and_then(|c| {
+                if !c.download_url.trim().is_empty() {
+                    Some(c.download_url)
+                } else if !c.release_page_url.trim().is_empty() {
+                    Some(c.release_page_url)
+                } else {
+                    None
+                }
+            })
+            .unwrap_or_else(|| GITHUB_RELEASES_LATEST_URL.to_string());
+        let validated = validate_release_page_url(&raw, &configured_mirror)
+            .unwrap_or_else(|_| GITHUB_RELEASES_LATEST_URL.to_string());
         Ok(InstallUpdateResult {
             action: "open_url".to_string(),
             message: "请前往发布页手动下载更新包。".to_string(),
-            download_url: download_url.or_else(|| Some(GITHUB_RELEASES_LATEST_URL.to_string())),
+            download_url: Some(validated),
         })
     }
 }
@@ -1232,5 +1327,99 @@ mod tests {
             "https://mirror.example.com/linenmail"
         )
         .is_ok());
+    }
+
+    #[test]
+    fn test_mirror_modes_and_asset_url_construction() {
+        let official_asset =
+            "https://github.com/Lightofwang/LinenMail/releases/download/v1.0.2/LinenMail_1.0.2_x64-setup.exe";
+        let file_name = "LinenMail_1.0.2_x64-setup.exe";
+
+        // 1. Directory & ProxyPrefix candidates for non-template mirrors
+        let dir_mirror = validate_mirror_url("https://mirror.example.com/linenmail/").unwrap();
+        let candidates = build_mirror_manifest_candidates(&dir_mirror);
+        assert_eq!(candidates.len(), 2);
+        assert_eq!(
+            candidates[0],
+            (
+                MirrorMode::Directory,
+                "https://mirror.example.com/linenmail/latest.json".to_string()
+            )
+        );
+        assert_eq!(
+            candidates[1],
+            (
+                MirrorMode::ProxyPrefix,
+                format!(
+                    "https://mirror.example.com/linenmail/{}",
+                    GITHUB_LATEST_MANIFEST_URL
+                )
+            )
+        );
+        let dir_asset =
+            build_mirror_asset_url(MirrorMode::Directory, &dir_mirror, official_asset, file_name);
+        assert_eq!(
+            dir_asset,
+            "https://mirror.example.com/linenmail/LinenMail_1.0.2_x64-setup.exe"
+        );
+        assert!(validate_download_url(&dir_asset, &dir_mirror).is_ok());
+
+        // 2. GitHub reverse-proxy prefix (e.g. https://ghfast.top)
+        let proxy_mirror = validate_mirror_url("https://ghfast.top/").unwrap();
+        let proxy_candidates = build_mirror_manifest_candidates(&proxy_mirror);
+        assert_eq!(
+            proxy_candidates[1],
+            (
+                MirrorMode::ProxyPrefix,
+                format!("https://ghfast.top/{}", GITHUB_LATEST_MANIFEST_URL)
+            )
+        );
+        let proxy_asset = build_mirror_asset_url(
+            MirrorMode::ProxyPrefix,
+            &proxy_mirror,
+            official_asset,
+            file_name,
+        );
+        assert_eq!(proxy_asset, format!("https://ghfast.top/{}", official_asset));
+        assert!(validate_download_url(&proxy_asset, &proxy_mirror).is_ok());
+        assert!(validate_release_page_url(&proxy_asset, &proxy_mirror).is_ok());
+
+        // 3. Explicit {url} template mirror
+        let tpl_mirror =
+            validate_mirror_url("https://mirror.example.com/proxy?url={url}").unwrap();
+        let tpl_candidates = build_mirror_manifest_candidates(&tpl_mirror);
+        assert_eq!(
+            tpl_candidates,
+            vec![(
+                MirrorMode::Template,
+                format!(
+                    "https://mirror.example.com/proxy?url={}",
+                    GITHUB_LATEST_MANIFEST_URL
+                )
+            )]
+        );
+        let tpl_asset =
+            build_mirror_asset_url(MirrorMode::Template, &tpl_mirror, official_asset, file_name);
+        assert_eq!(
+            tpl_asset,
+            format!("https://mirror.example.com/proxy?url={}", official_asset)
+        );
+        assert!(validate_download_url(&tpl_asset, &tpl_mirror).is_ok());
+    }
+
+    #[test]
+    fn test_strip_windows_verbatim_prefix() {
+        assert_eq!(
+            strip_windows_verbatim_prefix(Path::new(r"\\?\C:\Users\demo\LinenMail\setup.exe")),
+            PathBuf::from(r"C:\Users\demo\LinenMail\setup.exe")
+        );
+        assert_eq!(
+            strip_windows_verbatim_prefix(Path::new(r"\\?\UNC\fileserver\share\setup.exe")),
+            PathBuf::from(r"\\fileserver\share\setup.exe")
+        );
+        assert_eq!(
+            strip_windows_verbatim_prefix(Path::new("/Users/demo/LinenMail.dmg")),
+            PathBuf::from("/Users/demo/LinenMail.dmg")
+        );
     }
 }

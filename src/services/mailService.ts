@@ -1210,24 +1210,12 @@ export const mailService = {
     });
   },
 
-  async downloadUpdatePackage(params: {
-    downloadUrl: string;
-    version: string;
-    channel: string;
-    fileName: string;
-    expectedSha256: string;
-    expectedSize?: number;
-  }): Promise<UpdateDownloadResult> {
+  async downloadUpdatePackage(version: string): Promise<UpdateDownloadResult> {
     if (!isTauriRuntime()) {
       throw new Error('在线下载与校验安装包仅支持在本地客户端环境中使用');
     }
     return invoke<UpdateDownloadResult>('download_update_package', {
-      downloadUrl: params.downloadUrl,
-      version: params.version,
-      channel: params.channel,
-      fileName: params.fileName,
-      expectedSha256: params.expectedSha256,
-      expectedSize: params.expectedSize ?? 0,
+      version,
     });
   },
 
@@ -1236,19 +1224,11 @@ export const mailService = {
     await invoke('cancel_update_download');
   },
 
-  async installDownloadedUpdate(params: {
-    filePath: string;
-    expectedSha256: string;
-    downloadUrl?: string;
-  }): Promise<InstallUpdateResult> {
+  async installDownloadedUpdate(): Promise<InstallUpdateResult> {
     if (!isTauriRuntime()) {
       throw new Error('安装更新仅支持在本地客户端环境中使用');
     }
-    return invoke<InstallUpdateResult>('install_downloaded_update', {
-      filePath: params.filePath,
-      expectedSha256: params.expectedSha256,
-      downloadUrl: params.downloadUrl ?? null,
-    });
+    return invoke<InstallUpdateResult>('install_downloaded_update');
   },
 
   async openReleasePage(url?: string): Promise<string> {
