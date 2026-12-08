@@ -1674,28 +1674,26 @@ export default function App() {
 
   if (activeRoute === 'account') {
     return (
-      <div className={`min-h-[100dvh] w-full flex flex-col bg-light-surface ${MOBILE_TOUCH_LAYOUT_CLASS}`}>
-        {showDesktopTitleBar && (
-          <div className="sticky top-0 z-40">
-            <DesktopTitleBar subtitle="账户与外观" />
-          </div>
-        )}
+      <div className={`h-[100dvh] w-full flex flex-col overflow-hidden bg-light-surface ${MOBILE_TOUCH_LAYOUT_CLASS}`}>
+        {showDesktopTitleBar && <DesktopTitleBar subtitle="账户与外观" />}
         {updateBannerElement}
-        <AccountSettingsView
-          profile={profile}
-          accounts={accounts}
-          dataDir={dataDir}
-          portableMode={portableMode}
-          onBackToInbox={() => handleNavigateRoute('inbox')}
-          onUpdateProfile={handleUpdateProfile}
-          onAddAccount={handleAddAccount}
-          onDeleteAccount={handleDeleteAccount}
-          onSetDefaultAccount={(id) => {
-            setAccounts((prev) => prev.map((a) => ({ ...a, isDefault: a.id === id })));
-            void mailService.setDefaultAccount(id);
-          }}
-          onNavigate={handleNavigateRoute}
-        />
+        <div className="flex-1 min-h-0 w-full flex flex-col">
+          <AccountSettingsView
+            profile={profile}
+            accounts={accounts}
+            dataDir={dataDir}
+            portableMode={portableMode}
+            onBackToInbox={() => handleNavigateRoute('inbox')}
+            onUpdateProfile={handleUpdateProfile}
+            onAddAccount={handleAddAccount}
+            onDeleteAccount={handleDeleteAccount}
+            onSetDefaultAccount={(id) => {
+              setAccounts((prev) => prev.map((a) => ({ ...a, isDefault: a.id === id })));
+              void mailService.setDefaultAccount(id);
+            }}
+            onNavigate={handleNavigateRoute}
+          />
+        </div>
         <MobileBottomNav
           activeRoute={activeRoute}
           unreadCount={inboxUnreadCount}
@@ -1709,13 +1707,10 @@ export default function App() {
 
   if (activeRoute === 'system-settings') {
     return (
-      <div className={`min-h-[100dvh] w-full flex flex-col bg-light-surface ${MOBILE_TOUCH_LAYOUT_CLASS}`}>
-        {showDesktopTitleBar && (
-          <div className="sticky top-0 z-40">
-            <DesktopTitleBar subtitle="系统设置" />
-          </div>
-        )}
-        <SystemSettingsView
+      <div className={`h-[100dvh] w-full flex flex-col overflow-hidden bg-light-surface ${MOBILE_TOUCH_LAYOUT_CLASS}`}>
+        {showDesktopTitleBar && <DesktopTitleBar subtitle="系统设置" />}
+        <div className="flex-1 min-h-0 w-full flex flex-col">
+          <SystemSettingsView
           emails={emails}
           imapFolders={imapFolders}
           filters={filters}
@@ -1823,6 +1818,7 @@ export default function App() {
           onUpdateSystemSettings={handleUpdateSystemSettings}
           onClearCache={handleClearCache}
         />
+        </div>
         <MobileBottomNav
           activeRoute={activeRoute}
           unreadCount={inboxUnreadCount}

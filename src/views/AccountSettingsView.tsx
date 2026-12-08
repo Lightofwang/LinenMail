@@ -141,10 +141,11 @@ export const AccountSettingsView: React.FC<AccountSettingsViewProps> = ({
   };
 
   return (
-    <div className="min-h-[100dvh] w-full overflow-x-clip bg-light-surface flex flex-col px-3 pt-0 pb-[calc(6rem+env(safe-area-inset-bottom,0px))] md:px-6 md:pb-8 gap-4 md:gap-6 max-w-[1720px] mx-auto">
-      {/* Sticky Top Backdrop & Contextual Header */}
-      <div className="sticky top-0 z-20 -mx-3 px-3 pt-[calc(0.5rem+env(safe-area-inset-top,0px))] pb-1.5 md:-mx-6 md:px-6 md:pt-4 md:pb-2 bg-light-surface/95 backdrop-blur-sm">
-      <header className="w-full min-w-0 bg-light-surface-container-lowest rounded-xl px-3 py-2.5 md:px-gutter-lg md:py-gutter-md shadow-[0_8px_28px_-6px_rgba(35,25,20,0.06)] flex items-center justify-between gap-2 md:gap-gutter-lg">
+    <div className="h-full min-h-0 w-full overflow-hidden bg-light-surface flex flex-col">
+      {/* Fixed Contextual Header Banner */}
+      <div className="shrink-0 z-20 w-full bg-light-surface">
+        <div className="w-full max-w-[1720px] mx-auto px-3 pt-[calc(0.5rem+env(safe-area-inset-top,0px))] pb-2 md:px-6 md:pt-3 md:pb-3">
+          <header className="w-full min-w-0 bg-light-surface-container-lowest rounded-xl px-3 py-2.5 md:px-gutter-lg md:py-gutter-md shadow-[0_8px_28px_-6px_rgba(35,25,20,0.06)] flex items-center justify-between gap-2 md:gap-gutter-lg">
         <div className="flex items-center gap-2 md:gap-gutter-md min-w-0">
           <button
             type="button"
@@ -182,13 +183,15 @@ export const AccountSettingsView: React.FC<AccountSettingsViewProps> = ({
             <span>系统设置</span>
           </button>
         </div>
-      </header>
+          </header>
+        </div>
       </div>
 
-      {/* Main 2-Column Account & Preferences Layout */}
-      <main className="w-full min-w-0 grid grid-cols-12 gap-4 md:gap-gutter-xl items-start flex-1">
-        {/* Left Column: Identity Block & Section Anchor Nav */}
-        <aside className="col-span-12 lg:col-span-4 min-w-0 flex flex-col gap-4 md:gap-gutter-lg">
+      {/* Main 2-Column Account & Preferences Layout (Independent Scroll Area) */}
+      <div className="flex-1 min-h-0 w-full overflow-y-auto overflow-x-clip linen-scroll">
+        <main className="w-full max-w-[1720px] mx-auto min-w-0 grid grid-cols-12 gap-4 md:gap-gutter-xl items-start px-3 pt-2 pb-[calc(6rem+env(safe-area-inset-bottom,0px))] md:px-6 md:pt-3 md:pb-8">
+          {/* Left Column: Identity Block & Section Anchor Nav */}
+          <aside className="col-span-12 lg:col-span-4 min-w-0 flex flex-col gap-4 md:gap-gutter-lg lg:sticky lg:top-3">
           {/* Identity Card */}
           <section
             aria-label="个人资料卡片"
@@ -277,7 +280,7 @@ export const AccountSettingsView: React.FC<AccountSettingsViewProps> = ({
           {/* Section 1: Connected Email Accounts */}
           <section
             id="accounts-section"
-            className="bg-light-surface-container-lowest rounded-xl p-4 sm:p-gutter-xl shadow-[0_12px_36px_-8px_rgba(35,25,20,0.07)] flex flex-col gap-gutter-md min-w-0"
+            className="bg-light-surface-container-lowest rounded-xl p-4 sm:p-gutter-xl shadow-[0_12px_36px_-8px_rgba(35,25,20,0.07)] flex flex-col gap-gutter-md scroll-mt-3 min-w-0"
           >
             <div className="flex flex-wrap items-center justify-between gap-3">
               <div className="flex flex-col gap-gutter-xs min-w-0 flex-1">
@@ -363,7 +366,7 @@ export const AccountSettingsView: React.FC<AccountSettingsViewProps> = ({
           {/* Section 2: Signature & Undo Send */}
           <section
             id="signature-section"
-            className="bg-light-surface-container-lowest rounded-xl p-4 sm:p-gutter-xl shadow-[0_12px_36px_-8px_rgba(35,25,20,0.07)] flex flex-col gap-gutter-md min-w-0"
+            className="bg-light-surface-container-lowest rounded-xl p-4 sm:p-gutter-xl shadow-[0_12px_36px_-8px_rgba(35,25,20,0.07)] flex flex-col gap-gutter-md scroll-mt-3 min-w-0"
           >
             <div className="flex flex-col gap-gutter-xs">
               <h2 className="font-headline text-headline-md text-light-on-surface">
@@ -425,7 +428,7 @@ export const AccountSettingsView: React.FC<AccountSettingsViewProps> = ({
           {/* Section 3: Reading & Keyboard Preferences */}
           <section
             id="preferences-section"
-            className="bg-light-surface-container-lowest rounded-xl p-4 sm:p-gutter-xl shadow-[0_12px_36px_-8px_rgba(35,25,20,0.07)] flex flex-col gap-gutter-md min-w-0"
+            className="bg-light-surface-container-lowest rounded-xl p-4 sm:p-gutter-xl shadow-[0_12px_36px_-8px_rgba(35,25,20,0.07)] flex flex-col gap-gutter-md scroll-mt-3 min-w-0"
           >
             <h2 className="font-headline text-headline-md text-light-on-surface">
               阅读与快捷键偏好
@@ -493,7 +496,7 @@ export const AccountSettingsView: React.FC<AccountSettingsViewProps> = ({
           {/* Section 4: Security & Isolated Destructive Actions */}
           <section
             id="security-section"
-            className="bg-light-surface-container-lowest rounded-xl p-4 sm:p-gutter-xl shadow-[0_12px_36px_-8px_rgba(35,25,20,0.07)] flex flex-col gap-gutter-md min-w-0"
+            className="bg-light-surface-container-lowest rounded-xl p-4 sm:p-gutter-xl shadow-[0_12px_36px_-8px_rgba(35,25,20,0.07)] flex flex-col gap-gutter-md scroll-mt-3 min-w-0"
           >
             <div className="flex flex-wrap items-center justify-between gap-gutter-md">
               <div className="flex flex-col gap-gutter-xs min-w-0 flex-1">
@@ -545,6 +548,7 @@ export const AccountSettingsView: React.FC<AccountSettingsViewProps> = ({
           </section>
         </div>
       </main>
+      </div>
 
       {/* Edit Profile — Full-Screen Subpage on Mobile APP, Centered Modal on Desktop */}
       <ResponsiveFormSheet

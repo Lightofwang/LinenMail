@@ -816,10 +816,11 @@ export const SystemSettingsView: React.FC<SystemSettingsViewProps> = ({
     llmModel.trim() || (llmApiFormat === 'anthropic' ? 'claude-sonnet-4-20250514' : 'gpt-4o-mini');
 
   return (
-    <div className="min-h-[100dvh] w-full overflow-x-clip bg-light-surface flex flex-col px-3 pt-0 pb-[calc(6rem+env(safe-area-inset-bottom,0px))] md:px-6 md:pb-8 gap-4 md:gap-6 max-w-[1720px] mx-auto">
-      {/* Sticky Top Backdrop & Contextual Header */}
-      <div className="sticky top-0 z-20 -mx-3 px-3 pt-[calc(0.5rem+env(safe-area-inset-top,0px))] pb-1.5 md:-mx-6 md:px-6 md:pt-4 md:pb-2 bg-light-surface/95 backdrop-blur-sm">
-      <header className="w-full min-w-0 bg-light-surface-container-lowest rounded-xl px-3 py-2.5 md:px-gutter-lg md:py-gutter-md shadow-[0_8px_28px_-6px_rgba(35,25,20,0.06)] flex items-center justify-between gap-2 md:gap-gutter-lg">
+    <div className="h-full min-h-0 w-full overflow-hidden bg-light-surface flex flex-col">
+      {/* Fixed Contextual Header Banner */}
+      <div className="shrink-0 z-20 w-full bg-light-surface">
+        <div className="w-full max-w-[1720px] mx-auto px-3 pt-[calc(0.5rem+env(safe-area-inset-top,0px))] pb-2 md:px-6 md:pt-3 md:pb-3">
+          <header className="w-full min-w-0 bg-light-surface-container-lowest rounded-xl px-3 py-2.5 md:px-gutter-lg md:py-gutter-md shadow-[0_8px_28px_-6px_rgba(35,25,20,0.06)] flex items-center justify-between gap-2 md:gap-gutter-lg">
         <div className="flex items-center gap-2 md:gap-gutter-md min-w-0">
           <button
             type="button"
@@ -857,13 +858,15 @@ export const SystemSettingsView: React.FC<SystemSettingsViewProps> = ({
             <span>账户与资料</span>
           </button>
         </div>
-      </header>
+          </header>
+        </div>
       </div>
 
-      {/* Main 2-Column Settings Layout */}
-      <main className="w-full min-w-0 grid grid-cols-12 gap-4 md:gap-gutter-xl items-start flex-1">
-        {/* Left Navigation Rail */}
-        <aside className="col-span-12 lg:col-span-3 min-w-0 flex flex-col gap-gutter-md lg:sticky lg:top-24">
+      {/* Main 2-Column Settings Layout (Independent Scroll Area) */}
+      <div className="flex-1 min-h-0 w-full overflow-y-auto overflow-x-clip linen-scroll">
+        <main className="w-full max-w-[1720px] mx-auto min-w-0 grid grid-cols-12 gap-4 md:gap-gutter-xl items-start px-3 pt-2 pb-[calc(6rem+env(safe-area-inset-bottom,0px))] md:px-6 md:pt-3 md:pb-8">
+          {/* Left Navigation Rail */}
+          <aside className="col-span-12 lg:col-span-3 min-w-0 flex flex-col gap-gutter-md lg:sticky lg:top-3">
           <nav
             aria-label="系统设置分类"
             className="bg-light-surface-container-lowest/80 rounded-xl p-gutter-md flex flex-col gap-gutter-xs"
@@ -925,7 +928,7 @@ export const SystemSettingsView: React.FC<SystemSettingsViewProps> = ({
           {/* Section 1: Auto-Filter Rules */}
           <section
             id="filters-section"
-            className="bg-light-surface-container-lowest rounded-xl p-4 sm:p-gutter-xl shadow-[0_12px_36px_-8px_rgba(35,25,20,0.07)] flex flex-col gap-gutter-md scroll-mt-24 min-w-0"
+            className="bg-light-surface-container-lowest rounded-xl p-4 sm:p-gutter-xl shadow-[0_12px_36px_-8px_rgba(35,25,20,0.07)] flex flex-col gap-gutter-md scroll-mt-3 min-w-0"
           >
             <div className="flex flex-col sm:flex-row sm:items-start sm:justify-between gap-3 sm:gap-gutter-md">
               <div className="flex flex-col gap-gutter-xs flex-1 min-w-0">
@@ -1128,7 +1131,7 @@ export const SystemSettingsView: React.FC<SystemSettingsViewProps> = ({
           {/* Section 2: Personal Labels */}
           <section
             id="labels-section"
-            className="bg-light-surface-container-lowest rounded-xl p-4 sm:p-gutter-xl shadow-[0_12px_36px_-8px_rgba(35,25,20,0.07)] flex flex-col gap-gutter-md scroll-mt-24 min-w-0"
+            className="bg-light-surface-container-lowest rounded-xl p-4 sm:p-gutter-xl shadow-[0_12px_36px_-8px_rgba(35,25,20,0.07)] flex flex-col gap-gutter-md scroll-mt-3 min-w-0"
           >
             <div className="flex flex-col sm:flex-row sm:items-start sm:justify-between gap-3 sm:gap-gutter-md">
               <div className="flex flex-col gap-gutter-xs flex-1 min-w-0">
@@ -1260,7 +1263,7 @@ export const SystemSettingsView: React.FC<SystemSettingsViewProps> = ({
           {/* Section 3: AI LLM Configuration (OpenAI Compatible) */}
           <section
             id="llm-section"
-            className="bg-light-surface-container-lowest rounded-xl p-4 sm:p-gutter-xl shadow-[0_12px_36px_-8px_rgba(35,25,20,0.07)] flex flex-col gap-gutter-md scroll-mt-24 min-w-0"
+            className="bg-light-surface-container-lowest rounded-xl p-4 sm:p-gutter-xl shadow-[0_12px_36px_-8px_rgba(35,25,20,0.07)] flex flex-col gap-gutter-md scroll-mt-3 min-w-0"
           >
             <div className="flex flex-col sm:flex-row sm:items-start sm:justify-between gap-3 sm:gap-gutter-md">
               <div className="flex flex-col gap-gutter-xs flex-1 min-w-0">
@@ -1402,7 +1405,7 @@ export const SystemSettingsView: React.FC<SystemSettingsViewProps> = ({
           {/* Section 4: Auto-Forwarding & Vacation Responder */}
           <section
             id="forwarding-section"
-            className="bg-light-surface-container-lowest rounded-xl p-4 sm:p-gutter-xl shadow-[0_12px_36px_-8px_rgba(35,25,20,0.07)] flex flex-col gap-gutter-md scroll-mt-24 min-w-0"
+            className="bg-light-surface-container-lowest rounded-xl p-4 sm:p-gutter-xl shadow-[0_12px_36px_-8px_rgba(35,25,20,0.07)] flex flex-col gap-gutter-md scroll-mt-3 min-w-0"
           >
             <h2 className="font-headline text-headline-md text-light-on-surface">
               自动转发与休假回复
@@ -1452,7 +1455,7 @@ export const SystemSettingsView: React.FC<SystemSettingsViewProps> = ({
           {/* Section 5: Sender Blocklist */}
           <section
             id="blocklist-section"
-            className="bg-light-surface-container-lowest rounded-xl p-4 sm:p-gutter-xl shadow-[0_12px_36px_-8px_rgba(35,25,20,0.07)] flex flex-col gap-gutter-md scroll-mt-24 min-w-0"
+            className="bg-light-surface-container-lowest rounded-xl p-4 sm:p-gutter-xl shadow-[0_12px_36px_-8px_rgba(35,25,20,0.07)] flex flex-col gap-gutter-md scroll-mt-3 min-w-0"
           >
             <div className="flex flex-col gap-gutter-xs">
               <h2 className="font-headline text-headline-md text-light-on-surface">
@@ -1515,7 +1518,7 @@ export const SystemSettingsView: React.FC<SystemSettingsViewProps> = ({
           {/* Section 6: Sync Frequency & Local Cache */}
           <section
             id="sync-section"
-            className="bg-light-surface-container-lowest rounded-xl p-4 sm:p-gutter-xl shadow-[0_12px_36px_-8px_rgba(35,25,20,0.07)] flex flex-col gap-gutter-md scroll-mt-24 min-w-0"
+            className="bg-light-surface-container-lowest rounded-xl p-4 sm:p-gutter-xl shadow-[0_12px_36px_-8px_rgba(35,25,20,0.07)] flex flex-col gap-gutter-md scroll-mt-3 min-w-0"
           >
             <h2 className="font-headline text-headline-md text-light-on-surface">
               同步频率与本地缓存
@@ -1626,7 +1629,7 @@ export const SystemSettingsView: React.FC<SystemSettingsViewProps> = ({
           {/* Section 7: Software Update & About */}
           <section
             id="about-section"
-            className="bg-light-surface-container-lowest rounded-xl p-4 sm:p-gutter-xl shadow-[0_12px_36px_-8px_rgba(35,25,20,0.07)] flex flex-col gap-gutter-md scroll-mt-24 min-w-0"
+            className="bg-light-surface-container-lowest rounded-xl p-4 sm:p-gutter-xl shadow-[0_12px_36px_-8px_rgba(35,25,20,0.07)] flex flex-col gap-gutter-md scroll-mt-3 min-w-0"
           >
             <div className="flex flex-col sm:flex-row sm:items-start sm:justify-between gap-3 sm:gap-gutter-md">
               <div className="flex flex-col gap-gutter-xs flex-1 min-w-0">
@@ -1983,6 +1986,7 @@ export const SystemSettingsView: React.FC<SystemSettingsViewProps> = ({
           </section>
         </div>
       </main>
+      </div>
 
       {/* Auto-Filter Rule Builder — Full-Screen Subpage on Mobile APP, Centered Modal on Desktop */}
       <ResponsiveFormSheet
