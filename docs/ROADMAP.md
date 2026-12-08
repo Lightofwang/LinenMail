@@ -10,7 +10,8 @@
 ## 待补齐架构加固与演进池 (Backlog)
 - [ ] **P0 - 安全边界加固**：确认 `aiClient.ts` 的 API 请求走 Rust 后端转发，确保解密后的 API Key 彻底不出 Rust 内存
 - [ ] **P0 - IMAP 多文件夹与状态机完善**：支持 Sent / Trash / Spam 双向同步，增加 `UIDVALIDITY` 变更检测与服务端彻底删除（Expunge）本地清理
-- [ ] **P1 - 跨平台自动更新引擎与发布清单**：基于 Rust 原生 `updater.rs` + 多平台 `latest.json`（含 SHA-256 校验），适配 Windows NSIS / Windows 便携版 / macOS Ad-Hoc DMG / Android APK
+- [x] **P1 - 跨平台自动更新引擎与发布清单**：基于 Rust 原生 `updater.rs` + 多平台 `latest.json`（含 SHA-256 校验），适配 Windows NSIS / Windows 便携版 / macOS Ad-Hoc DMG / Android APK
+- [ ] **P1 - Windows 默认新邮件弹窗与过滤器差异化样式体系**：支持全局默认新邮件右下角提醒样式（可独立配置与测试），并与过滤规则的「跟随默认 / 专属覆盖 / 静默免打扰」三态模型联动
 - [ ] **P1 - 富文本 HTML 邮件安全渲染**：保留原始 HTML 字段，前端引入 `iframe sandbox` + 远程追踪像素默认拦截开关
 - [ ] **P1 - SQLite 并发与搜索优化**：确认开启 `WAL` 模式，引入 FTS5 全文检索索引提升万级邮件搜索速度
 - [ ] **P2 - 现代邮箱 OAuth2 认证**：支持 Gmail / Outlook XOAUTH2 授权流与自动续期
@@ -130,3 +131,63 @@ LinenMail 当前存在 **Windows NSIS 安装版**、**Windows 便携版 (`portab
 
 ### 5. 给施工 AI 的可直接复制指令
 > 请严格参照本规格书第 1–4 节及仓库根目录 `GEMINI.md` 施工，完整 Prompt 见本次架构师对话输出《AI Studio 施工专用 Prompt》。
+
+---
+
+## 功能规格书：默认新邮件弹窗与过滤器差异化提醒 (Desktop Toast Notification Spec)
+
+### 1. 现状根因剖析
+当前 Windows 右下角原生 Webview 弹窗窗口（`mail-toast`）底层其实已经会为收件箱未读新邮件触发，但产品交互与实现存在 4 处导致“像只有过滤器才弹窗、且默认样式与过滤器样式混在一起”的根因：
+1. **设置入口误导且无默认样式配置 (`src/views/SystemSettingsView.tsx:1583-1597`)**：总开关标题写为「Windows 桌面右下角过滤器提醒弹窗」，描述也只提及过滤规则，缺少「全局默认新邮件弹窗样式（配色 + 卡片造型）」配置面板以及「测试默认弹窗」按钮。
+2. **普通新邮件样式被后端硬编码且测试命令张冠李戴 (`src-tauri/src/commands.rs:1520-1527, 1740-1778`)**：
+   - 未命中过滤规则的新邮件在 `deliver_incoming_mail_notifications` 中被硬编码回退为 `"terracotta"` + `"letterpress"`，用户无法自定义默认提醒样式。
+   - `send_test_notification` 会主动查找第一条带自定义样式的过滤规则来顶替测试弹窗，导致用户测试不到真正的默认提醒效果。
+3. **过滤规则无法区分「跟随默认」与「专属自定义」(`src/views/SystemSettingsView.tsx:323-325, 351-353, 425-427`)**：新建过滤规则时前端默认把 `notifyColorValue = 'terracotta'`、`notifyStyleValue = 'letterpress'` 写死落库，导致日后修改全局默认样式时，未特意配置样式的规则无法跟随变化，且视觉上普通邮件与默认规则混同。
+4. **批量来信截断挤掉重要规则提醒 (`src-tauri/src/commands.rs:1503`)**：单次同步若收到 > 3 封新邮件，当前直接截取 `notifications[len-3..]`，可能把更早抓取到的高优先级过滤器提醒（如 `urgent` 急件）挤掉。
+
+---
+
+### 2. 三层提醒优先级与向后兼容设计
+本方案**无需修改 SQLite 表结构**（零破坏性迁移，100% 兼容老版本 `linenmail.db` 与 `portable.flag` 便携模式）：
+
+1. **Layer 1：全局总开关与夜间免打扰**
+   - 受 `system_settings.desktop_notifications`（总开关）与 `user_profile.quiet_night_mode`（21:00–08:00 夜间免打扰）门控；并在系统设置通知区块直观提示当前是否开启了夜间免打扰。
+2. **Layer 2：全局默认新邮件弹窗样式（存储于现有 `kv_store` 的 `system_settings` JSON）**
+   - 在 `SystemSettingsState`（`src-tauri/src/models.rs` 与 `src/types/mail.ts`）新增两个带 `#[serde(default)]` 的向后兼容字段：
+     - `default_notify_color: String`（`#[serde(default = "default_notify_color")]`，默认 `"terracotta"`）
+     - `default_notify_style: String`（`#[serde(default = "default_notify_style")]`，默认 `"letterpress"`）
+   - 任何普通新邮件（未命中过滤规则，或命中的过滤规则选择「跟随全局默认样式」）在弹窗时均读取上述全局默认配置。
+3. **Layer 3：过滤规则三态样式模式（复用现有 `filter_rules` 三列零改表）**
+   - **跟随全局默认**（新规则默认推荐）：`notify_enabled = Some(true)`，且 `notify_color = None`、`notify_style = None`。命中时继承全局 `default_notify_color` 与 `default_notify_style`，同时卡片头部标明命中的规则名以区别于普通邮件。
+   - **专属自定义样式**：`notify_enabled = Some(true)`，且至少指定 `notify_color` 或 `notify_style`（前端三态切换到自定义时可配置双项；若仅单项非空，缺失项仍回退全局默认而非写死常数）。
+   - **静默免打扰**：`notify_enabled = Some(false)`。正常收信与执行分类动作，但**静默不弹窗**。
+   - **多规则同时命中优先级 (`src-tauri/src/db.rs:1949-2009`)**：
+     - 任意命中规则设置 `notify_enabled == Some(false)` → `notify_muted = true`（静默优先）。
+     - 否则，带专属自定义样式的规则优先于「跟随默认」的规则；多条都带专属样式时，按紧急度优先（`urgent > wax-seal > letterpress > minimal`），同紧急度按列表顺序优先。
+
+---
+
+### 3. 边缘场景与 QA 排雷补漏
+1. **批量同步来信防挤出排序 (`src-tauri/src/commands.rs:1503`)**：
+   - 当一次同步产生超过 3 条通知时，优先保留命中了带专属样式过滤规则的新邮件（按 `urgent > wax-seal > 其他自定义规则 > 跟随默认规则 > 普通新邮件` 排序截取前 3 条，同优先级保留最新到达的邮件），绝不让普通订阅邮件把加急规则提醒挤出队列。
+2. **默认弹窗 vs 过滤器弹窗视觉区分 (`src/components/FilterToastCard.tsx`)**：
+   - 未命中任何规则（`!item.ruleId`）的默认新邮件弹窗：头部标识为常规「新邮件」（不使用规则徽标样式，默认交互文案如“素笺新邮件提醒 / 点击查看详情”）。
+   - 命中过滤规则（`Boolean(item.ruleId)`）的弹窗：头部带 `filter_alt` 规则图标 + 规则名称，与普通新邮件一目了然区分。
+3. **测试入口彻底分离**：
+   - 设置页「发送默认样式测试弹窗」触发 `send_test_notification`，**固定读取当前 `system_settings` 中的 `default_notify_color` 与 `default_notify_style`** 生成预览（`ruleId: null, ruleName: null`），不再盗用自定义过滤规则。
+   - 过滤规则编辑弹窗内保留「在 Windows 右下角真机预览」按钮（调用 `preview_filter_toast`），在规则选择「跟随全局默认」时将全局默认配色/样式解析后传入预览。
+4. **规则动作与静音联动提示 (`src/views/SystemSettingsView.tsx`)**：
+   - 后端已有逻辑 `if collect_notifications && mail.unread && !mail.archived && !filter_outcome.notify_muted`。若用户在规则中勾选了「标为已读」或「自动归档」，编辑弹窗内应给出清晰提示：“提示：已勾选自动标为已读或自动归档，命中该规则的邮件默认不再弹出提醒。”，避免用户误以为弹窗故障。
+5. **QA 红线约束**：
+   - Rust 后端严禁新增任何 `.unwrap()` 或 `.expect()`。
+   - `SystemSettingsState`、`FilterToastItem` 的 `camelCase` 与 `Option<T>` 序列化契约在 `models.rs` 与 `src/types/mail.ts` 严格一致。
+   - `SystemSettingsView.tsx` / `FilterToastCard.tsx` 定时器与异步状态遵守卸载清理，防止竞态与内存泄漏。
+
+---
+
+### 4. 前后端改动文件范围
+- **Rust 后端**：`src-tauri/src/models.rs`、`src-tauri/src/db.rs`、`src-tauri/src/commands.rs`
+- **前端**：`src/types/mail.ts`、`src/data/productionDefaults.ts`、`src/utils/filterNotificationStyles.ts`、`src/components/FilterToastCard.tsx`、`src/views/SystemSettingsView.tsx`
+
+### 5. 给施工 AI 的可直接复制指令
+> 请严格参照本规格书及仓库根目录 `GEMINI.md` 施工，完整 Prompt 见本次架构师对话输出《AI Studio 施工专用 Prompt》。
