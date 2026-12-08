@@ -5,6 +5,7 @@ import { SwitchToggle } from '../components/SwitchToggle';
 import { mailService, matchesFilterRule } from '../services/mailService';
 import {
   AppRoute,
+  AppVersionInfo,
   EmailItem,
   FilterCondition,
   FilterNotifyColor,
@@ -15,6 +16,9 @@ import {
   LlmApiFormat,
   LlmProfile,
   SystemSettingsState,
+  UpdateCheckResult,
+  UpdateDownloadResult,
+  UpdateProgressEvent,
 } from '../types/mail';
 import {
   buildPreviewToastForRule,
@@ -50,6 +54,8 @@ interface SystemSettingsViewProps {
   onAddLlm: (profile: LlmProfile) => void;
   onUpdateSystemSettings: (next: Partial<SystemSettingsState>) => void;
   onClearCache: () => Promise<void>;
+  initialUpdateResult?: UpdateCheckResult | null;
+  onUpdateResultChange?: (res: UpdateCheckResult | null) => void;
 }
 
 const LLM_PRESETS = {
@@ -128,10 +134,27 @@ export const SystemSettingsView: React.FC<SystemSettingsViewProps> = ({
   onAddLlm,
   onUpdateSystemSettings,
   onClearCache,
+  initialUpdateResult = null,
+  onUpdateResultChange,
 }) => {
   const [activeNav, setActiveNav] = useState(initialSection || 'filters-section');
   const [blockInput, setBlockInput] = useState('');
   const [clearingCache, setClearingCache] = useState(false);
+
+  // Software Update & About State
+  const [versionInfo, setVersionInfo] = useState<AppVersionInfo | null>(null);
+  const [mirrorUrlInput, setMirrorUrlInput] = useState<string>(systemSettings.updateMirrorUrl || '');
+  const [mirrorError, setMirrorError] = useState<string | null>(null);
+  const [mirrorSavedToast, setMirrorSavedToast] = useState<string | null>(null);
+  const [checkingUpdate, setCheckingUpdate] = useState(false);
+  const [updateResult, setUpdateResult] = useState<UpdateCheckResult | null>(initialUpdateResult);
+  const [updateError, setUpdateError] = useState<string | null>(null);
+  const [downloadingUpdate, setDownloadingUpdate] = useState(false);
+  const [updateProgress, setUpdateProgress] = useState<UpdateProgressEvent | null>(null);
+  const [downloadedPackage, setDownloadedPackage] = useState<UpdateDownloadResult | null>(null);
+  const [installingUpdate, setInstallingUpdate] = useState(false);
+  const [installNotice, setInstallNotice] = useState<string | null>(null);
+  const [copiedXattr, setCopiedXattr] = useState(false);
 
   // Auto-Filter Rule Builder / Editor Modal State
   const [ruleModalOpen, setRuleModalOpen] = useState(false);
@@ -192,6 +215,47 @@ export const SystemSettingsView: React.FC<SystemSettingsViewProps> = ({
     onInitialSectionConsumed?.();
     return () => window.cancelAnimationFrame(frame);
   }, [initialSection, onInitialSectionConsumed]);
+
+  useEffect(() => {
+    let active = true;
+    void mailService.getAppVersionInfo().then((info) => {
+      if (active) setVersionInfo(info);
+    });
+    return () => {
+      active = false;
+    };
+  }, []);
+
+  useEffect(() => {
+    setMirrorUrlInput(systemSettings.updateMirrorUrl || '');
+  }, [systemSettings.updateMirrorUrl]);
+
+  useEffect(() => {
+    if (initialUpdateResult && (!updateResult || initialUpdateResult.latestVersion !== updateResult.latestVersion)) {
+      setUpdateResult(initialUpdateResult);
+    }
+  }, [initialUpdateResult, updateResult]);
+
+  useEffect(() => {
+    let unlisten: (() => void) | null = null;
+    let active = true;
+    void mailService
+      .onUpdateProgress((ev) => {
+        if (!active) return;
+        setUpdateProgress(ev);
+      })
+      .then((fn) => {
+        if (active) {
+          unlisten = fn;
+        } else {
+          fn();
+        }
+      });
+    return () => {
+      active = false;
+      if (unlisten) unlisten();
+    };
+  }, []);
 
   // Add Custom LLM Modal State
   const [llmModalOpen, setLlmModalOpen] = useState(false);
@@ -506,6 +570,154 @@ export const SystemSettingsView: React.FC<SystemSettingsViewProps> = ({
     setBlockInput('');
   };
 
+  const formatUpdateBytes = (bytes: number): string => {
+    if (!bytes || bytes <= 0) return '0 B';
+    if (bytes < 1024) return `${bytes} B`;
+    if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
+    return `${(bytes / (1024 * 1024)).toFixed(2)} MB`;
+  };
+
+  const handleSaveMirrorUrl = (): string | null => {
+    const trimmed = mirrorUrlInput.trim().replace(/\/+$/, '');
+    if (trimmed && !/^https?:\/\/[^\s@]+$/i.test(trimmed)) {
+      setMirrorError('镜像地址需以 https:// 或 http:// 开头，且不能包含空格或凭据');
+      return null;
+    }
+    setMirrorError(null);
+    onUpdateSystemSettings({ updateMirrorUrl: trimmed });
+    setMirrorSavedToast(trimmed ? '镜像加速地址已保存' : '已恢复直连 GitHub 官方源');
+    window.setTimeout(() => setMirrorSavedToast(null), 2600);
+    return trimmed;
+  };
+
+  const handleCheckForUpdates = async () => {
+    if (checkingUpdate) return;
+    const trimmedMirror = mirrorUrlInput.trim().replace(/\/+$/, '');
+    if (trimmedMirror && !/^https?:\/\/[^\s@]+$/i.test(trimmedMirror)) {
+      setMirrorError('镜像地址需以 https:// 或 http:// 开头，且不能包含空格或凭据');
+      return;
+    }
+    setMirrorError(null);
+    if (trimmedMirror !== (systemSettings.updateMirrorUrl || '')) {
+      onUpdateSystemSettings({ updateMirrorUrl: trimmedMirror });
+    }
+    setCheckingUpdate(true);
+    setUpdateError(null);
+    setInstallNotice(null);
+    try {
+      const res = await mailService.checkForUpdates(trimmedMirror);
+      setUpdateResult(res);
+      onUpdateResultChange?.(res);
+      if (downloadedPackage && downloadedPackage.version !== res.latestVersion) {
+        setDownloadedPackage(null);
+        setUpdateProgress(null);
+      }
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      setUpdateError(msg || '检查更新失败，请检查网络连接');
+    } finally {
+      setCheckingUpdate(false);
+    }
+  };
+
+  const handleDownloadUpdate = async () => {
+    if (!updateResult || !updateResult.hasUpdate || downloadingUpdate) return;
+    setDownloadingUpdate(true);
+    setUpdateError(null);
+    setInstallNotice(null);
+    setUpdateProgress({
+      stage: 'downloading',
+      downloadedBytes: 0,
+      totalBytes: updateResult.size,
+      percent: 0,
+      message: '正在连接更新服务器...',
+    });
+    try {
+      const pkg = await mailService.downloadUpdatePackage({
+        downloadUrl: updateResult.downloadUrl,
+        version: updateResult.latestVersion,
+        channel: updateResult.channel,
+        fileName: updateResult.fileName,
+        expectedSha256: updateResult.sha256,
+        expectedSize: updateResult.size,
+      });
+      setDownloadedPackage(pkg);
+      setUpdateProgress({
+        stage: 'completed',
+        downloadedBytes: pkg.size,
+        totalBytes: pkg.size,
+        percent: 100,
+        message: '下载完成且 SHA-256 校验通过',
+      });
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      if (!msg.includes('已取消')) {
+        setUpdateError(msg || '下载更新包失败');
+      }
+    } finally {
+      setDownloadingUpdate(false);
+    }
+  };
+
+  const handleCancelDownload = async () => {
+    await mailService.cancelUpdateDownload();
+  };
+
+  const handleInstallUpdate = async () => {
+    if (!updateResult || installingUpdate) return;
+    setInstallingUpdate(true);
+    setUpdateError(null);
+    setInstallNotice(null);
+    try {
+      if (updateResult.channel === 'android-arm64') {
+        await mailService.openReleasePage(updateResult.downloadUrl || updateResult.releasePageUrl);
+        setInstallNotice('已打开新版 APK 下载链接，请在系统下载完成后安装。');
+        return;
+      }
+      if (!downloadedPackage) {
+        setUpdateError('请先下载并校验更新安装包');
+        return;
+      }
+      const res = await mailService.installDownloadedUpdate({
+        filePath: downloadedPackage.filePath,
+        expectedSha256: downloadedPackage.sha256,
+        downloadUrl: updateResult.downloadUrl,
+      });
+      setInstallNotice(res.message);
+      if (res.action === 'open_url' && res.downloadUrl) {
+        await mailService.openReleasePage(res.downloadUrl);
+      }
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      setUpdateError(msg || '启动更新安装失败');
+    } finally {
+      setInstallingUpdate(false);
+    }
+  };
+
+  const handleOpenManualRelease = async () => {
+    setUpdateError(null);
+    try {
+      const url = await mailService.openReleasePage(updateResult?.releasePageUrl);
+      if (!mailService.isDesktop()) {
+        setInstallNotice(`发布页地址：${url}`);
+      }
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      setUpdateError(msg || '无法打开发布页');
+    }
+  };
+
+  const handleCopyXattrCmd = async () => {
+    try {
+      await navigator.clipboard.writeText('xattr -cr /Applications/LinenMail.app');
+      setCopiedXattr(true);
+      window.setTimeout(() => setCopiedXattr(false), 2200);
+    } catch {
+      setInstallNotice('请在终端手动复制执行：xattr -cr /Applications/LinenMail.app');
+    }
+  };
+
   const handlePresetClick = (key: keyof typeof LLM_PRESETS) => {
     setActivePreset(key);
     const p = LLM_PRESETS[key];
@@ -643,6 +855,12 @@ export const SystemSettingsView: React.FC<SystemSettingsViewProps> = ({
               { id: 'forwarding-section', icon: 'forward_to_inbox', label: '自动转发与休假' },
               { id: 'blocklist-section', icon: 'block', label: '发件人黑名单' },
               { id: 'sync-section', icon: 'sync', label: '同步与本地缓存' },
+              {
+                id: 'about-section',
+                icon: 'system_update',
+                label: '软件更新与关于',
+                badge: updateResult?.hasUpdate ? '新版本' : undefined,
+              },
             ].map((item) => {
               const active = activeNav === item.id;
               return (
@@ -667,11 +885,15 @@ export const SystemSettingsView: React.FC<SystemSettingsViewProps> = ({
                     </span>
                     <span className="truncate">{item.label}</span>
                   </span>
-                  {typeof item.count === 'number' && item.count > 0 && (
+                  {'badge' in item && item.badge ? (
+                    <span className="px-2 py-0.5 rounded-full bg-light-primary text-light-on-primary font-label text-[11px] shrink-0">
+                      {item.badge}
+                    </span>
+                  ) : 'count' in item && typeof item.count === 'number' && item.count > 0 ? (
                     <span className="font-mono text-mono-sm tabular-nums text-light-on-surface-variant shrink-0">
                       {item.count}
                     </span>
-                  )}
+                  ) : null}
                 </button>
               );
             })}
@@ -1379,6 +1601,366 @@ export const SystemSettingsView: React.FC<SystemSettingsViewProps> = ({
                 {clearingCache ? '正在清理...' : '清理本地缓存'}
               </button>
             </div>
+          </section>
+
+          {/* Section 7: Software Update & About */}
+          <section
+            id="about-section"
+            className="bg-light-surface-container-lowest rounded-xl p-4 sm:p-gutter-xl shadow-[0_12px_36px_-8px_rgba(35,25,20,0.07)] flex flex-col gap-gutter-md scroll-mt-24 min-w-0"
+          >
+            <div className="flex flex-col sm:flex-row sm:items-start sm:justify-between gap-3 sm:gap-gutter-md">
+              <div className="flex flex-col gap-gutter-xs flex-1 min-w-0">
+                <div className="flex flex-wrap items-center gap-2">
+                  <h2 className="font-headline text-headline-md text-light-on-surface">
+                    软件更新与关于
+                  </h2>
+                  <span className="font-mono text-mono-sm px-2 py-0.5 rounded-md bg-light-surface-container text-light-on-surface tabular-nums">
+                    v{versionInfo?.version || '1.0.1'}
+                  </span>
+                  <span className="font-label text-label-sm px-2.5 py-0.5 rounded-full bg-light-secondary-container/70 text-light-on-secondary-container">
+                    {versionInfo?.channelLabel || '检测运行环境中...'}
+                  </span>
+                </div>
+                <p className="font-body text-body-sm text-light-on-surface-variant">
+                  素笺 LinenMail · 本地优先的极简邮件客户端。所有安装包下载前均会强制校验 SHA-256 完整性，便携版升级会自动完整保留 portable.flag 与本地数据目录。
+                </p>
+              </div>
+
+              <div className="flex flex-wrap items-center gap-2 shrink-0 self-start">
+                <button
+                  type="button"
+                  disabled={checkingUpdate || downloadingUpdate}
+                  onClick={() => void handleCheckForUpdates()}
+                  className="inline-flex items-center justify-center gap-gutter-xs px-gutter-md py-gutter-sm rounded-full bg-light-primary text-light-on-primary hover:bg-light-primary-container transition-colors duration-state-change shrink-0 whitespace-nowrap cursor-pointer disabled:opacity-60"
+                >
+                  <span
+                    className={`material-symbols-outlined text-title-md ${
+                      checkingUpdate ? 'animate-spin' : ''
+                    }`}
+                    aria-hidden="true"
+                  >
+                    {checkingUpdate ? 'progress_activity' : 'refresh'}
+                  </span>
+                  <span className="font-label text-label-lg">
+                    {checkingUpdate ? '正在检查...' : '立即检查更新'}
+                  </span>
+                </button>
+              </div>
+            </div>
+
+            <div className="h-px bg-light-surface-container-high" aria-hidden="true" />
+
+            <div className="flex items-center justify-between gap-3">
+              <div className="flex flex-col min-w-0 flex-1">
+                <span className="font-title text-title-md text-light-on-surface">
+                  启动时自动静默检查更新
+                </span>
+                <span className="font-body text-body-sm text-light-on-surface-variant">
+                  应用启动 8 秒后在后台检查是否有新版发布，发现新版本时以非侵入式提示横幅通知
+                </span>
+              </div>
+              <div className="shrink-0">
+                <SwitchToggle
+                  checked={systemSettings.autoCheckUpdates ?? true}
+                  onChange={(next) => onUpdateSystemSettings({ autoCheckUpdates: next })}
+                  ariaLabel="切换启动时自动检查更新"
+                />
+              </div>
+            </div>
+
+            <div className="h-px bg-light-surface-container-high" aria-hidden="true" />
+
+            <div className="flex flex-col gap-2">
+              <div className="flex flex-col gap-0.5">
+                <span className="font-title text-title-md text-light-on-surface">
+                  国内镜像加速地址（可选）
+                </span>
+                <span className="font-body text-body-sm text-light-on-surface-variant">
+                  可填写自建镜像目录或 GitHub 加速前缀（例如 https://mirror.example.com/linenmail），检查时优先拉取镜像 latest.json，失败自动回退 GitHub 官方源。
+                </span>
+              </div>
+              <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-2 min-w-0">
+                <input
+                  type="url"
+                  value={mirrorUrlInput}
+                  onChange={(e) => {
+                    setMirrorUrlInput(e.target.value);
+                    if (mirrorError) setMirrorError(null);
+                  }}
+                  onKeyDown={(e) => {
+                    if (e.key === 'Enter') {
+                      e.preventDefault();
+                      handleSaveMirrorUrl();
+                    }
+                  }}
+                  placeholder="留空则直连 GitHub Releases 官方源"
+                  className="min-w-0 flex-1 px-gutter-md py-gutter-sm rounded-lg bg-light-surface-container-low border-0 font-body text-body-md text-light-on-surface placeholder:text-light-on-surface-variant focus:ring-1 focus:ring-light-primary focus:outline-none"
+                />
+                <div className="flex items-center gap-2 shrink-0">
+                  <button
+                    type="button"
+                    onClick={() => handleSaveMirrorUrl()}
+                    className="px-gutter-md py-gutter-sm rounded-full bg-light-surface-container-low text-light-on-surface hover:bg-light-surface-container font-label text-label-md transition-colors whitespace-nowrap cursor-pointer"
+                  >
+                    保存镜像
+                  </button>
+                  {mirrorUrlInput.trim() && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setMirrorUrlInput('');
+                        setMirrorError(null);
+                        onUpdateSystemSettings({ updateMirrorUrl: '' });
+                        setMirrorSavedToast('已清空镜像地址，将直连 GitHub 官方源');
+                        window.setTimeout(() => setMirrorSavedToast(null), 2400);
+                      }}
+                      className="px-gutter-sm py-gutter-sm rounded-full text-light-on-surface-variant hover:bg-light-surface-container font-label text-label-md transition-colors whitespace-nowrap cursor-pointer"
+                    >
+                      清空
+                    </button>
+                  )}
+                </div>
+              </div>
+              {mirrorError && (
+                <p role="alert" className="font-body text-body-sm text-light-error">
+                  {mirrorError}
+                </p>
+              )}
+              {mirrorSavedToast && (
+                <p className="font-body text-body-sm text-light-secondary">
+                  {mirrorSavedToast}
+                </p>
+              )}
+            </div>
+
+            {updateError && (
+              <div
+                role="alert"
+                className="rounded-xl bg-light-error-container/50 text-light-on-error-container px-4 py-3 font-body text-body-sm flex items-start gap-2"
+              >
+                <span className="material-symbols-outlined text-title-md shrink-0 mt-0.5" aria-hidden="true">
+                  error_outline
+                </span>
+                <span className="break-words min-w-0">{updateError}</span>
+              </div>
+            )}
+
+            {installNotice && (
+              <div
+                role="status"
+                className="rounded-xl bg-light-secondary-container/45 text-light-secondary px-4 py-3 font-body text-body-sm flex items-start gap-2"
+              >
+                <span className="material-symbols-outlined text-title-md shrink-0 mt-0.5" aria-hidden="true">
+                  check_circle
+                </span>
+                <span className="break-words min-w-0">{installNotice}</span>
+              </div>
+            )}
+
+            {updateResult && !updateResult.hasUpdate && (
+              <div className="rounded-xl bg-light-surface-container-low/80 px-4 py-3 flex flex-wrap items-center justify-between gap-2">
+                <div className="flex items-center gap-2 min-w-0">
+                  <span className="material-symbols-outlined text-title-md text-light-secondary shrink-0" aria-hidden="true">
+                    verified
+                  </span>
+                  <span className="font-body text-body-md text-light-on-surface">
+                    当前已是最新版本（v{updateResult.currentVersion}）
+                  </span>
+                </div>
+                <span className="font-mono text-[11px] text-light-on-surface-variant">
+                  {updateResult.usedFallback
+                    ? '镜像不可达 · 已回退 GitHub 官方源'
+                    : updateResult.sourceUsed === 'mirror'
+                    ? '来自镜像加速源'
+                    : '来自 GitHub 官方源'}
+                </span>
+              </div>
+            )}
+
+            {updateResult && updateResult.hasUpdate && (
+              <div className="rounded-xl bg-light-surface-container-low/75 p-4 flex flex-col gap-3 ring-1 ring-light-primary/20">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="flex flex-wrap items-center gap-2">
+                    <span className="font-title text-title-lg text-light-on-surface">
+                      发现新版本 v{updateResult.latestVersion}
+                    </span>
+                    {updateResult.size > 0 && (
+                      <span className="font-mono text-mono-sm text-light-on-surface-variant tabular-nums">
+                        {formatUpdateBytes(updateResult.size)}
+                      </span>
+                    )}
+                    {systemSettings.skippedUpdateVersion === updateResult.latestVersion && (
+                      <button
+                        type="button"
+                        onClick={() => onUpdateSystemSettings({ skippedUpdateVersion: '' })}
+                        className="font-label text-label-sm text-light-primary underline cursor-pointer"
+                      >
+                        此前已跳过（点此恢复提醒）
+                      </button>
+                    )}
+                  </div>
+                  <span className="font-mono text-[11px] text-light-on-surface-variant">
+                    {updateResult.usedFallback
+                      ? '镜像不可达 · 已自动回退官方源'
+                      : updateResult.sourceUsed === 'mirror'
+                      ? '来源：镜像加速源'
+                      : '来源：GitHub 官方'}
+                  </span>
+                </div>
+
+                {updateResult.notes && (
+                  <div className="rounded-lg bg-light-surface-container-lowest p-3 max-h-52 overflow-y-auto font-body text-body-sm text-light-on-surface whitespace-pre-wrap leading-relaxed">
+                    {updateResult.notes}
+                  </div>
+                )}
+
+                {updateResult.sha256 && (
+                  <p className="font-mono text-[11px] text-light-on-surface-variant break-all">
+                    SHA-256: {updateResult.sha256}
+                  </p>
+                )}
+
+                {(downloadingUpdate || (updateProgress && updateProgress.stage === 'verifying')) && (
+                  <div className="flex flex-col gap-1.5">
+                    <div className="flex items-center justify-between gap-2 font-label text-label-sm text-light-on-surface-variant tabular-nums">
+                      <span>
+                        {updateProgress?.stage === 'verifying'
+                          ? '正在校验 SHA-256 完整性...'
+                          : updateProgress?.message || '正在下载更新包...'}
+                      </span>
+                      <span>
+                        {formatUpdateBytes(updateProgress?.downloadedBytes || 0)}
+                        {updateProgress?.totalBytes
+                          ? ` / ${formatUpdateBytes(updateProgress.totalBytes)}`
+                          : ''}{' '}
+                        ({(updateProgress?.percent || 0).toFixed(1)}%)
+                      </span>
+                    </div>
+                    <div className="h-2 w-full rounded-full bg-light-surface-container overflow-hidden">
+                      <div
+                        className="h-full bg-light-primary transition-[width] duration-150"
+                        style={{ width: `${Math.min(100, Math.max(2, updateProgress?.percent || 0))}%` }}
+                      />
+                    </div>
+                  </div>
+                )}
+
+                <div className="flex flex-wrap items-center gap-2 pt-1">
+                  {updateResult.channel === 'android-arm64' ? (
+                    <button
+                      type="button"
+                      disabled={installingUpdate}
+                      onClick={() => void handleInstallUpdate()}
+                      className="inline-flex items-center gap-1.5 px-gutter-md py-gutter-sm rounded-full bg-light-primary text-light-on-primary hover:bg-light-primary-container font-label text-label-md transition-colors cursor-pointer disabled:opacity-60"
+                    >
+                      <span className="material-symbols-outlined text-title-md" aria-hidden="true">
+                        download
+                      </span>
+                      <span>前往下载新版 APK</span>
+                    </button>
+                  ) : downloadingUpdate ? (
+                    <button
+                      type="button"
+                      onClick={() => void handleCancelDownload()}
+                      className="inline-flex items-center gap-1.5 px-gutter-md py-gutter-sm rounded-full bg-light-error-container text-light-on-error-container hover:opacity-90 font-label text-label-md transition-opacity cursor-pointer"
+                    >
+                      <span className="material-symbols-outlined text-title-md" aria-hidden="true">
+                        close
+                      </span>
+                      <span>取消下载</span>
+                    </button>
+                  ) : downloadedPackage && downloadedPackage.version === updateResult.latestVersion ? (
+                    <button
+                      type="button"
+                      disabled={installingUpdate}
+                      onClick={() => void handleInstallUpdate()}
+                      className="inline-flex items-center gap-1.5 px-gutter-md py-gutter-sm rounded-full bg-light-primary text-light-on-primary hover:bg-light-primary-container font-label text-label-md transition-colors cursor-pointer disabled:opacity-60"
+                    >
+                      <span className="material-symbols-outlined text-title-md" aria-hidden="true">
+                        {updateResult.channel === 'macos-universal' ? 'folder_open' : 'install_desktop'}
+                      </span>
+                      <span>
+                        {installingUpdate
+                          ? '正在准备安装...'
+                          : updateResult.channel === 'windows-portable'
+                          ? '替换便携版并重启'
+                          : updateResult.channel === 'macos-universal'
+                          ? '打开 DMG 安装镜像'
+                          : '立即安装并重启'}
+                      </span>
+                    </button>
+                  ) : (
+                    <button
+                      type="button"
+                      onClick={() => void handleDownloadUpdate()}
+                      className="inline-flex items-center gap-1.5 px-gutter-md py-gutter-sm rounded-full bg-light-primary text-light-on-primary hover:bg-light-primary-container font-label text-label-md transition-colors cursor-pointer"
+                    >
+                      <span className="material-symbols-outlined text-title-md" aria-hidden="true">
+                        download
+                      </span>
+                      <span>
+                        下载更新包{updateResult.size > 0 ? ` (${formatUpdateBytes(updateResult.size)})` : ''}
+                      </span>
+                    </button>
+                  )}
+
+                  <button
+                    type="button"
+                    onClick={() => void handleOpenManualRelease()}
+                    className="inline-flex items-center gap-1 px-gutter-md py-gutter-sm rounded-full bg-light-surface-container-lowest text-light-on-surface hover:bg-light-surface-container font-label text-label-md transition-colors cursor-pointer"
+                  >
+                    <span className="material-symbols-outlined text-title-md" aria-hidden="true">
+                      open_in_new
+                    </span>
+                    <span>手动下载（GitHub Release）</span>
+                  </button>
+                </div>
+              </div>
+            )}
+
+            {(versionInfo?.platform === 'macos' || updateResult?.channel === 'macos-universal') && (
+              <div className="rounded-xl bg-light-surface-container-low/80 p-3.5 flex flex-col gap-2">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <span className="font-label text-label-md text-light-on-surface">
+                    macOS 首次覆盖安装提示（免付费签名版）
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => void handleCopyXattrCmd()}
+                    className="inline-flex items-center gap-1 px-3 py-1 rounded-full bg-light-surface-container-lowest hover:bg-light-surface-container text-light-primary font-label text-label-sm cursor-pointer transition-colors"
+                  >
+                    <span className="material-symbols-outlined text-body-md" aria-hidden="true">
+                      {copiedXattr ? 'check' : 'content_copy'}
+                    </span>
+                    <span>{copiedXattr ? '已复制命令' : '一键复制'}</span>
+                  </button>
+                </div>
+                <p className="font-body text-body-sm text-light-on-surface-variant">
+                  将新版 LinenMail.app 拖入 Applications 后，若提示“无法验证开发者”，请在终端运行：
+                </p>
+                <code className="block px-3 py-2 rounded-lg bg-light-surface-container-lowest font-mono text-mono-sm text-light-on-surface select-all">
+                  xattr -cr /Applications/LinenMail.app
+                </code>
+              </div>
+            )}
+
+            {!updateResult?.hasUpdate && (
+              <div className="flex items-center justify-between gap-3 pt-1">
+                <span className="font-body text-body-sm text-light-on-surface-variant">
+                  需要历史版本或离线安装包？
+                </span>
+                <button
+                  type="button"
+                  onClick={() => void handleOpenManualRelease()}
+                  className="inline-flex items-center gap-1 px-gutter-md py-1.5 rounded-full bg-light-surface-container-low text-light-on-surface hover:bg-light-surface-container font-label text-label-md transition-colors whitespace-nowrap cursor-pointer"
+                >
+                  <span className="material-symbols-outlined text-title-md" aria-hidden="true">
+                    open_in_new
+                  </span>
+                  <span>手动下载入口</span>
+                </button>
+              </div>
+            )}
           </section>
         </div>
       </main>

@@ -1,12 +1,11 @@
 name: Build Android APK (LinenMail)
 
 on:
+  workflow_call:
   push:
     branches:
       - main
       - master
-    tags:
-      - "v*"
   workflow_dispatch:
 
 permissions:
@@ -223,12 +222,3 @@ jobs:
           name: LinenMail-Android-arm64
           path: release-assets/*.apk
           retention-days: 30
-
-      - name: Attach Android APK to GitHub Release (on v* tag)
-        if: startsWith(github.ref, 'refs/tags/v')
-        uses: softprops/action-gh-release@v2
-        with:
-          name: 素笺 LinenMail v${{ env.APP_VERSION }}
-          body_path: RELEASE_NOTES.md
-          files: release-assets/*.apk
-          generate_release_notes: false

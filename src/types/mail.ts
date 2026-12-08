@@ -297,6 +297,9 @@ export interface SystemSettingsState {
   dbSizeBytes?: number;
   translationEngine?: TranslationEngine;
   translationTargetLang?: TranslationTargetPreference;
+  autoCheckUpdates?: boolean;
+  skippedUpdateVersion?: string;
+  updateMirrorUrl?: string;
 }
 
 export interface SendEmailPayload {
@@ -420,4 +423,54 @@ export interface EmailSearchResult {
   source: 'sqlite' | 'memory';
   total: number;
 }
+
+export interface AppVersionInfo {
+  version: string;
+  platform: string;
+  arch: string;
+  channel: string;
+  channelLabel: string;
+  portableMode: boolean;
+}
+
+export interface UpdateCheckResult {
+  hasUpdate: boolean;
+  currentVersion: string;
+  latestVersion: string;
+  publishedAt: string;
+  notes: string;
+  channel: string;
+  portableMode: boolean;
+  downloadUrl: string;
+  releasePageUrl: string;
+  fileName: string;
+  sha256: string;
+  size: number;
+  sourceUsed: 'mirror' | 'github' | string;
+  usedFallback: boolean;
+}
+
+export interface UpdateDownloadResult {
+  filePath: string;
+  fileName: string;
+  version: string;
+  sha256: string;
+  size: number;
+  channel: string;
+}
+
+export interface UpdateProgressEvent {
+  stage: 'downloading' | 'verifying' | 'completed' | 'cancelled' | 'error' | string;
+  downloadedBytes: number;
+  totalBytes: number;
+  percent: number;
+  message?: string | null;
+}
+
+export interface InstallUpdateResult {
+  action: 'restarting_nsis' | 'restarting_portable' | 'opened_dmg' | 'open_url' | 'unsupported' | string;
+  message: string;
+  downloadUrl?: string | null;
+}
+
 

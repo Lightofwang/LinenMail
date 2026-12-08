@@ -281,6 +281,12 @@ pub struct SystemSettingsState {
     pub translation_engine: String,
     #[serde(default = "default_translation_target_lang")]
     pub translation_target_lang: String,
+    #[serde(default = "default_true")]
+    pub auto_check_updates: bool,
+    #[serde(default)]
+    pub skipped_update_version: String,
+    #[serde(default)]
+    pub update_mirror_url: String,
 }
 
 impl Default for SystemSettingsState {
@@ -297,6 +303,9 @@ impl Default for SystemSettingsState {
             db_size_bytes: 0,
             translation_engine: default_translation_engine(),
             translation_target_lang: default_translation_target_lang(),
+            auto_check_updates: true,
+            skipped_update_version: String::new(),
+            update_mirror_url: String::new(),
         }
     }
 }
@@ -428,6 +437,66 @@ pub struct ContactSyncResult {
     pub source_label: String,
     pub message: String,
 }
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AppVersionInfo {
+    pub version: String,
+    pub platform: String,
+    pub arch: String,
+    pub channel: String,
+    pub channel_label: String,
+    pub portable_mode: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct UpdateCheckResult {
+    pub has_update: bool,
+    pub current_version: String,
+    pub latest_version: String,
+    pub published_at: String,
+    pub notes: String,
+    pub channel: String,
+    pub portable_mode: bool,
+    pub download_url: String,
+    pub release_page_url: String,
+    pub file_name: String,
+    pub sha256: String,
+    pub size: u64,
+    pub source_used: String,
+    pub used_fallback: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct UpdateDownloadResult {
+    pub file_path: String,
+    pub file_name: String,
+    pub version: String,
+    pub sha256: String,
+    pub size: u64,
+    pub channel: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct UpdateProgressEvent {
+    pub stage: String,
+    pub downloaded_bytes: u64,
+    pub total_bytes: u64,
+    pub percent: f64,
+    pub message: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct InstallUpdateResult {
+    pub action: String,
+    pub message: String,
+    pub download_url: Option<String>,
+}
+
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]

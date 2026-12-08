@@ -1,12 +1,11 @@
 name: Build macOS DMG (LinenMail)
 
 on:
+  workflow_call:
   push:
     branches:
       - main
       - master
-    tags:
-      - "v*"
   workflow_dispatch:
 
 permissions:
@@ -98,12 +97,3 @@ jobs:
           name: LinenMail-macOS-Universal
           path: release-assets/*.dmg
           retention-days: 30
-
-      - name: Attach macOS DMG to GitHub Release (on v* tag)
-        if: startsWith(github.ref, 'refs/tags/v')
-        uses: softprops/action-gh-release@v2
-        with:
-          name: 素笺 LinenMail v${{ env.APP_VERSION }}
-          body_path: RELEASE_NOTES.md
-          files: release-assets/*.dmg
-          generate_release_notes: false

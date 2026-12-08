@@ -4,9 +4,11 @@ mod crypto;
 mod db;
 mod mail_protocol;
 mod models;
+mod updater;
 
 use commands::AppState;
 use db::Database;
+use std::sync::atomic::AtomicBool;
 use std::sync::{Arc, Mutex};
 use tauri::Manager;
 
@@ -21,7 +23,9 @@ use models::SendEmailPayload;
 #[cfg(desktop)]
 use std::collections::{HashMap, HashSet};
 #[cfg(desktop)]
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::Ordering;
+#[cfg(desktop)]
+use std::sync::OnceLock;
 #[cfg(desktop)]
 use std::time::{Duration, Instant};
 #[cfg(desktop)]
@@ -32,6 +36,36 @@ use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent}
 use tauri::{Emitter, WindowEvent};
 #[cfg(desktop)]
 use tauri_plugin_dialog::{DialogExt, MessageDialogKind};
+
+#[cfg(desktop)]
+pub static ALLOW_FORCE_EXIT: AtomicBool = AtomicBool::new(false);
+
+#[cfg(desktop)]
+pub static IDLE_FORCE_STOP: AtomicBool = AtomicBool::new(false);
+
+#[cfg(desktop)]
+static ACTIVE_IDLE_STOP_FLAGS: OnceLock<Mutex<Vec<Arc<AtomicBool>>>> = OnceLock::new();
+
+#[cfg(desktop)]
+fn register_idle_stop_flag(flag: Arc<AtomicBool>) {
+    let store = ACTIVE_IDLE_STOP_FLAGS.get_or_init(|| Mutex::new(Vec::new()));
+    if let Ok(mut list) = store.lock() {
+        list.retain(|f| !f.load(Ordering::Relaxed));
+        list.push(flag);
+    }
+}
+
+#[cfg(desktop)]
+pub fn stop_all_idle_workers() {
+    IDLE_FORCE_STOP.store(true, Ordering::SeqCst);
+    if let Some(store) = ACTIVE_IDLE_STOP_FLAGS.get() {
+        if let Ok(list) = store.lock() {
+            for flag in list.iter() {
+                flag.store(true, Ordering::SeqCst);
+            }
+        }
+    }
+}
 
 fn write_startup_log(dir_hint: Option<&std::path::Path>, level: &str, message: &str) {
     use std::io::Write;
@@ -101,6 +135,8 @@ fn setup_desktop_tray(app: &tauri::App) -> Result<(), Box<dyn std::error::Error>
                 });
             }
             "quit" => {
+                ALLOW_FORCE_EXIT.store(true, Ordering::SeqCst);
+                stop_all_idle_workers();
                 app.exit(0);
             }
             _ => {}
@@ -186,10 +222,13 @@ pub fn run() {
         };
 
         let db_data_dir = database.data_dir.clone();
+        updater::cleanup_stale_update_artifacts(&db_data_dir, env!("CARGO_PKG_VERSION"));
+
         let db_arc = Arc::new(Mutex::new(database));
         app.manage(AppState {
             db: Arc::clone(&db_arc),
             toast_queue: Arc::new(Mutex::new(Vec::new())),
+            update_cancel_flag: Arc::new(AtomicBool::new(false)),
         });
 
         #[cfg(desktop)]
@@ -229,6 +268,14 @@ pub fn run() {
             let idle_workers_sup = Arc::clone(&idle_workers);
             tauri::async_runtime::spawn(async move {
                 loop {
+                    if IDLE_FORCE_STOP.load(Ordering::SeqCst) {
+                        if let Ok(mut map) = idle_workers_sup.lock() {
+                            for (_, entry) in map.drain() {
+                                entry.stop_flag.store(true, Ordering::SeqCst);
+                            }
+                        }
+                        break;
+                    }
                     let (freq, accounts) = {
                         match db_for_idle.lock() {
                             Ok(db) => {
@@ -282,6 +329,7 @@ pub fn run() {
                                 if needs_spawn {
                                     let stop_flag = Arc::new(AtomicBool::new(false));
                                     let active_flag = Arc::new(AtomicBool::new(false));
+                                    register_idle_stop_flag(Arc::clone(&stop_flag));
                                     map.insert(
                                         acc_id.clone(),
                                         IdleWorkerEntry {
@@ -347,6 +395,9 @@ pub fn run() {
                 let mut last_sync = Instant::now();
                 loop {
                     tokio::time::sleep(Duration::from_secs(30)).await;
+                    if IDLE_FORCE_STOP.load(Ordering::SeqCst) {
+                        break;
+                    }
 
                     // 1. Dispatch due scheduled emails
                     let due_items = {
@@ -431,6 +482,9 @@ pub fn run() {
     #[cfg(desktop)]
     let builder = builder.on_window_event(|window, event| {
         if let WindowEvent::CloseRequested { api, .. } = event {
+            if ALLOW_FORCE_EXIT.load(Ordering::SeqCst) {
+                return;
+            }
             if window.label() == "mail-toast" {
                 api.prevent_close();
                 let _ = window.hide();
@@ -509,6 +563,12 @@ pub fn run() {
             commands::create_imap_folder,
             commands::move_email_to_folder,
             commands::fetch_email_html,
+            commands::get_app_version_info,
+            commands::check_for_updates,
+            commands::download_update_package,
+            commands::cancel_update_download,
+            commands::install_downloaded_update,
+            commands::open_release_page,
         ])
         .run(tauri::generate_context!())
     {

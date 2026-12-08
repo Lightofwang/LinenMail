@@ -8,9 +8,11 @@ use crate::mail_protocol::{
     sync_flag_to_imap_blocking, sync_imap_folder_blocking, test_connection_blocking,
 };
 use crate::models::*;
+use crate::updater;
 use base64::{engine::general_purpose::STANDARD as B64, Engine};
 use chrono::Local;
 use std::fs;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 use tauri::{AppHandle, Emitter, Manager, State};
 #[cfg(desktop)]
@@ -21,6 +23,7 @@ use uuid::Uuid;
 pub struct AppState {
     pub db: Arc<Mutex<Database>>,
     pub toast_queue: Arc<Mutex<Vec<FilterToastItem>>>,
+    pub update_cancel_flag: Arc<AtomicBool>,
 }
 
 #[tauri::command]
@@ -1989,3 +1992,99 @@ fn is_in_quiet_hours(quiet_night_mode: bool) -> bool {
     let hour = Local::now().hour();
     hour >= 21 || hour < 8
 }
+
+#[tauri::command]
+pub fn get_app_version_info(state: State<'_, AppState>) -> Result<AppVersionInfo, String> {
+    let portable_mode = {
+        let db = state.db.lock().map_err(|_| "数据库锁异常".to_string())?;
+        db.portable_mode
+    };
+    Ok(updater::detect_app_version_info(portable_mode))
+}
+
+#[tauri::command]
+pub async fn check_for_updates(
+    state: State<'_, AppState>,
+    mirror_url: Option<String>,
+) -> Result<UpdateCheckResult, String> {
+    let (portable_mode, saved_mirror) = {
+        let db = state.db.lock().map_err(|_| "数据库锁异常".to_string())?;
+        let mirror = db
+            .get_system_settings()
+            .map(|s| s.update_mirror_url)
+            .unwrap_or_default();
+        (db.portable_mode, mirror)
+    };
+    let effective_mirror = mirror_url.unwrap_or(saved_mirror);
+    updater::check_for_updates_async(portable_mode, &effective_mirror).await
+}
+
+#[tauri::command]
+#[allow(clippy::too_many_arguments)]
+pub async fn download_update_package(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    download_url: String,
+    version: String,
+    channel: String,
+    file_name: String,
+    expected_sha256: String,
+    expected_size: Option<u64>,
+) -> Result<UpdateDownloadResult, String> {
+    let (data_dir, configured_mirror) = {
+        let db = state.db.lock().map_err(|_| "数据库锁异常".to_string())?;
+        let mirror = db
+            .get_system_settings()
+            .map(|s| s.update_mirror_url)
+            .unwrap_or_default();
+        (db.data_dir.clone(), mirror)
+    };
+    let cancel_flag = Arc::clone(&state.update_cancel_flag);
+    updater::download_update_package_async(
+        &app,
+        data_dir,
+        cancel_flag,
+        download_url,
+        version,
+        channel,
+        file_name,
+        expected_sha256,
+        expected_size.unwrap_or(0),
+        configured_mirror,
+    )
+    .await
+}
+
+#[tauri::command]
+pub fn cancel_update_download(state: State<'_, AppState>) -> Result<(), String> {
+    state.update_cancel_flag.store(true, Ordering::SeqCst);
+    Ok(())
+}
+
+#[tauri::command]
+pub async fn install_downloaded_update(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    file_path: String,
+    expected_sha256: String,
+    download_url: Option<String>,
+) -> Result<InstallUpdateResult, String> {
+    let db = Arc::clone(&state.db);
+    updater::install_downloaded_update_async(&app, db, file_path, expected_sha256, download_url)
+        .await
+}
+
+#[tauri::command]
+pub fn open_release_page(
+    state: State<'_, AppState>,
+    url: Option<String>,
+) -> Result<String, String> {
+    let configured_mirror = {
+        let db = state.db.lock().map_err(|_| "数据库锁异常".to_string())?;
+        db.get_system_settings()
+            .map(|s| s.update_mirror_url)
+            .unwrap_or_default()
+    };
+    updater::open_release_page_validated(url.as_deref().unwrap_or(""), &configured_mirror)
+}
+

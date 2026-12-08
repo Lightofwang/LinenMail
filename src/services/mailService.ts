@@ -4,6 +4,7 @@ import { getCurrentWebview } from '@tauri-apps/api/webview';
 import { formatEmailFullTime } from '../utils/dateFormat';
 import {
   AccountConfigInput,
+  AppVersionInfo,
   CacheStats,
   CardDavConfigInput,
   CardDavConfigState,
@@ -21,6 +22,7 @@ import {
   FilterRuleItem,
   FilterToastItem,
   ImapFolderItem,
+  InstallUpdateResult,
   LlmProfile,
   LoadOlderResult,
   ScheduledEmailItem,
@@ -32,6 +34,9 @@ import {
   TestConnectionResult,
   TranslationEngine,
   TranslationTargetLang,
+  UpdateCheckResult,
+  UpdateDownloadResult,
+  UpdateProgressEvent,
   UserProfile,
   WorkspaceSnapshot,
 } from '../types/mail';
@@ -1164,6 +1169,121 @@ export const mailService = {
     }
     return () => {
       for (const fn of unlisteners) fn();
+    };
+  },
+
+  async getAppVersionInfo(): Promise<AppVersionInfo> {
+    if (!isTauriRuntime()) {
+      return {
+        version: '1.0.1',
+        platform: 'web',
+        arch: 'browser',
+        channel: 'web-preview',
+        channelLabel: '网页预览模式',
+        portableMode: false,
+      };
+    }
+    return invoke<AppVersionInfo>('get_app_version_info');
+  },
+
+  async checkForUpdates(mirrorUrl?: string): Promise<UpdateCheckResult> {
+    if (!isTauriRuntime()) {
+      return {
+        hasUpdate: false,
+        currentVersion: '1.0.1',
+        latestVersion: '1.0.1',
+        publishedAt: '',
+        notes: '当前运行在网页预览环境，请在 Windows / macOS / Android 客户端中检查正式版本更新。',
+        channel: 'web-preview',
+        portableMode: false,
+        downloadUrl: '',
+        releasePageUrl: 'https://github.com/Lightofwang/LinenMail/releases/latest',
+        fileName: '',
+        sha256: '',
+        size: 0,
+        sourceUsed: 'github',
+        usedFallback: false,
+      };
+    }
+    return invoke<UpdateCheckResult>('check_for_updates', {
+      mirrorUrl: mirrorUrl !== undefined ? mirrorUrl : null,
+    });
+  },
+
+  async downloadUpdatePackage(params: {
+    downloadUrl: string;
+    version: string;
+    channel: string;
+    fileName: string;
+    expectedSha256: string;
+    expectedSize?: number;
+  }): Promise<UpdateDownloadResult> {
+    if (!isTauriRuntime()) {
+      throw new Error('在线下载与校验安装包仅支持在本地客户端环境中使用');
+    }
+    return invoke<UpdateDownloadResult>('download_update_package', {
+      downloadUrl: params.downloadUrl,
+      version: params.version,
+      channel: params.channel,
+      fileName: params.fileName,
+      expectedSha256: params.expectedSha256,
+      expectedSize: params.expectedSize ?? 0,
+    });
+  },
+
+  async cancelUpdateDownload(): Promise<void> {
+    if (!isTauriRuntime()) return;
+    await invoke('cancel_update_download');
+  },
+
+  async installDownloadedUpdate(params: {
+    filePath: string;
+    expectedSha256: string;
+    downloadUrl?: string;
+  }): Promise<InstallUpdateResult> {
+    if (!isTauriRuntime()) {
+      throw new Error('安装更新仅支持在本地客户端环境中使用');
+    }
+    return invoke<InstallUpdateResult>('install_downloaded_update', {
+      filePath: params.filePath,
+      expectedSha256: params.expectedSha256,
+      downloadUrl: params.downloadUrl ?? null,
+    });
+  },
+
+  async openReleasePage(url?: string): Promise<string> {
+    if (!isTauriRuntime()) {
+      const target =
+        url && url.startsWith('https://github.com/Lightofwang/LinenMail')
+          ? url
+          : 'https://github.com/Lightofwang/LinenMail/releases/latest';
+      return target;
+    }
+    const validatedUrl = await invoke<string>('open_release_page', {
+      url: url ?? null,
+    });
+    // On Android mobile runtime, open the backend-validated HTTPS link via an anchor element
+    if (isMobileNativeRuntime() && validatedUrl.startsWith('https://')) {
+      const link = document.createElement('a');
+      link.href = validatedUrl;
+      link.target = '_blank';
+      link.rel = 'noopener noreferrer';
+      document.body.appendChild(link);
+      link.click();
+      document.body.removeChild(link);
+    }
+    return validatedUrl;
+  },
+
+  async onUpdateProgress(
+    handler: (event: UpdateProgressEvent) => void
+  ): Promise<() => void> {
+    if (!isTauriRuntime()) return () => {};
+    const unlisten = await listen<UpdateProgressEvent>('linenmail://update-progress', (ev) => {
+      handler(ev.payload);
+    });
+    return () => {
+      unlisten();
     };
   },
 };

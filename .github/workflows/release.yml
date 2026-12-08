@@ -1,0 +1,69 @@
+name: Release LinenMail (Windows + macOS + Android)
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build-windows:
+    name: Build Windows x64
+    uses: ./.github/workflows/build-windows.yml
+
+  build-macos:
+    name: Build macOS Universal
+    uses: ./.github/workflows/build-macos.yml
+
+  build-android:
+    name: Build Android ARM64
+    uses: ./.github/workflows/build-android.yml
+    secrets: inherit
+
+  publish-release:
+    name: Generate Unified latest.json & Publish GitHub Release
+    needs: [build-windows, build-macos, build-android]
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - name: Resolve release version from Git tag
+        run: node scripts/sync-version.mjs
+
+      - name: Download all platform build artifacts
+        uses: actions/download-artifact@v4
+        with:
+          path: release-assets
+          merge-multiple: true
+
+      - name: List collected platform assets
+        run: ls -lh release-assets
+
+      - name: Generate unified multi-platform latest.json
+        run: node scripts/generate-latest-json.mjs --dir release-assets --out release-assets/latest.json --strict
+
+      - name: Upload unified latest.json artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: LinenMail-Release-Manifest
+          path: release-assets/latest.json
+          retention-days: 30
+
+      - name: Publish all platform assets & latest.json to GitHub Release (on v* tag)
+        if: startsWith(github.ref, 'refs/tags/v')
+        uses: softprops/action-gh-release@v2
+        with:
+          name: 素笺 LinenMail v${{ env.APP_VERSION }}
+          body_path: RELEASE_NOTES.md
+          files: release-assets/*
+          generate_release_notes: false
