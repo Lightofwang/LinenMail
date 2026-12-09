@@ -395,3 +395,74 @@ LinenMail 当前存在 **Windows NSIS 安装版**、**Windows 便携版 (`portab
 
 ### 5. 给施工 AI 的可直接复制指令
 > 请严格参照本规格书及仓库根目录 `GEMINI.md` 施工，完整 Prompt 见本次架构师对话输出《AI Studio 施工专用 Prompt》。
+
+
+---
+
+## 功能规格书：自动化发版更新日志与 `latest.json` 联动机制 (Auto Release Notes Spec)
+
+### 1. 现状根因定位（为什么 `v1.0.7` / `v1.0.8` / `v1.0.9` 的 Release 说明一模一样）
+1. **安装包本身是最新的（无构建复用问题）**：经查 `v1.0.7` (`637b58c`)、`v1.0.8` (`d9f9cd5`)、`v1.0.9` (`0ae3ec1`) 指向不同提交，各版本 `latest.json` 中多平台安装包的字节大小与 `sha256` 均各不相同。
+2. **Release 页面与自动更新弹窗正文停留在 `v1.0.7` 的根因**：
+   - `v1.0.7`（`637b58c`）在仓库根目录新增静态文件 `RELEASE_NOTES.md`，随后 `.github/workflows/release.yml:67-69` 改为固定读取 `body_path: RELEASE_NOTES.md` 且关闭了 `generate_release_notes: false`；
+   - `scripts/generate-latest-json.mjs:162-169` 同样固定读取根目录 `RELEASE_NOTES.md` 写入 `latest.json.notes`；
+   - 由于打新 tag（`v1.0.8`、`v1.0.9`）前未手动改写 `RELEASE_NOTES.md`，导致 GitHub Release 页面正文与客户端自动更新弹窗持续展示 `v1.0.7` 的旧文案。
+
+---
+
+### 2. 根治方案：手写优先 + Tag 区间 Git 历史自动生成（双通道统一输出）
+
+#### 一、新增脚本 `scripts/generate-release-notes.mjs`
+负责为每次发版生成唯一且准确的版本更新日志（支持传入 `--version <semver>`、`--tag <vX.Y.Z>`、`--notes-file RELEASE_NOTES.md`、`--out build-release-notes.md`、`--repo <owner/repo>`）：
+1. **模式 1 — 精确版本手写覆盖（最高优先级）**：
+   - 读取 `RELEASE_NOTES.md`，仅当文件中明确标注了与当前发布版本一致的版本标记（支持以下任一种格式，忽略大小写与前导 `v`）：
+     - 顶部注释标记：`<!-- version: 1.0.10 -->`
+     - Markdown 版本标题：`## v1.0.10` 或 `## 素笺 LinenMail v1.0.10`
+   - 确认匹配当前发版版本号时，直接采用 `RELEASE_NOTES.md` 内容（自动去除 `<!-- version: ... -->` 注释行），杜绝旧版本的静态文案被误用到新版本。
+2. **模式 2 — 自动按 Git Tag 区间生成结构化中文日志（默认自动兜底）**：
+   - 若 `RELEASE_NOTES.md` 不存在或标注的不是当前版本号，自动查询完整 Git 历史：
+     - 列出全部 `v*` tag 并按 **真实 SemVer 数值三元组**（严禁字典序！）排序，精准定位严格小于当前版本的最大 tag（例如发 `v1.0.10` 时自动定位到 `v1.0.9`；首次发版无上一 tag 时回退取最近 20 条非合并提交）。
+     - 执行 `git log <prevTag>..<currRef> --no-merges --pretty=format:%H%x1f%h%x1f%s` 获取区间内全部提交。
+     - **智能降噪过滤**：自动忽略纯看守文档/流水线噪音提交（如 `^docs\(guard\):`、`^chore\(release\):`、`^Merge `），避免把 `docs(guard): update supervisor report` 刷屏到面向用户的更新日志中。
+     - **Conventional Commits 分组排版**：
+       - `### ✨ 新增功能`（`feat`）
+       - `### 🐛 问题修复`（`fix`）
+       - `### 🎨 体验优化与重构`（`refactor`、`perf`、`style`）
+       - `### 📝 文档与工程维护`（其余有效提交如 `docs`、`chore`、`ci`、`build`）
+       - 保留简洁可读描述并在行尾附带短哈希 `(<shortHash>)`；若过滤后为空则回退展示未过滤的原始 commit（最多 10 条），保证正文永不为空。
+     - **统一附加固定尾注**：
+       - 固定追加「### 📦 安装包说明」（Windows NSIS / 便携版、macOS Universal、Android ARM64 说明）；
+       - 存在 `<prevTag>` 时末尾追加 GitHub 完整对比链接：`完整变更对比：https://github.com/<repo>/compare/<prevTag>...<currTag>`。
+
+#### 二、改造 `.github/workflows/release.yml`（避开 2 个高危 CI 坑）
+1. **必避大坑 1 — `actions/checkout@v4` 必须配置 `fetch-depth: 0`**：
+   - 默认 `fetch-depth: 1` 仅浅克隆 1 条提交，会导致查不到历史 tag 与区间 commit！必须在 `publish-release` job 的 `Checkout repository` 步骤显式添加 `fetch-depth: 0`。
+2. **必避大坑 2 — 生成的临时日志严禁放入 `release-assets/`**：
+   - 发布步骤使用 `files: release-assets/*`，若放进 `release-assets/` 会被误上传为 Release 下载附件！
+   - 必须输出到仓库根目录临时文件 `build-release-notes.md`（并加入 `.gitignore`），随后**同时喂给两个下游**：
+     - `node scripts/generate-release-notes.mjs --out build-release-notes.md`
+     - `node scripts/generate-latest-json.mjs --dir release-assets --out release-assets/latest.json --notes-file build-release-notes.md --strict`
+     - `softprops/action-gh-release@v2` 使用 `body_path: build-release-notes.md`（保持 `generate_release_notes: false` 避免重复拼接）。
+   - 确保 **GitHub Release 页面正文** 与 **客户端自动更新弹窗（`latest.json.notes`）** 100% 同步、每发一版自动更新！
+
+#### 三、更新 `RELEASE_NOTES.md` 版本标记
+- 在 `RELEASE_NOTES.md` 首行添加 `<!-- version: 1.0.7 -->`（明确标记现有文案归属 `v1.0.7`），并附加简短维护说明：日常发版无需修改该文件，CI 自动按 tag 区间生成日志；大版本如需手写精编公告，只需将首行改为对应 `<!-- version: x.y.z -->` 即可覆盖。
+
+---
+
+### 3. QA 排雷与边缘场景清单
+1. **跨平台安全调用 Git**：`scripts/generate-release-notes.mjs` 统一使用 `execFileSync('git', [...], { encoding: 'utf8' })`（避免 shell 注入与 Windows 引号转义问题），命令失败时优雅降级不中断发版。
+2. **SemVer 排序避坑**：解析 `vX.Y.Z` 数值三元组对比大小（防止字典序下 `v1.0.10 < v1.0.9`）。
+3. **`workflow_dispatch` 手动触发兼容**：非 `refs/tags/v*` 触发时，`currRef` 回退为 `HEAD`，选取仓库内最新 `v*` tag 作为基准对比生成预览日志，不崩溃退出。
+4. **零应用代码与零后端影响**：严禁修改 `src/` 与 `src-tauri/` 下的任何文件。
+
+---
+
+### 4. 改动文件范围
+- `scripts/generate-release-notes.mjs`（新增）
+- `.github/workflows/release.yml`（启用 `fetch-depth: 0` 并串联动态日志生成）
+- `RELEASE_NOTES.md`（补充 `<!-- version: 1.0.7 -->` 标记，防止继续误用于后续版本）
+- `.gitignore`（忽略临时生成的 `build-release-notes.md`）
+
+### 5. 给施工 AI 的可直接复制指令
+> 请严格参照本规格书及仓库根目录 `GEMINI.md` 施工，完整 Prompt 见本次架构师对话输出《AI Studio 施工专用 Prompt》。
