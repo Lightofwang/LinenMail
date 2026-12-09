@@ -11,7 +11,8 @@
 - [ ] **P0 - 安全边界加固**：确认 `aiClient.ts` 的 API 请求走 Rust 后端转发，确保解密后的 API Key 彻底不出 Rust 内存
 - [ ] **P0 - IMAP 多文件夹与状态机完善**：支持 Sent / Trash / Spam 双向同步，增加 `UIDVALIDITY` 变更检测与服务端彻底删除（Expunge）本地清理
 - [x] **P1 - 跨平台自动更新引擎与发布清单**：基于 Rust 原生 `updater.rs` + 多平台 `latest.json`（含 SHA-256 校验），适配 Windows NSIS / Windows 便携版 / macOS Ad-Hoc DMG / Android APK
-- [ ] **P1 - Windows 默认新邮件弹窗与过滤器差异化样式体系**：支持全局默认新邮件右下角提醒样式（可独立配置与测试），并与过滤规则的「跟随默认 / 专属覆盖 / 静默免打扰」三态模型联动
+- [x] **P1 - Windows 默认新邮件弹窗与过滤器差异化样式体系**：支持全局默认新邮件右下角提醒样式（可独立配置与测试），并与过滤规则的「跟随默认 / 专属覆盖 / 静默免打扰」三态模型联动
+- [ ] **P1 - 全端邮件回复体验重构**：PC 与移动端统一提供「回复 / 回复全部」进入完整写信页（含原邮件引用与抄送去重），修复手机端快捷回复联系人芯片高度异常暴涨与返回按钮竖排换行，升级自适应增高输入框与移动端折叠底栏
 - [ ] **P1 - 富文本 HTML 邮件安全渲染**：保留原始 HTML 字段，前端引入 `iframe sandbox` + 远程追踪像素默认拦截开关
 - [ ] **P1 - SQLite 并发与搜索优化**：确认开启 `WAL` 模式，引入 FTS5 全文检索索引提升万级邮件搜索速度
 - [ ] **P2 - README 产品介绍升级与真实脱敏截图体系**：基于脱敏演示数据生成桌面/移动端/弹窗样式真实截图至 `docs/screenshots/`，清理 `public/assets/aistudio/` 冗余调试图片并同步更新 `README.md`
@@ -195,6 +196,78 @@ LinenMail 当前存在 **Windows NSIS 安装版**、**Windows 便携版 (`portab
 
 ---
 
+## 功能规格书：全端邮件回复体验重构 (Reply UX Overhaul Spec)
+
+### 1. 现状根因定位（对照 PC / 手机端真实界面）
+1. **手机端快捷回复联系人芯片高度暴涨，挤压输入框仅剩 2 行**
+   - `src/index.css:180-192` 对移动端（`< 768px`）内所有未标注 `.linen-touch-compact` 的 `<button>` 强制设置了 `min-height: 44px; min-width: 44px`。
+   - `src/views/MainInboxView.tsx:2385-2403` 中快捷回复收件人芯片的 `×` 关闭按钮（`w-5 h-5`）与 `+ 恢复收件人` 按钮**漏加了 `linen-touch-compact`**（对比 `RecipientAutocompleteInput.tsx:184` 已正确加了 `linen-touch-compact`），导致 `×` 被撑成 `44×44px` 巨型方块、整行芯片高近 `50px`。
+   - 同时 `<textarea rows={2}>` 固定两行且不支持自动增高，底部操作栏按钮也各自占据 `44px`，整体压缩得无法舒适输入。
+2. **PC 端与移动端缺乏显式的“完整写信页回复”入口，体验割裂**
+   - `MainInboxView.tsx:1802-1846` 桌面阅读页顶栏只有「翻译邮件」和「转发」，**缺失「回复」与「回复全部」主操作按钮**。
+   - 底部快捷框左下角“展开完整信纸”按钮（`MainInboxView.tsx:2431-2451`）误用了 `attach_file`（回形针）图标，用户误以为是加附件而找不到完整回复入口；且跳转 `ComposeView` 时**未附带原邮件引用正文**。
+3. **移动端阅读页底部长期被大回复框占据 + 顶栏「返回」换行**
+   - 手机端底部常驻展开整个快捷回复框，阅读长邮件时下半屏始终被占用约 35% 高度。
+   - `MainInboxView.tsx:1645` 手机端顶栏「← 返回」缺少 `whitespace-nowrap shrink-0`，且右侧并排放置 6 个 `w-11`（264px）按钮，在 360px 窄屏上把「返回」挤成竖排两行。
+
+---
+
+### 2. 全端体验改造方案（纯前端重构，零后端 / SQLite 变更）
+
+#### 一、统一完整回复构造器 (`handleReplyMail`)
+在 `src/views/MainInboxView.tsx` 中新增与 `handleForwardMail` 对齐的 `handleReplyMail(mail, mode: 'reply' | 'reply-all', draftBody?: string)`：
+1. **主题防重复**：检查 `REPLY_SUBJECT_RE`，无前缀时自动添加 `回复：`（或保留已有 `Re:` / `回复：`）。
+2. **智能收件人 & 抄送计算（规避“回复给自己”边缘坑）**：
+   - 构造当前用户自有邮箱集合（全部 `accounts` 邮箱 + `userEmail`，统一小写）。
+   - `reply` 模式：正常收件箱邮件回复 `mail.email`；若是在「已发送 (`sent`)」文件夹回复自己发出的邮件，则从 `mail.recipient` 提取对方邮箱，避免回复给自己。
+   - `reply-all` 模式：解析 `mail.email`、`mail.recipient`、`mail.cc`（兼容 `"姓名 <addr@domain.com>"` 与逗号/分号分隔），去重并剔除用户自己的所有已绑定邮箱；主收件人放入 `recipients`，其余参与者放入 `cc`。
+3. **原邮件引用块与草稿无缝衔接**：
+   - 自动在回复正文下方拼接规范引用块（`\n\n---------- 原始邮件 ----------\n发件人：...\n时间：...\n主题：...\n\n<原邮件纯文本正文>`）。
+   - 若用户已在底部快捷框输入了一半内容（`draftBody`），无损保留在引用块最上方，跳转 `ComposeView` 后立即清空 `quickReply` 防止重复发送。
+
+#### 二、PC 桌面端（`>= md`）双模式回复体验
+1. **顶栏显式主入口**：在阅读页顶部工具栏「转发」按钮左侧新增：
+   - **「回复」** 主按钮（图标 `reply`，直接打开完整 `ComposeView`）；
+   - 当原邮件存在除自己与发件人外的其他收件人/抄送人时，同步显示 **「回复全部」**（图标 `reply_all`）。
+2. **右键菜单与快捷键增强**：
+   - 右键菜单保留「快捷回复 (`R`)」的同时新增「在完整信纸中回复 (`Shift + R`)」与「回复全部 (`A`)」（多参与者时）。
+3. **底部快捷回复区升级（保留给一句话秒回，不再憋屈）**：
+   - 收件人芯片严格单行紧凑（`linen-touch-compact`，高 ~26px）；
+   - `<textarea>` 支持 **自适应增高 (`auto-grow`)**：默认 2–3 行，随内容平滑扩展至最高 `180px`（约 7 行）后再滚动，清空或切换邮件时自动复位高度；
+   - 左下角替换误导性的回形针图标，明确放置 **「展开完整写信页」** 按钮（图标 `open_in_full`，带文字或清晰 tooltip），一键将当前已敲文字连同原邮件引用无缝带入完整 `ComposeView`。
+
+#### 三、手机端（`< md`）轻盈折叠底栏 + 紧凑芯片 + 顶栏修复
+1. **默认折叠底栏（把 ~90% 高度还给正文阅读）**：
+   - 未展开快捷回复时，详情页底部仅保留一条约 `52–56px` 高的紧凑动作条：左侧提供轻巧的「快速回复…」输入触发条，右侧提供「回复」（直达全屏 `ComposeView`）与「转发」图标/按钮（含 `pb-safe` 底部安全区适配）。
+2. **展开态紧凑快捷回复框**：
+   - 点击「快速回复…」后展开紧凑回复面板并自动聚焦 `textarea`；
+   - 顶部收件人行采用极简紧凑单行（总高度 `≤ 32px`）：收件人芯片的 `×` 按钮、`+ 恢复收件人` 以及右上角「展开全屏写信页 (`open_in_full`)」「收起 (`keyboard_arrow_down`)」均加上 `linen-touch-compact`，彻底杜绝 44px 膨胀；
+   - 中间 `<textarea>` 初始 `rows={3}` 并支持 `auto-grow` 自动增高至 5–6 行，软键盘弹出时保障输入框与发送按钮清晰可见。
+3. **全屏回复页体验**：点击「回复 / 回复全部」或快捷框右上角 `open_in_full` 后直接进入完整 `ComposeView`（收件人芯片已由 `RecipientAutocompleteInput.tsx:184` 的 `linen-touch-compact` 保证紧凑），提供大屏完整写作、加附件、加抄送、AI 润色与自动存草稿体验。
+4. **修复手机端详情顶栏「返回」竖排换行 (`MainInboxView.tsx:1640-1758`)**：
+   - 返回按钮添加 `whitespace-nowrap shrink-0`；
+   - 右侧常驻图标精简为 4 个最高频按钮（例如：回复 / 标星 / 删除 / `more_vert` 更多），将其余翻译、转发、归档等操作收敛于已有的 `more_vert` 底部操作菜单（确保 360px 窄屏顶栏宽松不换行）。
+
+---
+
+### 3. QA 排雷与边缘场景清单
+1. **状态复位与草稿防丢**：切换 `activeMail.id` 时同步清空 `quickReply`、重置 `textarea` 内联高度（`style.height = 'auto'`）并收起移动端快捷回复展开态；点击「展开完整信纸」后清空底部 `quickReply`。
+2. **定时器清理防内存泄漏**：将 `MainInboxView.tsx:789` 的裸 `setTimeout(() => setReplyToast(null), 2600)` 改为 `useRef<number | null>` 管理并在组件卸载时 `clearTimeout`。
+3. **极端邮箱头解析容错**：兼容空 `recipient` / `cc`、带中文显示名尖括号 `"张三 <a@b.com>"`、重复地址及大小写差异，严禁产生空字符串收件人芯片。
+4. **零后端破坏**：本次完全复用现有 `ComposePrefill`、`onForwardEmail`（或新增语义别名回调）与 `onSendQuickReply`，不修改 Rust 后端或 SQLite 结构。
+
+---
+
+### 4. 改动文件范围
+- `src/views/MainInboxView.tsx`（核心改动）
+- `src/views/ComposeView.tsx`（如有需微调移动端回复引用光标默认落在顶部，使打开完整回复页时输入光标直接停在引用块最上方第 1 行）
+- `src/App.tsx`（如需透传独立 `onReplyEmail` 回调或复用 `openCompose`）
+
+### 5. 给施工 AI 的可直接复制指令
+> 请严格参照本规格书及仓库根目录 `GEMINI.md` 施工，完整 Prompt 见本次架构师对话输出《AI Studio 施工专用 Prompt》。
+
+---
+
 ## 功能规格书：README 真实页面截图与文档展示升级 (README Screenshots Spec)
 
 ### 1. 核心避坑清单（4 大红线）
@@ -247,6 +320,78 @@ LinenMail 当前存在 **Windows NSIS 安装版**、**Windows 便携版 (`portab
    - **项目结构同步**：补全 `.github/workflows/release.yml`、`build-macos.yml`、`build-android.yml`、`src-tauri/src/updater.rs`、`src-tauri/src/carddav.rs` 等现有模块。
 
 ---
+
+### 5. 给施工 AI 的可直接复制指令
+> 请严格参照本规格书及仓库根目录 `GEMINI.md` 施工，完整 Prompt 见本次架构师对话输出《AI Studio 施工专用 Prompt》。
+
+---
+
+## 功能规格书：全端邮件回复体验重构 (Reply UX Overhaul Spec)
+
+### 1. 现状根因定位（对照 PC / 手机端真实界面）
+1. **手机端快捷回复联系人芯片高度暴涨，挤压输入框仅剩 2 行**
+   - `src/index.css:180-192` 对移动端（`< 768px`）内所有未标注 `.linen-touch-compact` 的 `<button>` 强制设置了 `min-height: 44px; min-width: 44px`。
+   - `src/views/MainInboxView.tsx:2385-2403` 中快捷回复收件人芯片的 `×` 关闭按钮（`w-5 h-5`）与 `+ 恢复收件人` 按钮**漏加了 `linen-touch-compact`**（对比 `RecipientAutocompleteInput.tsx:184` 已正确加了 `linen-touch-compact`），导致 `×` 被撑成 `44×44px` 巨型方块、整行芯片高近 `50px`。
+   - 同时 `<textarea rows={2}>` 固定两行且不支持自动增高，底部操作栏按钮也各自占据 `44px`，整体压缩得无法舒适输入。
+2. **PC 端与移动端缺乏显式的“完整写信页回复”入口，体验割裂**
+   - `MainInboxView.tsx:1802-1846` 桌面阅读页顶栏只有「翻译邮件」和「转发」，**缺失「回复」与「回复全部」主操作按钮**。
+   - 底部快捷框左下角“展开完整信纸”按钮（`MainInboxView.tsx:2431-2451`）误用了 `attach_file`（回形针）图标，用户误以为是加附件而找不到完整回复入口；且跳转 `ComposeView` 时**未附带原邮件引用正文**。
+3. **移动端阅读页底部长期被大回复框占据 + 顶栏「返回」换行**
+   - 手机端底部常驻展开整个快捷回复框，阅读长邮件时下半屏始终被占用约 35% 高度。
+   - `MainInboxView.tsx:1645` 手机端顶栏「← 返回」缺少 `whitespace-nowrap shrink-0`，且右侧并排放置 6 个 `w-11`（264px）按钮，在 360px 窄屏上把「返回」挤成竖排两行。
+
+---
+
+### 2. 全端体验改造方案（纯前端重构，零后端 / SQLite 变更）
+
+#### 一、统一完整回复构造器 (`handleReplyMail`)
+在 `src/views/MainInboxView.tsx` 中新增与 `handleForwardMail` 对齐的 `handleReplyMail(mail, mode: 'reply' | 'reply-all', draftBody?: string)`：
+1. **主题防重复**：检查 `REPLY_SUBJECT_RE`，无前缀时自动添加 `回复：`（或保留已有 `Re:` / `回复：`）。
+2. **智能收件人 & 抄送计算（规避“回复给自己”边缘坑）**：
+   - 构造当前用户自有邮箱集合（全部 `accounts` 邮箱 + `userEmail`，统一小写）。
+   - `reply` 模式：正常收件箱邮件回复 `mail.email`；若是在「已发送 (`sent`)」文件夹回复自己发出的邮件，则从 `mail.recipient` 提取对方邮箱，避免回复给自己。
+   - `reply-all` 模式：解析 `mail.email`、`mail.recipient`、`mail.cc`（兼容 `"姓名 <addr@domain.com>"` 与逗号/分号分隔），去重并剔除用户自己的所有已绑定邮箱；主收件人放入 `recipients`，其余参与者放入 `cc`。
+3. **原邮件引用块与草稿无缝衔接**：
+   - 自动在回复正文下方拼接规范引用块（`\n\n---------- 原始邮件 ----------\n发件人：...\n时间：...\n主题：...\n\n<原邮件纯文本正文>`）。
+   - 若用户已在底部快捷框输入了一半内容（`draftBody`），无损保留在引用块最上方，跳转 `ComposeView` 后立即清空 `quickReply` 防止重复发送。
+
+#### 二、PC 桌面端（`>= md`）双模式回复体验
+1. **顶栏显式主入口**：在阅读页顶部工具栏「转发」按钮左侧新增：
+   - **「回复」** 主按钮（图标 `reply`，直接打开完整 `ComposeView`）；
+   - 当原邮件存在除自己与发件人外的其他收件人/抄送人时，同步显示 **「回复全部」**（图标 `reply_all`）。
+2. **右键菜单与快捷键增强**：
+   - 右键菜单保留「快捷回复 (`R`)」的同时新增「在完整信纸中回复 (`Shift + R`)」与「回复全部 (`A`)」（多参与者时）。
+3. **底部快捷回复区升级（保留给一句话秒回，不再憋屈）**：
+   - 收件人芯片严格单行紧凑（`linen-touch-compact`，高 ~26px）；
+   - `<textarea>` 支持 **自适应增高 (`auto-grow`)**：默认 2–3 行，随内容平滑扩展至最高 `180px`（约 7 行）后再滚动，清空或切换邮件时自动复位高度；
+   - 左下角替换误导性的回形针图标，明确放置 **「展开完整写信页」** 按钮（图标 `open_in_full`，带文字或清晰 tooltip），一键将当前已敲文字连同原邮件引用无缝带入完整 `ComposeView`。
+
+#### 三、手机端（`< md`）轻盈折叠底栏 + 紧凑芯片 + 顶栏修复
+1. **默认折叠底栏（把 ~90% 高度还给正文阅读）**：
+   - 未展开快捷回复时，详情页底部仅保留一条约 `52–56px` 高的紧凑动作条：左侧提供轻巧的「快速回复…」输入触发条，右侧提供「回复」（直达全屏 `ComposeView`）与「转发」图标/按钮（含 `pb-safe` 底部安全区适配）。
+2. **展开态紧凑快捷回复框**：
+   - 点击「快速回复…」后展开紧凑回复面板并自动聚焦 `textarea`；
+   - 顶部收件人行采用极简紧凑单行（总高度 `≤ 32px`）：收件人芯片的 `×` 按钮、`+ 恢复收件人` 以及右上角「展开全屏写信页 (`open_in_full`)」「收起 (`keyboard_arrow_down`)」均加上 `linen-touch-compact`，彻底杜绝 44px 膨胀；
+   - 中间 `<textarea>` 初始 `rows={3}` 并支持 `auto-grow` 自动增高至 5–6 行，软键盘弹出时保障输入框与发送按钮清晰可见。
+3. **全屏回复页体验**：点击「回复 / 回复全部」或快捷框右上角 `open_in_full` 后直接进入完整 `ComposeView`（收件人芯片已由 `RecipientAutocompleteInput.tsx:184` 的 `linen-touch-compact` 保证紧凑），提供大屏完整写作、加附件、加抄送、AI 润色与自动存草稿体验。
+4. **修复手机端详情顶栏「返回」竖排换行 (`MainInboxView.tsx:1640-1758`)**：
+   - 返回按钮添加 `whitespace-nowrap shrink-0`；
+   - 右侧常驻图标精简为 4 个最高频按钮（例如：回复 / 标星 / 删除 / `more_vert` 更多），将其余翻译、转发、归档等操作收敛于已有的 `more_vert` 底部操作菜单（确保 360px 窄屏顶栏宽松不换行）。
+
+---
+
+### 3. QA 排雷与边缘场景清单
+1. **状态复位与草稿防丢**：切换 `activeMail.id` 时同步清空 `quickReply`、重置 `textarea` 内联高度（`style.height = 'auto'`）并收起移动端快捷回复展开态；点击「展开完整信纸」后清空底部 `quickReply`。
+2. **定时器清理防内存泄漏**：将 `MainInboxView.tsx:789` 的裸 `setTimeout(() => setReplyToast(null), 2600)` 改为 `useRef<number | null>` 管理并在组件卸载时 `clearTimeout`。
+3. **极端邮箱头解析容错**：兼容空 `recipient` / `cc`、带中文显示名尖括号 `"张三 <a@b.com>"`、重复地址及大小写差异，严禁产生空字符串收件人芯片。
+4. **零后端破坏**：本次完全复用现有 `ComposePrefill`、`onForwardEmail`（或新增语义别名回调）与 `onSendQuickReply`，不修改 Rust 后端或 SQLite 结构。
+
+---
+
+### 4. 改动文件范围
+- `src/views/MainInboxView.tsx`（核心改动）
+- `src/views/ComposeView.tsx`（如有需微调移动端回复引用光标默认落在顶部，使打开完整回复页时输入光标直接停在引用块最上方第 1 行）
+- `src/App.tsx`（如需透传独立 `onReplyEmail` 回调或复用 `openCompose`）
 
 ### 5. 给施工 AI 的可直接复制指令
 > 请严格参照本规格书及仓库根目录 `GEMINI.md` 施工，完整 Prompt 见本次架构师对话输出《AI Studio 施工专用 Prompt》。
