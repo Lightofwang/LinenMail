@@ -1,56 +1,94 @@
-# LinenMail 架构与代码验收报告 (REVIEW_REPORT)
+# LinenMail 架构与代码验收报告
 
-## 1. 审查元数据
-- **审查时间**：2026-12-09 09:57 (UTC+8)
-- **审查视角**：首席架构师 & 深度排雷官 (Supervisor & QA)
-- **审查范围**：
-  - `9d3e745` — `feat(notifications): add default notification style and color settings`（9 个变更文件，对应 `docs/ROADMAP.md` 默认新邮件弹窗与过滤器差异化提醒规格书）
-  - 顺带核查前序布局提交：`d9f9cd5` — `refactor(ui): fix layout overflow in settings views`
-- **验收结论**：**[PASS]**
+## 审查元数据
 
-> **总体评价**：提交 `9d3e745` 完整实现了「Layer 1 全局开关/夜间免打扰 + Layer 2 全局默认新邮件弹窗样式与独立测试 + Layer 3 过滤规则三态样式与防挤出排序」。前后端类型检查、生产构建、`cargo check` 与新增单元测试全部一次性通过，未引入任何 `.unwrap()` / `.expect()` 或数据库破坏性变更，准予合入。
+- **验收模式**：模式 B（架构师 + Bug 猎人双视角验收）
+- **审查日期**：2026-12-09
+- **审查对象**：`7bdc4bc` — `docs: add application screenshots and update README overview`（10 files changed, +744 / -46）
+- **当前远程 HEAD**：`474704c`（`docs(guard): add reply UX overhaul spec for mobile and desktop`；注：AI Studio 尚未针对该新需求提交业务代码，本轮验收针对最新未验收的代码提交 `7bdc4bc`）
+- **验收结论**：`**[REJECT]**`（应用主逻辑、5 张脱敏截图与 `README.md` 质量优秀，但存在 1 项 Windows 平台脚本直接崩溃 Bug 与 1 项 3.55 MB 历史冗余图片漏清理导致安装包污染，需轻量修复后复检）
 
 ---
 
-## 2. 编译、单元测试与产物验证结果
+## 一、编译、静态检查与产物验证
 
-| 检查项 | 执行环境 / 命令 | 结果 | 耗时 | 关键输出 / 告警摘要 |
-| --- | --- | --- | --- | --- |
-| TypeScript 类型检查 | `fnm use 22.21.1` → `npm run lint` (`tsc --noEmit`) | **PASS** (exit 0) | 5.73s | 0 错误 |
-| 前端生产构建 | `fnm use 22.21.1` → `npm run build` | **PASS** (exit 0) | 6.05s | Vite built in 735ms；`dist/index.html` (1.58 kB)、`dist/assets/index-DRzl3ubj.css` (96.34 kB)、`dist/assets/index-Co2GRA-4.js` (985.95 kB) |
-| Rust 后端检查 | `cargo check --manifest-path src-tauri/Cargo.toml` | **PASS** (exit 0) | 22.51s | 检查 `linenmail v1.0.1` 通过；仅 3 条既有非阻塞 warning（`src-tauri/src/lib.rs:174`、`src-tauri/src/mail_protocol.rs:3024`、`src-tauri/src/db.rs:21`） |
-| Rust 单元测试 | `cargo test --manifest-path src-tauri/Cargo.toml commands::tests` | **PASS** (exit 0) | 36.45s | `3 passed; 0 failed`：`test_resolve_notify_value_fallback_chain`、`test_select_top_incoming_notifications_keeps_latest_within_same_tier`、`test_select_top_incoming_notifications_preserves_urgent_over_normal` |
-| 生产打包核查 | 检查 `dist/assets/` | **PASS（附建议）** | — | `DIST_DEMO_LEAK=false`（`demoFixtures` 未打入生产 JS）；`DIST_AISTUDIO_EXISTS=True`（历史调试图待 README 截图任务一并清理） |
+| 检查项 | 执行环境 / 命令 | 结果 | 关键实测数据 |
+| --- | --- | --- | --- |
+| 前端 TypeScript 类型与静态检查 | Node `v22.21.1` / `npm run lint` | **PASS** | 退出码 `0`，耗时 `5.51s`，0 错误 |
+| 前端生产构建 | Node `v22.21.1` / `npm run build` | **PASS** | 退出码 `0`，耗时 `6.41s`（Vite built in `872ms`；`dist/assets/index-wM4VXSZ1.js` `986.07 kB`） |
+| Rust 后端编译检查 | `cargo check --manifest-path src-tauri/Cargo.toml` | **PASS** | 退出码 `0`，耗时 `13.00s`（仅 3 条既有非阻塞 warning，本次提交未改动 Rust 代码） |
+| 生产包演示数据隔离检查 | 检索 `dist/assets/*.js` | **PASS** | `DIST_DEMO_LEAK=false`（`demoFixtures.ts` 与 `DemoToastShowcase.tsx` 已被完全 tree-shake 剔除） |
+| 历史冗余静态资源清理检查 | 核查 `public/assets/aistudio/` 与 `dist/assets/aistudio/` | **FAIL** | `REF_COUNT=0`，但目录内仍有 **36 个文件（3,724,991 字节 ≈ 3.55 MB）** 未删除，且 `DIST_AISTUDIO_EXISTS=True` |
+| 截屏脚本 Windows Node 22 兼容性复现 | Node `v22.21.1` 复现 `spawn(vite.cmd, ...)` | **FAIL** | 同步抛出 `SYNC_ERR: EINVAL spawn EINVAL` |
 
----
+### 截图与 README 人工目视审查
 
-## 3. 架构红线 & 运行时 Bug 猎杀清单复查
-
-### 一、架构红线（Architect 视角）
-1. **凭证零泄露红线**：**PASS** — 本次未触碰任何凭证加解密或 AI 请求链路。
-2. **数据库与便携模式兼容红线**：**PASS**
-   - `SystemSettingsState`（`src-tauri/src/models.rs:290-293`）新增 `default_notify_color` 与 `default_notify_style`，均带 `#[serde(default = ...)]` 并存于既有 `kv_store` JSON，零改表且 100% 向后兼容老版本 `linenmail.db` 与 `portable.flag` 便携模式。
-   - 过滤规则三态复用 `filter_rules` 已有列（`notify_enabled`、`notify_color`、`notify_style`）。
-
-### 二、运行时 Bug 猎杀清单（QA 排雷视角）
-1. **前后端 IPC 契约一致性**：**PASS** — `src-tauri/src/models.rs`、`commands.rs` 与 `src/types/mail.ts`、`src/data/productionDefaults.ts`、`src/views/SystemSettingsView.tsx` 的 `camelCase` 字段名及 `Option<T>` / `null` 约束完全匹配。
-2. **Rust 零 Panic 红线**：**PASS** — 扫描 `9d3e745` 新增及修改的 Rust 代码，`.unwrap()` / `.expect()` 命中数为 **0**，全部通过安全组合子与错误传播处理。
-3. **异步竞态与内存泄漏**：**PASS**
-   - `SystemSettingsView.tsx:166-282` 新增的 `ruleToastTimerRef`、`defaultToastTimerRef`、`rulePreviewTimerRef` 均在组件卸载时清理并配合 `isMountedRef` 守卫。
-   - `handleTestDefaultToast`（`SystemSettingsView.tsx`）在触发 `sendTestNotification` 前先 `await mailService.saveSystemSettings(...)`，消除了设置刚切换后测试仍读到旧配置的竞态。
-4. **极端邮件与多规则优先级边界**：**PASS**
-   - `db.rs:1950-2016` 多规则命中支持「静默优先（`notify_enabled == Some(false)`） > 专属样式（`urgent > wax-seal > letterpress > minimal`） > 跟随默认」。
-   - `commands.rs:1534-1580` 批量同步超过 3 条通知时，通过 `select_top_incoming_notifications` 优先保留高优先级过滤器提醒（`urgent` / `wax-seal` 等），同级保留最新到达邮件。
+- 已逐张目视检查 `docs/screenshots/` 全部 5 张图片：
+  - `docs/screenshots/desktop-inbox.png`（173 KB）— 暖纸张三栏主界面，排版清晰，脱敏数据完整。
+  - `docs/screenshots/desktop-compose-ai.png`（91 KB）— 写信编辑 + AI 润色入口，布局干净。
+  - `docs/screenshots/desktop-toast-styles.png`（122 KB）— 4 款纸感桌面弹窗集中展示，视觉质感出色。
+  - `docs/screenshots/desktop-settings.png`（132 KB）— 系统设置工作台，准确展示全局默认弹窗与过滤规则三态联动。
+  - `docs/screenshots/mobile-inbox.png`（143 KB）— 390×844 移动端窄屏收件箱与底部导航，清晰度良好。
+- 5 张图均满足单张 ≤ 500 KB、无真实账号/密码/API Key 泄露、`README.md` 全部使用相对路径 `./docs/screenshots/...` 且已将旧的 `native-tls` 描述同步更新为 `rustls`。
 
 ---
 
-## 4. 分级问题汇总
+## 二、架构红线与运行时 Bug 猎杀核查
+
+### 1. 架构红线审查
+- **红线 1（SQLite 表结构兼容性）**：**PASS**（本次提交未修改 `src-tauri/src/db.rs` 或数据库 Schema）。
+- **红线 2（前端职责边界与安全隔离）**：**PASS**（`src/App.tsx` 中 `?demoView=` 逻辑严格限定在 `import.meta.env.DEV && !mailService.isDesktop()` 内，动态 `import()` 隔离，跳过 `localStorage` 持久化，且未触碰任何真实凭证逻辑）。
+
+### 2. 运行时 Bug 猎杀清单
+- **清单 1（Rust Panic 零容忍）**：**PASS**（无 Rust 代码改动）。
+- **清单 2（异步状态与前端竞态）**：**PASS**（`src/App.tsx` 动态加载 `DemoToastShowcase` 与 `demoFixtures` 均带有 `cancelled` 卸载守卫与 `.catch()` 兜底 `setWebStorageReady(true)`）。
+- **清单 3（数据一致性与类型对齐）**：**PASS**（`src/data/demoFixtures.ts` 新增的 `DEMO_COMPOSE_PREFILL` 与 `FilterRuleItem` 新字段对齐）。
+- **清单 4（跨平台构建产物与脚本健壮性）**：**FAIL**（见下方缺陷 #1 与 #2）。
+
+---
+
+## 三、分级问题清单
 
 ### `[严重/闪退级]`
-- 无。
 
-### `[逻辑/体验级]`（非阻断）
-1. **`incoming_notification_priority` 未参考全局默认样式权重**（`src-tauri/src/commands.rs:1534-1560`）：当前仅根据规则自身 `n.notify_style` 计分；若人工改库构造“只填 `notify_color`、不填 `notify_style`，且全局默认样式恰好为 `urgent`”的罕见配置，会按普通自定义规则计分（优先级 `3` 而非 `5`）。当前前端 UI 选中专属样式时双字段齐写，不影响正常使用。
+1. **`scripts/capture-screenshots.mjs` 在 Windows（Node.js 20.12.2+ / 22+）直接执行必抛 `Error: spawn EINVAL` 崩溃**
+   - **位置**：`scripts/capture-screenshots.mjs:243-258`、`scripts/capture-screenshots.mjs:287-293`
+   - **根因**：受 Node.js CVE-2024-27980 安全修复影响，在 Windows 上直接对 `.cmd`（`node_modules/.bin/vite.cmd` 或 `npx.cmd`）调用 `child_process.spawn()` 且未传 `shell: true` 时会直接同步抛出 `Error: spawn EINVAL`（已在本机 Node `v22.21.1` 实测复现：`SYNC_ERR: EINVAL spawn EINVAL`）。而 `README.md:159` 与 `183` 明确要求在 Windows + Node.js 22+ 环境下运行 `node scripts/capture-screenshots.mjs`，导致新交付的自动化截屏工具在项目主力平台上开箱即崩。
+   - **修复方案**：
+     - 优先直接通过 Node 自身启动 Vite 入口脚本，避免依赖 `.cmd` 和 `shell: true`：
+       ```js
+       const viteJsEntry = path.join(ROOT_DIR, 'node_modules', 'vite', 'bin', 'vite.js');
+       const useLocalVite = fs.existsSync(viteJsEntry);
+       const viteCmd = useLocalVite ? process.execPath : process.platform === 'win32' ? 'npx.cmd' : 'npx';
+       const viteArgs = useLocalVite
+         ? [viteJsEntry, '--port', String(PORT), '--strictPort', '--host', '127.0.0.1', '--bypass-lock']
+         : ['vite', '--port', String(PORT), '--strictPort', '--host', '127.0.0.1', '--bypass-lock'];
+       const viteProc = spawn(viteCmd, viteArgs, {
+         cwd: ROOT_DIR,
+         stdio: ['ignore', 'pipe', 'pipe'],
+         shell: !useLocalVite && process.platform === 'win32',
+         env: { ...process.env, BROWSER: 'none' },
+       });
+       ```
+     - 直接以 `process.execPath` 启动 `vite.js` 后，不仅彻底规避 Windows `EINVAL` 报错，同时 `finally` 中的 `viteProc.kill()` 也能直接终止 Vite Node 进程而不留下孤儿进程；为兜底 `npx.cmd` 分支，也建议监听 `viteProc.on('error', ...)` 防止未捕获异常中断 `finally` 清理。
 
-### `[架构建议]`（非阻断）
-1. **清理 `public/assets/aistudio/` 历史调试图片**：`d9f9cd5` 新增的 `public/assets/aistudio/image_c875d907.png` 与既有调试截图目前仍随 `public/` 复制进 `dist/assets/aistudio/`，建议按 `docs/ROADMAP.md` 中已规划的《README 真实页面截图与文档展示升级》任务一并清理。
+### `[逻辑/体验级]`
+
+2. **规格漏项：`public/assets/aistudio/` 下的 36 张历史未引用图片（约 3.55 MB）未清理，持续污染打包产物**
+   - **位置**：`public/assets/aistudio/`（共 36 个 `.png` / `.jpg` 等历史设计调试文件，总计 `3,724,991` 字节）
+   - **现象与影响**：全仓库在 `src/`、`index.html`、`README.md` 中对 `aistudio` 的引用数为 `0`，但该目录未被删除。由于文件位于 `public/` 目录下，Vite 在 `npm run build` 时会无条件原样复制到 `dist/assets/aistudio/`（实测 `DIST_AISTUDIO_EXISTS=True`），导致 Windows 安装包、便携版、macOS DMG 与 Android APK 全部平白多打包约 3.55 MB 无用资源。
+   - **修复方案**：删除 `public/assets/aistudio/` 整个目录，重新执行 `npm run build` 确认 `dist/assets/aistudio` 不再存在。
+
+### `[架构建议]`
+
+3. **`scripts/capture-screenshots.mjs` 系统浏览器降级路径的移动端视口说明**
+   - **位置**：`scripts/capture-screenshots.mjs:210-229`
+   - **说明**：`captureWithSystemChrome` 在无 Playwright 环境下降级调用 Chrome/Edge `--headless=new` 时，针对 `mobile-inbox.png` 仅设置了 `--window-size=390,844` 与 `--force-device-scale-factor=2`，未附加移动设备 User-Agent（`--user-agent=...`）。虽然当前 LinenMail 移动端布局主要依赖 CSS 断点与视口宽度，不会影响渲染，但建议在 `shot.isMobile` 时补上标准移动端 UA 参数，保证降级路径与 Playwright 截图行为高度一致。
+
+---
+
+## 四、复检通过条件
+
+1. 修复 `scripts/capture-screenshots.mjs` 的 Windows Node 22+ `spawn` 启动逻辑，确保在 Windows PowerShell + Node 22 环境下运行 `node scripts/capture-screenshots.mjs` 不再报 `EINVAL` 且退出时无残留 Vite 进程。
+2. 删除零引用的 `public/assets/aistudio/` 目录，确保 `npm run build` 产物中不再生成 `dist/assets/aistudio/`。
+3. 保持 `npm run lint`、`npm run build` 与 `cargo check` 全绿，且不引入新的非必要改动。
