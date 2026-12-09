@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { type ComponentType, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { AppHeader } from './components/AppHeader';
 import { DesktopTitleBar, isDesktopFramelessEnv } from './components/DesktopTitleBar';
 import { MobileBottomNav } from './components/MobileBottomNav';
@@ -119,10 +119,40 @@ function loadInitialWorkspaceState(): { state: PersistedState; hasSavedWebState:
   return { state: empty, hasSavedWebState: false };
 }
 
+type DevDemoViewMode = 'inbox' | 'compose' | 'settings' | 'toast-showcase';
+
+function getDevDemoParams(): { view: DevDemoViewMode; section: string | null } | null {
+  if (!import.meta.env.DEV || mailService.isDesktop()) return null;
+  if (typeof window === 'undefined') return null;
+  const params = new URLSearchParams(window.location.search);
+  const view = params.get('demoView');
+  if (
+    view === 'inbox' ||
+    view === 'compose' ||
+    view === 'settings' ||
+    view === 'toast-showcase'
+  ) {
+    const rawSection = params.get('section')?.trim() || null;
+    return { view, section: rawSection };
+  }
+  return null;
+}
+
 export default function App() {
-  const { state: initial, hasSavedWebState } = useMemo(() => loadInitialWorkspaceState(), []);
+  const devDemoParams = useMemo(() => getDevDemoParams(), []);
+  const isDevDemoMode = Boolean(import.meta.env.DEV && devDemoParams);
+  const { state: initial, hasSavedWebState } = useMemo(
+    () =>
+      isDevDemoMode
+        ? { state: createEmptyWorkspaceState(), hasSavedWebState: false }
+        : loadInitialWorkspaceState(),
+    [isDevDemoMode]
+  );
   const [webStorageReady, setWebStorageReady] = useState<boolean>(
-    () => mailService.isDesktop() || hasSavedWebState || !import.meta.env.DEV
+    () => mailService.isDesktop() || (!isDevDemoMode && hasSavedWebState) || !import.meta.env.DEV
+  );
+  const [DevToastShowcaseComp, setDevToastShowcaseComp] = useState<ComponentType | null>(
+    null
   );
 
   const [emails, setEmails] = useState<EmailItem[]>(initial.emails);
@@ -303,13 +333,32 @@ export default function App() {
   }, [refreshFromSqlite]);
 
   // Dev-only browser preview: hydrate demo fixtures exclusively during `vite dev` outside Tauri.
+  // Also handles `?demoView=inbox|compose|settings|toast-showcase` for reproducible screenshots.
   // In production builds (`npm run build` / Tauri releases), `import.meta.env.DEV` is statically false
-  // so demoFixtures.ts is completely tree-shaken out of the packaged bundle.
+  // so demoFixtures.ts and DemoToastShowcase.tsx are completely tree-shaken out of the packaged bundle.
   useEffect(() => {
-    if (!import.meta.env.DEV || mailService.isDesktop() || hasSavedWebState) return;
+    if (!import.meta.env.DEV || mailService.isDesktop()) return;
+    if (!isDevDemoMode && hasSavedWebState) return;
     let cancelled = false;
+
+    if (devDemoParams?.view === 'toast-showcase') {
+      void import('./components/DemoToastShowcase')
+        .then(({ DemoToastShowcase }) => {
+          if (!cancelled) {
+            setDevToastShowcaseComp(() => DemoToastShowcase);
+            setWebStorageReady(true);
+          }
+        })
+        .catch(() => {
+          if (!cancelled) setWebStorageReady(true);
+        });
+      return () => {
+        cancelled = true;
+      };
+    }
+
     void import('./data/demoFixtures')
-      .then(({ createDemoWorkspaceState }) => {
+      .then(({ createDemoWorkspaceState, DEMO_COMPOSE_PREFILL }) => {
         if (cancelled) return;
         const demo = createDemoWorkspaceState();
         setEmails(demo.emails);
@@ -322,6 +371,18 @@ export default function App() {
         setProfile(demo.profile);
         setSystemSettings(demo.systemSettings);
         setActiveEmailId(demo.emails[0]?.id || '');
+
+        if (devDemoParams?.view === 'inbox') {
+          setActiveRoute('inbox');
+          setActiveFolder('inbox');
+          setMobileDetailOpen(false);
+        } else if (devDemoParams?.view === 'compose') {
+          setComposePrefill(DEMO_COMPOSE_PREFILL);
+          setActiveRoute('compose');
+        } else if (devDemoParams?.view === 'settings') {
+          setSettingsInitialSection(devDemoParams.section);
+          setActiveRoute('system-settings');
+        }
         setWebStorageReady(true);
       })
       .catch(() => {
@@ -330,11 +391,11 @@ export default function App() {
     return () => {
       cancelled = true;
     };
-  }, [hasSavedWebState]);
+  }, [hasSavedWebState, isDevDemoMode, devDemoParams]);
 
-  // Persist workspace state to localStorage when in web preview mode
+  // Persist workspace state to localStorage when in web preview mode (skip during ?demoView= snapshots)
   useEffect(() => {
-    if (mailService.isDesktop() || !webStorageReady) return;
+    if (mailService.isDesktop() || !webStorageReady || isDevDemoMode) return;
     try {
       const payload: PersistedState = {
         emails,
@@ -1608,6 +1669,13 @@ export default function App() {
       </div>
     </div>
   ) : null;
+
+  if (import.meta.env.DEV && devDemoParams?.view === 'toast-showcase') {
+    if (!DevToastShowcaseComp) {
+      return <div className="min-h-[100dvh] w-full bg-light-surface" />;
+    }
+    return <DevToastShowcaseComp />;
+  }
 
   if (activeRoute === 'compose') {
     const prefillAccountId =

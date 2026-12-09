@@ -317,9 +317,129 @@ export const DEMO_CONTACTS: ContactItem[] = [
 ];
 
 export const DEMO_SMART_FOLDERS: SmartFolderItem[] = [];
-export const DEMO_LABELS: LabelItem[] = [];
-export const DEMO_FILTERS: FilterRuleItem[] = [];
-export const DEMO_LLM_PROFILES: LlmProfile[] = [];
+
+export const DEMO_LABELS: LabelItem[] = [
+  { id: 'lbl-demo-1', name: '设计评审', dotClass: 'bg-light-primary', count: 2 },
+  { id: 'lbl-demo-2', name: '工程研发', dotClass: 'bg-light-secondary', count: 1 },
+  { id: 'lbl-demo-3', name: '品牌合作', dotClass: 'bg-purple-600', count: 2 },
+  { id: 'lbl-demo-4', name: '财务票据', dotClass: 'bg-amber-500', count: 1 },
+  { id: 'lbl-demo-5', name: '精选订阅', dotClass: 'bg-emerald-600', count: 1 },
+];
+
+export const DEMO_FILTERS: FilterRuleItem[] = [
+  {
+    id: 'flt-demo-1',
+    name: '核心研发急件',
+    condition: '发件人包含 "nexuslab.io" 或 主题包含 "性能"',
+    action: '添加标签「工程研发」、星标重点标记、右下角弹出专属「朱砂急件 · 急件封条」提醒',
+    hits: 14,
+    enabled: true,
+    logic: 'OR',
+    conditions: [
+      { field: '发件人', op: '包含', value: 'nexuslab.io' },
+      { field: '主题', op: '包含', value: '性能' },
+    ],
+    hasAttachment: false,
+    actionTag: '工程研发',
+    actionFolder: null,
+    actionFolderName: null,
+    actionArchive: false,
+    actionMarkRead: false,
+    actionStar: true,
+    notifyEnabled: true,
+    notifyColor: 'crimson',
+    notifyStyle: 'urgent',
+  },
+  {
+    id: 'flt-demo-2',
+    name: '设计终稿评审',
+    condition: '发件人包含 "atelier.cn" 且包含附件',
+    action: '添加标签「设计评审」',
+    hits: 9,
+    enabled: true,
+    logic: 'AND',
+    conditions: [{ field: '发件人', op: '包含', value: 'atelier.cn' }],
+    hasAttachment: true,
+    actionTag: '设计评审',
+    actionFolder: null,
+    actionFolderName: null,
+    actionArchive: false,
+    actionMarkRead: false,
+    actionStar: false,
+    notifyEnabled: true,
+    notifyColor: null,
+    notifyStyle: null,
+  },
+  {
+    id: 'flt-demo-3',
+    name: '周刊订阅静默归档',
+    condition: '发件人包含 "zhibai.press"',
+    action: '添加标签「精选订阅」、静默免打扰（不弹右下角提醒）',
+    hits: 28,
+    enabled: true,
+    logic: 'OR',
+    conditions: [{ field: '发件人', op: '包含', value: 'zhibai.press' }],
+    hasAttachment: false,
+    actionTag: '精选订阅',
+    actionFolder: null,
+    actionFolderName: null,
+    actionArchive: false,
+    actionMarkRead: false,
+    actionStar: false,
+    notifyEnabled: false,
+    notifyColor: null,
+    notifyStyle: null,
+  },
+];
+
+export const DEMO_LLM_PROFILES: LlmProfile[] = [
+  {
+    id: 'llm-demo-1',
+    name: 'DeepSeek V3 · 个人工作区',
+    baseUrl: 'https://api.deepseek.com/v1',
+    apiKey: '',
+    hasApiKey: true,
+    apiFormat: 'openai',
+    model: 'deepseek-chat',
+    temperature: 0.3,
+    active: true,
+    enableTranslate: true,
+    enablePolish: true,
+  },
+  {
+    id: 'llm-demo-2',
+    name: 'Claude Sonnet · Anthropic',
+    baseUrl: 'https://api.anthropic.com/v1',
+    apiKey: '',
+    hasApiKey: true,
+    apiFormat: 'anthropic',
+    model: 'claude-sonnet-4-20250514',
+    temperature: 0.3,
+    active: false,
+    enableTranslate: true,
+    enablePolish: true,
+  },
+];
+
+export const DEMO_COMPOSE_PREFILL = {
+  recipients: ['lin.chenxi@atelier.cn', 'siyuan.chen@nexuslab.io'],
+  cc: 'wanqing.su@monocle-studio.cn',
+  subject: '回复：Q4 设计系统排版规范与暖色系组件库终稿确认',
+  body: [
+    '晨曦、思远：',
+    '',
+    '排版终稿与性能压测报告均已查阅，整体完成度非常高。以下三项已确认通过，今天下午可以直接推进合并：',
+    '',
+    '1. 正文阅读栏宽统一限制在 64ch，长文与附件批注的阅读节奏非常舒适；',
+    '2. 列表项采用浅杏色 tonal hover 与等宽时间对齐，信息层级清晰克制；',
+    '3. 冷启动与本地 SQLite 索引优化效果显著，建议连同 Windows 右下角弹窗样式一起写入本轮更新日志。',
+    '',
+    '附件附上最新一轮走查批注，如无其他修改意见，我们按原计划明早打包发布候选版本。',
+  ].join('\n'),
+  attachments: [
+    { name: 'Q4_Design_Review_Notes_v2.pdf', size: '1.6 MB' },
+  ],
+};
 
 export const DEMO_ACCOUNTS: ConnectedAccount[] = [
   {
@@ -361,7 +481,11 @@ export function createDemoWorkspaceState(): WorkspacePersistedState {
     llmProfiles: DEMO_LLM_PROFILES,
     accounts: DEMO_ACCOUNTS,
     profile: { ...DEMO_PROFILE },
-    systemSettings: { ...DEFAULT_SYSTEM_SETTINGS, blocklist: [] },
+    systemSettings: {
+      ...DEFAULT_SYSTEM_SETTINGS,
+      cacheText: '已缓存 18 个附件（14.6 MB） · SQLite 数据库 4.2 MB',
+      blocklist: ['promo@noisy-ads.example'],
+    },
     drafts: [],
     scheduledEmails: [],
     starredContacts: [],
