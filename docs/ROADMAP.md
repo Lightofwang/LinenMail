@@ -466,3 +466,70 @@ LinenMail 当前存在 **Windows NSIS 安装版**、**Windows 便携版 (`portab
 
 ### 5. 给施工 AI 的可直接复制指令
 > 请严格参照本规格书及仓库根目录 `GEMINI.md` 施工，完整 Prompt 见本次架构师对话输出《AI Studio 施工专用 Prompt》。
+
+
+---
+
+## 功能规格书：自动更新后台周期检查、唤醒补查与防缓存优化 (Auto Update Periodic Check Spec)
+
+### 1. 现状根因定位（为什么发布 `v1.0.9` 后挂机 1 小时未收到新版本提醒）
+1. **一次性定时器缺陷（核心根因）**：
+   - `src/App.tsx:250-271` 仅使用 `window.setTimeout(..., 8000)` 在应用启动 8 秒后静默检查 **1 次**，此后无任何后台周期轮询或窗口激活补查机制。
+   - LinenMail 为托盘常驻邮件客户端，若用户在 `v1.0.9` 发布前已启动 `v1.0.8` 并一直挂机，或开机第 8 秒因网络未就绪/超时被 `.catch(() => {})` 静默吞掉，客户端在整个生命周期内都不会再主动检测新版本。
+2. **React StrictMode 误杀启动检查的隐患**：
+   - `src/App.tsx:252-253` 在 `useEffect` 内将 `startupUpdateCheckRanRef.current = true` 且未在 cleanup 中重置，在开发态 StrictMode 双挂载下第一次 timer 被清除、第二次直接被 ref 拦截跳过。
+3. **缺少“上次检查时间”与后台结果联动**：
+   - `SystemSettingsView.tsx` 仅展示 `当前已是最新版本 (vX.Y.Z)` 而无上次检查时间；且 `App.tsx` 后台自动检查返回「无更新」时未记录 `lastUpdateCheckAt`，用户难以分辨看到的是 1 小时前的旧状态还是刚查过的最新状态。
+4. **HTTP 清单请求缺少无缓存头**：
+   - `src-tauri/src/updater.rs:563-575` 的 `fetch_manifest` 未携带 `Cache-Control: no-cache` / `Pragma: no-cache` 请求头，在系统代理或部分国内反代/镜像节点下可能返回过期缓存的 `latest.json`。
+
+---
+
+### 2. 升级方案（向后兼容，零 SQLite Schema 变更）
+
+#### 一、前端常驻后台定时调度 + 休眠/切回补查（`src/App.tsx`）
+1. **统一更新检查执行器 (`runUpdateCheck`)**：
+   - 使用 `updateCheckInFlightRef` 防止后台定时、切回补查与手动检查并发重入；
+   - 记录 `lastUpdateCheckAtRef`（时间戳 ms）与状态 `lastUpdateCheckAt: number | null`，每次检查成功（无论是否有更新）均更新检查时间；
+   - 当发现新版本（`res.hasUpdate === true`）：
+     - 自动静默检查模式下尊重 `skippedUpdateVersion`（若等于已跳过版本则不弹横幅，但仍更新状态供设置页查阅）；
+     - 检测到新版本时立即 `setAvailableUpdate(res)` 与 `setUpdateBannerDismissed(false)` 展示顶部非侵入式升级横幅。
+2. **三段式自动检查触发策略**（均受 `systemSettings.autoCheckUpdates !== false` 与 `mailService.isDesktop()` 门控）：
+   - **首次检查**：应用启动 **8 秒后**执行首次静默检查；若本次因网络异常/超时失败，自动安排 **1 次 5 分钟后退避重试**（彻底解决开机未连网漏检问题）。
+   - **后台周期轮询**：每 **2 小时**（`2 * 60 * 60 * 1000` ms）在后台静默检查一次（桌面常驻挂机不漏新版本）。
+   - **窗口激活/唤醒防抖补查**：监听 `window` 的 `focus` 与 `document` 的 `visibilitychange`（切回可见时），若距上次检查（`lastUpdateCheckAtRef`）已超过 **30 分钟**（`30 * 60 * 1000` ms），延迟 1.5 秒自动补查一次（完美覆盖电脑睡眠唤醒、托盘长时间最小化后重新打开的场景）。
+3. **彻底修复 StrictMode 定时器清理**：
+   - 移除有缺陷的 `startupUpdateCheckRanRef` 拦截；所有 `setTimeout` / `setInterval` 及 `focus`/`visibilitychange` 监听均在 `useEffect` cleanup 中完整卸载清理，避免内存泄漏与 StrictMode 丢定时器。
+4. **同步状态至设置页**：
+   - 将 `lastUpdateCheckAt` 与 `lastUpdateCheckResult`（或合并后的最新 `UpdateCheckResult`）透传给 `SystemSettingsView`，同时当用户在设置页手动点击「立即检查更新」成功后，反向同步更新 `App.tsx` 的 `lastUpdateCheckAt`（避免刚手动查完又触发自动补查）。
+
+#### 二、设置页文案与状态清晰化（`src/views/SystemSettingsView.tsx`）
+1. **开关文案准确化**：
+   - 标题改为：**「自动静默检查更新」**；
+   - 说明文案改为：**「启动 8 秒后检查，并在后台每 2 小时及重新回到应用时（距上次超过 30 分钟）静默检查新版本，发现新版后以非侵入式横幅提醒」**。
+2. **状态栏展示上次检查时间**：
+   - 在 `当前已是最新版本 (vX.Y.Z)` 或新版本提示卡片中，补充显示 `上次检查：HH:mm`（如今天检查过则显示 `今天 HH:mm`，跨天显示 `MM-DD HH:mm`），让用户一眼确认检查新鲜度。
+
+#### 三、Rust 后端清单防缓存头（`src-tauri/src/updater.rs`）
+1. 在 `fetch_manifest`（第 563–575 行）发送 `GET` 请求时附带标准无缓存请求头：
+   - `Cache-Control: no-cache, no-store, max-age=0`
+   - `Pragma: no-cache`
+2. 保持既有 `validate_mirror_url` / `validate_download_url` 安全白名单、10 秒超时与镜像失败自动回退 GitHub 官方源逻辑不变，严禁引入 `.unwrap()` / `.expect()`。
+
+---
+
+### 3. QA 排雷与边缘场景清单
+1. **开关即时生效**：当用户在设置中关闭「自动静默检查更新」时，后续周期轮询与窗口唤醒补查立即停止；重新开启时恢复调度，但不触发死循环请求。
+2. **休眠/托盘常驻防风暴**：`focus` 与 `visibilitychange` 往往会连续触发，必须依靠 `updateCheckInFlightRef` + 30 分钟冷却门控确保绝不重复并发请求 GitHub。
+3. **无网络/代理异常零打扰**：后台静默检查与 5 分钟重试失败时仅静默忽略，绝不弹出错误弹窗打扰用户阅读邮件；仅手动点击「立即检查更新」时展示清晰报错。
+4. **零数据库与 IPC 契约破坏**：不修改 `db.rs`、`models.rs`、`commands.rs` 的 IPC 签名，前端与后端 100% 向后兼容。
+
+---
+
+### 4. 改动文件范围
+- `src/App.tsx`（后台周期轮询、失败 5 分钟重试、窗口唤醒 30 分钟防抖补查、修复 StrictMode 定时器清理、透传 `lastUpdateCheckAt`）
+- `src/views/SystemSettingsView.tsx`（清晰化开关说明文案、展示「上次检查时间」、与 `App.tsx` 同步手动检查时间）
+- `src-tauri/src/updater.rs`（`fetch_manifest` 增加 `Cache-Control` / `Pragma` 无缓存请求头）
+
+### 5. 给施工 AI 的可直接复制指令
+> 请严格参照本规格书及仓库根目录 `GEMINI.md` 施工，完整 Prompt 见本次架构师对话输出《AI Studio 施工专用 Prompt》。
