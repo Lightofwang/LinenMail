@@ -2062,6 +2062,7 @@ export default function App() {
           onEmptyTrash={handleEmptyTrash}
           onChangeTag={handleChangeTag}
           onSendQuickReply={handleSendQuickReply}
+          onReplyEmail={(prefill) => openCompose(prefill)}
           onForwardEmail={(prefill) => openCompose(prefill)}
           onOpenAiSettings={() => handleNavigateRoute('system-settings')}
           onOpenLabelSettings={() => handleOpenSettingsSection('labels-section')}

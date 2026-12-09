@@ -117,6 +117,7 @@ interface MainInboxViewProps {
     body: string,
     accountId?: string | null
   ) => void;
+  onReplyEmail?: (prefill: ComposePrefill) => void;
   onForwardEmail: (prefill: ComposePrefill) => void;
   onOpenAiSettings?: () => void;
   onOpenLabelSettings?: () => void;
@@ -136,6 +137,87 @@ const FOLDER_TITLES: Record<string, string> = {
 
 const FORWARD_SUBJECT_RE = /^(?:转发|Fw|Fwd)\s*[:：]/i;
 const REPLY_SUBJECT_RE = /^(?:回复|Re)\s*[:：]/i;
+const ANGLE_EMAIL_RE = /<([^<>\s@]+@[^<>\s@]+\.[^<>\s@]+)>/;
+const BARE_EMAIL_RE = /^[^\s<>@,;:"'()]+@[^\s<>@,;:"'()]+\.[^\s<>@,;:"'()]+$/;
+
+function extractEmailAddresses(raw?: string | null): string[] {
+  if (!raw) return [];
+  const parts = raw.split(/[,;，；\r\n]+/);
+  const seen = new Set<string>();
+  const result: string[] = [];
+  for (const part of parts) {
+    const trimmed = part.trim();
+    if (!trimmed) continue;
+    const angleMatch = trimmed.match(ANGLE_EMAIL_RE);
+    const candidate = (angleMatch ? angleMatch[1] : trimmed)
+      .replace(/^["'<\s]+|["'>\s]+$/g, '')
+      .trim();
+    if (!candidate || !BARE_EMAIL_RE.test(candidate)) continue;
+    const lower = candidate.toLowerCase();
+    if (!seen.has(lower)) {
+      seen.add(lower);
+      result.push(candidate);
+    }
+  }
+  return result;
+}
+
+function buildReplyTargets(
+  mail: EmailItem,
+  ownEmailsLower: Set<string>,
+  mode: 'reply' | 'reply-all',
+  isSentFolder: boolean
+): { recipients: string[]; cc: string } {
+  const senderAddrs = extractEmailAddresses(mail.email);
+  const recipientAddrs = extractEmailAddresses(mail.recipient);
+  const ccAddrs = extractEmailAddresses(mail.cc);
+
+  const senderIsSelf =
+    senderAddrs.length > 0 && senderAddrs.every((a) => ownEmailsLower.has(a.toLowerCase()));
+  const treatAsSent = isSentFolder || senderIsSelf;
+
+  const nonSelfRecipients = recipientAddrs.filter((a) => !ownEmailsLower.has(a.toLowerCase()));
+  const nonSelfSenders = senderAddrs.filter((a) => !ownEmailsLower.has(a.toLowerCase()));
+
+  let primaryRecipients: string[] = [];
+  if (treatAsSent) {
+    if (mode === 'reply-all') {
+      primaryRecipients =
+        nonSelfRecipients.length > 0
+          ? [...nonSelfRecipients]
+          : recipientAddrs.length > 0
+          ? [recipientAddrs[0]]
+          : senderAddrs.length > 0
+          ? [senderAddrs[0]]
+          : [];
+    } else {
+      const firstTarget = nonSelfRecipients[0] || recipientAddrs[0] || senderAddrs[0];
+      if (firstTarget) primaryRecipients = [firstTarget];
+    }
+  } else {
+    const firstTarget = nonSelfSenders[0] || senderAddrs[0] || nonSelfRecipients[0];
+    if (firstTarget) primaryRecipients = [firstTarget];
+  }
+
+  if (mode === 'reply') {
+    return { recipients: primaryRecipients, cc: '' };
+  }
+
+  const usedLower = new Set(primaryRecipients.map((a) => a.toLowerCase()));
+  const ccResult: string[] = [];
+  const candidatePool = [...recipientAddrs, ...ccAddrs, ...senderAddrs];
+  for (const addr of candidatePool) {
+    const lower = addr.toLowerCase();
+    if (ownEmailsLower.has(lower) || usedLower.has(lower)) continue;
+    usedLower.add(lower);
+    ccResult.push(addr);
+  }
+
+  return {
+    recipients: primaryRecipients,
+    cc: ccResult.join(', '),
+  };
+}
 
 export const MainInboxView: React.FC<MainInboxViewProps> = ({
   emails,
@@ -192,6 +274,7 @@ export const MainInboxView: React.FC<MainInboxViewProps> = ({
   onManageAccounts,
   onChangeTag,
   onSendQuickReply,
+  onReplyEmail,
   onForwardEmail,
   onOpenAiSettings,
   onOpenLabelSettings,
@@ -202,6 +285,7 @@ export const MainInboxView: React.FC<MainInboxViewProps> = ({
 }) => {
   const [currentFilter, setCurrentFilter] = useState<InboxFilter>('all');
   const [quickReply, setQuickReply] = useState('');
+  const [mobileQuickReplyOpen, setMobileQuickReplyOpen] = useState(false);
   const [replyRecipientVisible, setReplyRecipientVisible] = useState(true);
   const [replyToast, setReplyToast] = useState<string | null>(null);
   const [readerNotice, setReaderNotice] = useState<string | null>(null);
@@ -252,10 +336,13 @@ export const MainInboxView: React.FC<MainInboxViewProps> = ({
   const readerBodyRef = useRef<HTMLDivElement>(null);
   const fetchedHtmlIdsRef = useRef<Set<string>>(new Set());
   const noticeTimerRef = useRef<number | null>(null);
+  const replyToastTimerRef = useRef<number | null>(null);
+  const focusReplyTimerRef = useRef<number | null>(null);
   const [loadingHtmlEmailId, setLoadingHtmlEmailId] = useState<string | null>(null);
   const [emptyTrashConfirmOpen, setEmptyTrashConfirmOpen] = useState(false);
   const [emptyingTrash, setEmptyingTrash] = useState(false);
 
+  useMobileBackHandler(mobileQuickReplyOpen, () => setMobileQuickReplyOpen(false));
   useMobileBackHandler(snoozeOpen, () => setSnoozeOpen(false));
   useMobileBackHandler(tagPickerOpen, () => setTagPickerOpen(false));
   useMobileBackHandler(emptyTrashConfirmOpen, () => setEmptyTrashConfirmOpen(false));
@@ -495,9 +582,15 @@ export const MainInboxView: React.FC<MainInboxViewProps> = ({
     setTranslationFromCache(false);
     setTranslationError(null);
     setTranslating(false);
+    setQuickReply('');
+    setMobileQuickReplyOpen(false);
     setReplyRecipientVisible(true);
     setSnoozeOpen(false);
     setTagPickerOpen(false);
+    if (quickReplyRef.current) {
+      quickReplyRef.current.style.height = 'auto';
+      quickReplyRef.current.style.overflowY = 'hidden';
+    }
 
     if (!activeMail) return;
     const defaultLang = detectDefaultTargetLang(activeMail, translationTargetLang);
@@ -641,6 +734,135 @@ export const MainInboxView: React.FC<MainInboxViewProps> = ({
     [accountById, onForwardEmail, userEmail]
   );
 
+  const ownEmailsLower = useMemo(() => {
+    const set = new Set<string>();
+    for (const acc of accounts) {
+      const cleaned = acc.email?.trim().toLowerCase();
+      if (cleaned) set.add(cleaned);
+    }
+    const primary = userEmail?.trim().toLowerCase();
+    if (primary) set.add(primary);
+    return set;
+  }, [accounts, userEmail]);
+
+  const isMailInSentFolder = useCallback(
+    (mail: EmailItem) =>
+      mail.folder === 'sent' || emailBelongsToFolder(mail, 'sent', imapFolders),
+    [imapFolders]
+  );
+
+  const canReplyAllForMail = useCallback(
+    (mail: EmailItem) => {
+      const targets = buildReplyTargets(
+        mail,
+        ownEmailsLower,
+        'reply-all',
+        isMailInSentFolder(mail)
+      );
+      return targets.cc.length > 0 || targets.recipients.length > 1;
+    },
+    [ownEmailsLower, isMailInSentFolder]
+  );
+
+  const handleReplyMail = useCallback(
+    (mail: EmailItem, mode: 'reply' | 'reply-all' = 'reply', draftBody?: string) => {
+      const cleanSubject = cleanMailText(mail.subject);
+      const replySubject = REPLY_SUBJECT_RE.test(cleanSubject)
+        ? cleanSubject
+        : `回复：${cleanSubject}`;
+
+      const targets = buildReplyTargets(
+        mail,
+        ownEmailsLower,
+        mode,
+        isMailInSentFolder(mail)
+      );
+
+      let bodyParagraphs = getCleanEmailParagraphs(mail.paragraphs, mail.bodyHtml, false)
+        .map(cleanMailText)
+        .filter((p) => p.length > 0);
+      if (bodyParagraphs.length === 0 && mail.bodyHtml) {
+        bodyParagraphs = stripHtmlToCleanParagraphs(mail.bodyHtml);
+      }
+
+      const headerLines: string[] = [
+        `发件人：${mail.sender}${mail.email ? ` <${mail.email}>` : ''}`,
+        `时间：${formatEmailFullTime(mail.timestampMs, mail.fullTime || mail.time)}`,
+      ];
+      const recipientText = cleanMailText(mail.recipient || '');
+      if (recipientText) {
+        headerLines.push(`收件人：${recipientText}`);
+      }
+      const ccText = cleanMailText(mail.cc || '');
+      if (ccText) {
+        headerLines.push(`抄送：${ccText}`);
+      }
+      if (cleanSubject) {
+        headerLines.push(`主题：${cleanSubject}`);
+      }
+
+      const bodyText = bodyParagraphs.join('\n\n');
+      const signoffText = cleanMailText(mail.signoff || '');
+      const fullOriginalBody =
+        signoffText && !bodyText.includes(signoffText)
+          ? `${bodyText}${bodyText ? '\n\n' : ''}${signoffText}`
+          : bodyText;
+
+      const quoteBlock = `---------- 原始邮件 ----------\n${headerLines.join('\n')}\n\n${fullOriginalBody}`;
+      const carriedDraft = draftBody ? draftBody.replace(/\s+$/, '') : '';
+      const composedBody = carriedDraft
+        ? `${carriedDraft}\n\n${quoteBlock}`
+        : `\n\n${quoteBlock}`;
+
+      if (draftBody !== undefined) {
+        setQuickReply('');
+        setMobileQuickReplyOpen(false);
+        if (quickReplyRef.current) {
+          quickReplyRef.current.style.height = 'auto';
+          quickReplyRef.current.style.overflowY = 'hidden';
+        }
+      }
+
+      const openReplyCompose = onReplyEmail || onForwardEmail;
+      openReplyCompose({
+        accountId: mail.accountId || null,
+        recipients: targets.recipients,
+        cc: targets.cc || undefined,
+        subject: replySubject,
+        body: composedBody,
+      });
+    },
+    [ownEmailsLower, isMailInSentFolder, onReplyEmail, onForwardEmail]
+  );
+
+  // Auto-grow inline quick reply textarea (desktop up to 180px ~7 lines, mobile up to 136px ~5-6 lines)
+  useEffect(() => {
+    const el = quickReplyRef.current;
+    if (!el) return;
+    el.style.height = 'auto';
+    if (el.scrollHeight <= 0) {
+      el.style.overflowY = 'hidden';
+      return;
+    }
+    const maxHeight = typeof window !== 'undefined' && window.innerWidth < 768 ? 136 : 180;
+    const nextHeight = Math.min(el.scrollHeight, maxHeight);
+    el.style.height = `${nextHeight}px`;
+    el.style.overflowY = el.scrollHeight > maxHeight ? 'auto' : 'hidden';
+  }, [quickReply, mobileQuickReplyOpen, activeMail?.id]);
+
+  const focusQuickReplyInput = useCallback((expandMobile = false) => {
+    if (expandMobile) {
+      setMobileQuickReplyOpen(true);
+    }
+    if (focusReplyTimerRef.current !== null) {
+      window.clearTimeout(focusReplyTimerRef.current);
+    }
+    focusReplyTimerRef.current = window.setTimeout(() => {
+      focusReplyTimerRef.current = null;
+      quickReplyRef.current?.focus();
+    }, 50);
+  }, []);
+
   const showNotice = useCallback((msg: string) => {
     if (noticeTimerRef.current !== null) {
       window.clearTimeout(noticeTimerRef.current);
@@ -657,6 +879,12 @@ export const MainInboxView: React.FC<MainInboxViewProps> = ({
     return () => {
       if (noticeTimerRef.current !== null) {
         window.clearTimeout(noticeTimerRef.current);
+      }
+      if (replyToastTimerRef.current !== null) {
+        window.clearTimeout(replyToastTimerRef.current);
+      }
+      if (focusReplyTimerRef.current !== null) {
+        window.clearTimeout(focusReplyTimerRef.current);
       }
     };
   }, []);
@@ -697,7 +925,14 @@ export const MainInboxView: React.FC<MainInboxViewProps> = ({
         onToggleStar(activeMail.id);
       } else if (key === 'r' && activeMail) {
         e.preventDefault();
-        quickReplyRef.current?.focus();
+        if (e.shiftKey) {
+          handleReplyMail(activeMail, 'reply', quickReply);
+        } else {
+          focusQuickReplyInput(true);
+        }
+      } else if (key === 'a' && !e.shiftKey && activeMail && canReplyAllForMail(activeMail)) {
+        e.preventDefault();
+        handleReplyMail(activeMail, 'reply-all', quickReply);
       } else if (key === 'f' && activeMail) {
         e.preventDefault();
         handleForwardMail(activeMail);
@@ -722,11 +957,15 @@ export const MainInboxView: React.FC<MainInboxViewProps> = ({
     filteredEmails,
     activeMail,
     labels,
+    quickReply,
     onSelectEmail,
     onArchiveEmail,
     onToggleStar,
     onChangeTag,
+    canReplyAllForMail,
+    handleReplyMail,
     handleForwardMail,
+    focusQuickReplyInput,
     showNotice,
   ]);
 
@@ -776,17 +1015,49 @@ export const MainInboxView: React.FC<MainInboxViewProps> = ({
     void runTranslate(selectedTargetLang, false);
   };
 
+  const activeMailReplyTarget = useMemo(() => {
+    if (!activeMail) return '';
+    const targets = buildReplyTargets(
+      activeMail,
+      ownEmailsLower,
+      'reply',
+      isMailInSentFolder(activeMail)
+    );
+    return targets.recipients[0] || activeMail.email;
+  }, [activeMail, ownEmailsLower, isMailInSentFolder]);
+
+  const activeMailCanReplyAll = useMemo(
+    () => (activeMail ? canReplyAllForMail(activeMail) : false),
+    [activeMail, canReplyAllForMail]
+  );
+
   const handleSendReply = () => {
-    if (!activeMail || !quickReply.trim()) return;
+    if (!activeMail || !quickReply.trim() || !replyRecipientVisible) return;
+    const targetEmail = activeMailReplyTarget || activeMail.email;
+    if (!targetEmail) return;
+    const cleanSubject = cleanMailText(activeMail.subject);
+    const replySubject = REPLY_SUBJECT_RE.test(cleanSubject)
+      ? cleanSubject
+      : `回复：${cleanSubject}`;
     onSendQuickReply(
-      activeMail.email,
-      `回复：${activeMail.subject}`,
+      targetEmail,
+      replySubject,
       quickReply.trim(),
       activeMail.accountId
     );
     setQuickReply('');
+    if (quickReplyRef.current) {
+      quickReplyRef.current.style.height = 'auto';
+      quickReplyRef.current.style.overflowY = 'hidden';
+    }
     setReplyToast('已发送回复');
-    setTimeout(() => setReplyToast(null), 2600);
+    if (replyToastTimerRef.current !== null) {
+      window.clearTimeout(replyToastTimerRef.current);
+    }
+    replyToastTimerRef.current = window.setTimeout(() => {
+      setReplyToast(null);
+      replyToastTimerRef.current = null;
+    }, 2600);
   };
 
   const handleAiSuggestReply = () => {
@@ -794,7 +1065,7 @@ export const MainInboxView: React.FC<MainInboxViewProps> = ({
     setQuickReply(
       `${activeMail.sender.replace('我 → ', '')}，你好：\n\n来信已收到，内容很清晰，我这边已确认没有问题，可按当前计划推进。`
     );
-    quickReplyRef.current?.focus();
+    focusQuickReplyInput(true);
   };
 
 
@@ -1636,50 +1907,29 @@ export const MainInboxView: React.FC<MainInboxViewProps> = ({
           </div>
         ) : (
           <>
-            {/* Mobile Sticky Back & Quick Action Bar (< md) */}
-            <div className="flex md:hidden shrink-0 items-center justify-between gap-1 px-2 pt-[calc(0.375rem+env(safe-area-inset-top,0px))] pb-1.5 border-b border-light-surface-container-high bg-light-surface-container-lowest">
+            {/* Mobile Sticky Back & Quick Action Bar (< md) — streamlined 4 icons so Back never wraps on 360px */}
+            <div className="flex md:hidden shrink-0 items-center justify-between gap-2 px-2 pt-[calc(0.375rem+env(safe-area-inset-top,0px))] pb-1.5 border-b border-light-surface-container-high bg-light-surface-container-lowest">
               <button
                 type="button"
                 onClick={() => onCloseMobileDetail?.()}
                 aria-label="返回邮件列表"
-                className="inline-flex items-center gap-1 min-h-[44px] px-2.5 rounded-full text-light-on-surface active:bg-light-surface-container-low font-label text-label-lg cursor-pointer"
+                className="inline-flex items-center gap-1 min-h-[44px] px-2.5 rounded-full text-light-on-surface active:bg-light-surface-container-low font-label text-label-lg whitespace-nowrap shrink-0 cursor-pointer"
               >
-                <span className="material-symbols-outlined text-title-lg" aria-hidden="true">
+                <span className="material-symbols-outlined text-title-lg shrink-0" aria-hidden="true">
                   arrow_back
                 </span>
                 <span>返回</span>
               </button>
 
-              <div className="flex items-center gap-0 sm:gap-0.5">
+              <div className="flex items-center gap-0.5 shrink-0">
                 <button
                   type="button"
-                  onClick={handleToggleTranslate}
-                  disabled={translating}
-                  aria-label={showTranslation && translation ? '查看原文' : '翻译邮件'}
-                  className={`inline-flex items-center justify-center w-11 h-11 rounded-full active:bg-light-surface-container-low cursor-pointer disabled:opacity-60 ${
-                    showTranslation && translation
-                      ? 'text-light-secondary'
-                      : 'text-light-on-surface-variant'
-                  }`}
-                >
-                  <span
-                    className={`material-symbols-outlined text-title-lg ${
-                      translating ? 'animate-spin' : ''
-                    }`}
-                    aria-hidden="true"
-                  >
-                    {translating ? 'progress_activity' : 'translate'}
-                  </span>
-                </button>
-
-                <button
-                  type="button"
-                  onClick={() => handleForwardMail(activeMail)}
-                  aria-label="转发邮件"
-                  className="inline-flex items-center justify-center w-11 h-11 rounded-full text-light-on-surface-variant active:bg-light-surface-container-low cursor-pointer"
+                  onClick={() => handleReplyMail(activeMail, 'reply', quickReply)}
+                  aria-label="回复邮件"
+                  className="inline-flex items-center justify-center w-11 h-11 rounded-full text-light-primary active:bg-light-surface-container-low cursor-pointer"
                 >
                   <span className="material-symbols-outlined text-title-lg" aria-hidden="true">
-                    forward
+                    reply
                   </span>
                 </button>
 
@@ -1700,36 +1950,6 @@ export const MainInboxView: React.FC<MainInboxViewProps> = ({
                     star
                   </span>
                 </button>
-
-                {(activeFolder === 'trash' || activeFolder === 'junk') && onRestoreEmail ? (
-                  <button
-                    type="button"
-                    onClick={() => {
-                      onRestoreEmail(activeMail.id);
-                      onCloseMobileDetail?.();
-                    }}
-                    aria-label="恢复至收件箱"
-                    className="inline-flex items-center justify-center w-11 h-11 rounded-full text-light-primary active:bg-light-surface-container-low cursor-pointer"
-                  >
-                    <span className="material-symbols-outlined text-title-lg" aria-hidden="true">
-                      restore_from_trash
-                    </span>
-                  </button>
-                ) : (
-                  <button
-                    type="button"
-                    onClick={() => {
-                      onArchiveEmail(activeMail.id);
-                      onCloseMobileDetail?.();
-                    }}
-                    aria-label="归档此邮件"
-                    className="inline-flex items-center justify-center w-11 h-11 rounded-full text-light-on-surface-variant active:bg-light-surface-container-low cursor-pointer"
-                  >
-                    <span className="material-symbols-outlined text-title-lg" aria-hidden="true">
-                      archive
-                    </span>
-                  </button>
-                )}
 
                 <button
                   type="button"
@@ -1830,6 +2050,34 @@ export const MainInboxView: React.FC<MainInboxViewProps> = ({
                       : '翻译邮件'}
                   </span>
                 </button>
+
+                <button
+                  type="button"
+                  onClick={() => handleReplyMail(activeMail, 'reply', quickReply)}
+                  aria-label="回复此邮件"
+                  title="在完整信纸中回复 (Shift + R)"
+                  className="inline-flex items-center gap-gutter-xs px-gutter-md py-gutter-xs rounded-full bg-light-primary/10 text-light-primary hover:bg-light-primary/18 font-label text-label-md transition-colors duration-state-change whitespace-nowrap shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-light-primary cursor-pointer"
+                >
+                  <span className="material-symbols-outlined text-title-md" aria-hidden="true">
+                    reply
+                  </span>
+                  <span>回复</span>
+                </button>
+
+                {activeMailCanReplyAll && (
+                  <button
+                    type="button"
+                    onClick={() => handleReplyMail(activeMail, 'reply-all', quickReply)}
+                    aria-label="回复全部"
+                    title="回复全部参与者 (A)"
+                    className="inline-flex items-center gap-gutter-xs px-gutter-md py-gutter-xs rounded-full bg-light-surface-container-low text-light-on-surface hover:bg-light-surface-container font-label text-label-md transition-colors duration-state-change whitespace-nowrap shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-light-primary cursor-pointer"
+                  >
+                    <span className="material-symbols-outlined text-title-md" aria-hidden="true">
+                      reply_all
+                    </span>
+                    <span>回复全部</span>
+                  </button>
+                )}
 
                 <button
                   type="button"
@@ -2370,108 +2618,171 @@ export const MainInboxView: React.FC<MainInboxViewProps> = ({
               </div>
             </div>
 
-            {/* Pinned Inline Quick Reply Composer */}
-            <div className="shrink-0 px-3 pt-2.5 pb-[calc(0.75rem+env(safe-area-inset-bottom,0px))] md:px-8 md:pb-6 md:pt-4 border-t border-light-surface-container-high/70 bg-light-surface-container-lowest">
-            <div className="w-full max-w-[840px] mx-auto">
-            <div className="bg-light-surface-container-low/80 border border-light-outline-variant/25 focus-within:border-light-primary/40 rounded-md p-gutter-md flex flex-col gap-gutter-sm transition-colors">
-              <div className="flex items-center justify-between gap-gutter-sm">
-                <div className="flex items-center gap-gutter-sm min-w-0">
-                  <span className="font-label text-label-md text-light-on-surface-variant shrink-0">
-                    回复
-                  </span>
-                  {replyRecipientVisible ? (
-                    <span className="inline-flex items-center gap-1.5 pl-2.5 pr-1 py-0.5 rounded-sm bg-light-surface-container-lowest border border-light-outline-variant/40 text-light-on-surface max-w-full min-w-0">
-                      <span className="font-label text-label-sm truncate">{activeMail.email}</span>
-                      <button
-                        type="button"
-                        aria-label="移除收件人"
-                        onClick={() => setReplyRecipientVisible(false)}
-                        className="inline-flex items-center justify-center w-5 h-5 rounded-sm text-light-on-surface-variant hover:bg-light-surface-container hover:text-light-on-surface transition-colors duration-state-change shrink-0 cursor-pointer"
-                      >
-                        <span className="material-symbols-outlined text-body-sm" aria-hidden="true">
-                          close
-                        </span>
-                      </button>
-                    </span>
-                  ) : (
+            {/* Pinned Reply Bar: Collapsible compact bar on mobile (< md), full auto-grow quick reply on desktop (>= md) */}
+            <div className="shrink-0 px-3 pt-2 pb-[calc(0.5rem+env(safe-area-inset-bottom,0px))] md:px-8 md:pb-5 md:pt-3.5 border-t border-light-surface-container-high/70 bg-light-surface-container-lowest">
+              <div className="w-full max-w-[840px] mx-auto">
+                {/* Mobile Collapsed Action Strip (< md when !mobileQuickReplyOpen) */}
+                {!mobileQuickReplyOpen && (
+                  <div className="flex md:hidden items-center gap-2 min-h-[40px]">
                     <button
                       type="button"
-                      onClick={() => setReplyRecipientVisible(true)}
-                      className="font-label text-label-sm text-light-primary hover:underline cursor-pointer"
+                      onClick={() => focusQuickReplyInput(true)}
+                      className="linen-touch-compact flex-1 min-w-0 h-10 px-3.5 rounded-full bg-light-surface-container-low border border-light-outline-variant/30 text-left flex items-center gap-2 text-light-on-surface-variant active:bg-light-surface-container transition-colors cursor-pointer"
                     >
-                      + 恢复收件人
+                      <span className="material-symbols-outlined text-title-md text-light-on-surface-variant shrink-0" aria-hidden="true">
+                        edit_note
+                      </span>
+                      <span className="font-body text-body-sm truncate">
+                        快速回复 {activeMail.sender.replace('我 → ', '')}…
+                      </span>
                     </button>
-                  )}
-                </div>
-
-                {replyToast && (
-                  <span className="font-label text-label-md text-light-secondary shrink-0">
-                    {replyToast}
-                  </span>
+                    <button
+                      type="button"
+                      onClick={() => handleReplyMail(activeMail, 'reply')}
+                      aria-label="在完整信纸中回复"
+                      className="linen-touch-compact inline-flex items-center gap-1 h-10 px-3 rounded-full bg-light-primary/10 text-light-primary active:bg-light-primary/20 font-label text-label-md whitespace-nowrap shrink-0 cursor-pointer"
+                    >
+                      <span className="material-symbols-outlined text-title-md" aria-hidden="true">
+                        reply
+                      </span>
+                      <span>回复</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => handleForwardMail(activeMail)}
+                      aria-label="转发邮件"
+                      className="linen-touch-compact inline-flex items-center justify-center w-10 h-10 rounded-full bg-light-surface-container-low text-light-on-surface-variant active:bg-light-surface-container shrink-0 cursor-pointer"
+                    >
+                      <span className="material-symbols-outlined text-title-md" aria-hidden="true">
+                        forward
+                      </span>
+                    </button>
+                  </div>
                 )}
-              </div>
 
-              <textarea
-                ref={quickReplyRef}
-                rows={2}
-                value={quickReply}
-                onChange={(e) => setQuickReply(e.target.value)}
-                onKeyDown={(e) => {
-                  if ((e.metaKey || e.ctrlKey) && e.key === 'Enter') {
-                    e.preventDefault();
-                    handleSendReply();
-                  }
-                }}
-                placeholder={`输入回复内容，按 ${isMac ? '⌘' : 'Ctrl'} + Enter 快速发送...`}
-                className="w-full bg-transparent border-0 p-0 font-body text-body-md text-light-on-surface placeholder:text-light-on-surface-variant focus:ring-0 focus:outline-none resize-none"
-              />
-
-              <div className="flex items-center justify-between pt-gutter-xs">
-                <div className="flex items-center gap-gutter-xs">
-                  <button
-                    type="button"
-                    aria-label="展开完整写信页面"
-                    title="在完整信纸中回复"
-                    onClick={() => {
-                      const cleanSubject = cleanMailText(activeMail.subject);
-                      onForwardEmail({
-                        accountId: activeMail.accountId || null,
-                        recipients: [activeMail.email],
-                        subject: REPLY_SUBJECT_RE.test(cleanSubject)
-                          ? cleanSubject
-                          : `回复：${cleanSubject}`,
-                        body: quickReply,
-                      });
-                    }}
-                    className="inline-flex items-center justify-center w-8 h-8 rounded-full text-light-on-surface-variant hover:bg-light-surface-container transition-colors duration-state-change cursor-pointer"
-                  >
-                    <span className="material-symbols-outlined text-title-md" aria-hidden="true">
-                      attach_file
-                    </span>
-                  </button>
-                  <button
-                    type="button"
-                    aria-label="AI 智能拟定回复"
-                    title="AI 一键拟定回复"
-                    onClick={handleAiSuggestReply}
-                    className="inline-flex items-center justify-center w-8 h-8 rounded-full text-light-on-surface-variant hover:bg-light-surface-container transition-colors duration-state-change cursor-pointer"
-                  >
-                    <span className="material-symbols-outlined text-title-md" aria-hidden="true">
-                      auto_awesome
-                    </span>
-                  </button>
-                </div>
-
-                <button
-                  type="button"
-                  onClick={handleSendReply}
-                  className="inline-flex items-center justify-center px-gutter-lg py-gutter-sm rounded-full bg-light-primary text-light-on-primary transition-colors duration-state-change ease-state-change hover:bg-light-primary-container focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-light-primary focus-visible:ring-offset-2 cursor-pointer"
+                {/* Expanded Inline Quick Reply Composer (always visible on >= md; shown on < md when expanded) */}
+                <div
+                  className={`${
+                    mobileQuickReplyOpen ? 'flex' : 'hidden md:flex'
+                  } bg-light-surface-container-low/80 border border-light-outline-variant/25 focus-within:border-light-primary/40 rounded-lg px-3 py-2.5 md:p-gutter-md flex-col gap-2 md:gap-gutter-sm transition-colors`}
                 >
-                  <span className="font-label text-label-lg">发送回复</span>
-                </button>
+                  <div className="flex items-center justify-between gap-2 min-h-[26px] max-h-[32px]">
+                    <div className="flex items-center gap-1.5 md:gap-gutter-sm min-w-0 flex-1">
+                      <span className="font-label text-label-sm md:text-label-md text-light-on-surface-variant shrink-0">
+                        回复
+                      </span>
+                      {replyRecipientVisible ? (
+                        <span className="inline-flex items-center gap-1 pl-2 pr-1 h-[26px] rounded-sm bg-light-surface-container-lowest border border-light-outline-variant/40 text-light-on-surface max-w-full min-w-0">
+                          <span className="font-label text-label-sm truncate">
+                            {activeMailReplyTarget}
+                          </span>
+                          <button
+                            type="button"
+                            aria-label="移除收件人"
+                            onClick={() => setReplyRecipientVisible(false)}
+                            className="linen-touch-compact inline-flex items-center justify-center w-5 h-5 rounded-sm text-light-on-surface-variant hover:bg-light-surface-container hover:text-light-on-surface transition-colors duration-state-change shrink-0 cursor-pointer"
+                          >
+                            <span className="material-symbols-outlined text-[15px]" aria-hidden="true">
+                              close
+                            </span>
+                          </button>
+                        </span>
+                      ) : (
+                        <button
+                          type="button"
+                          onClick={() => setReplyRecipientVisible(true)}
+                          className="linen-touch-compact h-[26px] px-1.5 font-label text-label-sm text-light-primary hover:underline whitespace-nowrap shrink-0 cursor-pointer"
+                        >
+                          + 恢复收件人
+                        </button>
+                      )}
+                    </div>
+
+                    <div className="flex items-center gap-1 shrink-0">
+                      {replyToast && (
+                        <span className="font-label text-label-sm md:text-label-md text-light-secondary shrink-0">
+                          {replyToast}
+                        </span>
+                      )}
+                      {/* Mobile compact expand-to-full & collapse controls */}
+                      <button
+                        type="button"
+                        aria-label="展开全屏写信页"
+                        title="展开全屏写信页"
+                        onClick={() => handleReplyMail(activeMail, 'reply', quickReply)}
+                        className="linen-touch-compact inline-flex md:hidden items-center justify-center w-7 h-7 rounded-full text-light-on-surface-variant active:bg-light-surface-container cursor-pointer"
+                      >
+                        <span className="material-symbols-outlined text-[18px]" aria-hidden="true">
+                          open_in_full
+                        </span>
+                      </button>
+                      <button
+                        type="button"
+                        aria-label="收起快捷回复"
+                        title="收起快捷回复"
+                        onClick={() => setMobileQuickReplyOpen(false)}
+                        className="linen-touch-compact inline-flex md:hidden items-center justify-center w-7 h-7 rounded-full text-light-on-surface-variant active:bg-light-surface-container cursor-pointer"
+                      >
+                        <span className="material-symbols-outlined text-[20px]" aria-hidden="true">
+                          keyboard_arrow_down
+                        </span>
+                      </button>
+                    </div>
+                  </div>
+
+                  <textarea
+                    ref={quickReplyRef}
+                    rows={mobileQuickReplyOpen ? 3 : 2}
+                    value={quickReply}
+                    onChange={(e) => setQuickReply(e.target.value)}
+                    onKeyDown={(e) => {
+                      if ((e.metaKey || e.ctrlKey) && e.key === 'Enter') {
+                        e.preventDefault();
+                        handleSendReply();
+                      }
+                    }}
+                    placeholder={`输入回复内容，按 ${isMac ? '⌘' : 'Ctrl'} + Enter 快速发送...`}
+                    className="w-full bg-transparent border-0 p-0 font-body text-body-md leading-relaxed text-light-on-surface placeholder:text-light-on-surface-variant focus:ring-0 focus:outline-none resize-none"
+                  />
+
+                  <div className="flex items-center justify-between gap-2 pt-0.5 md:pt-gutter-xs">
+                    <div className="flex items-center gap-1 md:gap-gutter-xs min-w-0">
+                      <button
+                        type="button"
+                        aria-label="展开完整写信页"
+                        title="展开完整写信页（带原邮件引用与附件）"
+                        onClick={() => handleReplyMail(activeMail, 'reply', quickReply)}
+                        className="linen-touch-compact hidden md:inline-flex items-center gap-1.5 h-8 px-2.5 rounded-full text-light-on-surface-variant hover:bg-light-surface-container hover:text-light-on-surface font-label text-label-sm transition-colors duration-state-change whitespace-nowrap cursor-pointer"
+                      >
+                        <span className="material-symbols-outlined text-[18px]" aria-hidden="true">
+                          open_in_full
+                        </span>
+                        <span>展开完整写信页</span>
+                      </button>
+                      <button
+                        type="button"
+                        aria-label="AI 智能拟定回复"
+                        title="AI 一键拟定回复"
+                        onClick={handleAiSuggestReply}
+                        className="linen-touch-compact inline-flex items-center justify-center w-8 h-8 rounded-full text-light-on-surface-variant hover:bg-light-surface-container hover:text-light-on-surface transition-colors duration-state-change cursor-pointer"
+                      >
+                        <span className="material-symbols-outlined text-title-md" aria-hidden="true">
+                          auto_awesome
+                        </span>
+                      </button>
+                    </div>
+
+                    <button
+                      type="button"
+                      disabled={!quickReply.trim() || !replyRecipientVisible}
+                      onClick={handleSendReply}
+                      className="linen-touch-compact inline-flex items-center justify-center h-9 md:h-auto px-4 md:px-gutter-lg md:py-gutter-sm rounded-full bg-light-primary text-light-on-primary transition-colors duration-state-change ease-state-change hover:bg-light-primary-container focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-light-primary focus-visible:ring-offset-2 disabled:opacity-50 cursor-pointer whitespace-nowrap"
+                    >
+                      <span className="font-label text-label-md md:text-label-lg">发送回复</span>
+                    </button>
+                  </div>
+                </div>
               </div>
-            </div>
-            </div>
             </div>
           </>
         )}
@@ -2498,7 +2809,7 @@ export const MainInboxView: React.FC<MainInboxViewProps> = ({
             onClick={() => {
               onSelectEmail(ctxTargetMail.id);
               setCtxMenu((p) => ({ ...p, open: false }));
-              setTimeout(() => quickReplyRef.current?.focus(), 50);
+              focusQuickReplyInput(true);
             }}
             className="w-full flex items-center justify-between gap-gutter-sm px-gutter-sm py-gutter-xs rounded-lg text-light-on-surface hover:bg-light-surface-container-low font-body text-body-md transition-colors duration-state-change cursor-pointer"
           >
@@ -2509,10 +2820,54 @@ export const MainInboxView: React.FC<MainInboxViewProps> = ({
               >
                 reply
               </span>
-              <span>回复邮件</span>
+              <span>快捷回复</span>
             </span>
             <kbd className="font-mono text-mono-sm text-light-on-surface-variant">R</kbd>
           </button>
+
+          <button
+            type="button"
+            role="menuitem"
+            onClick={() => {
+              setCtxMenu((p) => ({ ...p, open: false }));
+              handleReplyMail(ctxTargetMail, 'reply');
+            }}
+            className="w-full flex items-center justify-between gap-gutter-sm px-gutter-sm py-gutter-xs rounded-lg text-light-on-surface hover:bg-light-surface-container-low font-body text-body-md transition-colors duration-state-change cursor-pointer"
+          >
+            <span className="flex items-center gap-gutter-sm">
+              <span
+                className="material-symbols-outlined text-title-md text-light-on-surface-variant"
+                aria-hidden="true"
+              >
+                open_in_full
+              </span>
+              <span>在完整信纸中回复</span>
+            </span>
+            <kbd className="font-mono text-mono-sm text-light-on-surface-variant">Shift+R</kbd>
+          </button>
+
+          {canReplyAllForMail(ctxTargetMail) && (
+            <button
+              type="button"
+              role="menuitem"
+              onClick={() => {
+                setCtxMenu((p) => ({ ...p, open: false }));
+                handleReplyMail(ctxTargetMail, 'reply-all');
+              }}
+              className="w-full flex items-center justify-between gap-gutter-sm px-gutter-sm py-gutter-xs rounded-lg text-light-on-surface hover:bg-light-surface-container-low font-body text-body-md transition-colors duration-state-change cursor-pointer"
+            >
+              <span className="flex items-center gap-gutter-sm">
+                <span
+                  className="material-symbols-outlined text-title-md text-light-on-surface-variant"
+                  aria-hidden="true"
+                >
+                  reply_all
+                </span>
+                <span>回复全部</span>
+              </span>
+              <kbd className="font-mono text-mono-sm text-light-on-surface-variant">A</kbd>
+            </button>
+          )}
 
           <button
             type="button"
@@ -2941,6 +3296,38 @@ export const MainInboxView: React.FC<MainInboxViewProps> = ({
                   onClick={() => {
                     const target = mobileSheetMail;
                     closeMobileSheet();
+                    handleReplyMail(target, 'reply');
+                  }}
+                  className="w-full min-h-[48px] flex items-center gap-3 px-3 rounded-xl text-light-on-surface active:bg-light-surface-container-low font-body text-body-lg cursor-pointer"
+                >
+                  <span className="material-symbols-outlined text-title-lg text-light-primary" aria-hidden="true">
+                    reply
+                  </span>
+                  <span>回复邮件</span>
+                </button>
+
+                {canReplyAllForMail(mobileSheetMail) && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const target = mobileSheetMail;
+                      closeMobileSheet();
+                      handleReplyMail(target, 'reply-all');
+                    }}
+                    className="w-full min-h-[48px] flex items-center gap-3 px-3 rounded-xl text-light-on-surface active:bg-light-surface-container-low font-body text-body-lg cursor-pointer"
+                  >
+                    <span className="material-symbols-outlined text-title-lg text-light-primary" aria-hidden="true">
+                      reply_all
+                    </span>
+                    <span>回复全部</span>
+                  </button>
+                )}
+
+                <button
+                  type="button"
+                  onClick={() => {
+                    const target = mobileSheetMail;
+                    closeMobileSheet();
                     handleForwardMail(target);
                   }}
                   className="w-full min-h-[48px] flex items-center gap-3 px-3 rounded-xl text-light-on-surface active:bg-light-surface-container-low font-body text-body-lg cursor-pointer"
@@ -2950,6 +3337,36 @@ export const MainInboxView: React.FC<MainInboxViewProps> = ({
                   </span>
                   <span>转发邮件</span>
                 </button>
+
+                {activeMail && mobileSheetMail.id === activeMail.id && (
+                  <button
+                    type="button"
+                    disabled={translating}
+                    onClick={() => {
+                      closeMobileSheet();
+                      handleToggleTranslate();
+                    }}
+                    className="w-full min-h-[48px] flex items-center gap-3 px-3 rounded-xl text-light-on-surface active:bg-light-surface-container-low font-body text-body-lg cursor-pointer disabled:opacity-60"
+                  >
+                    <span
+                      className={`material-symbols-outlined text-title-lg ${
+                        showTranslation && translation
+                          ? 'text-light-secondary'
+                          : 'text-light-on-surface-variant'
+                      }`}
+                      aria-hidden="true"
+                    >
+                      translate
+                    </span>
+                    <span>
+                      {translating
+                        ? '正在翻译...'
+                        : showTranslation && translation
+                        ? '查看原文'
+                        : '翻译邮件'}
+                    </span>
+                  </button>
+                )}
 
                 <button
                   type="button"

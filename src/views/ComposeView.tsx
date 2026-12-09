@@ -233,6 +233,26 @@ export const ComposeView: React.FC<ComposeViewProps> = ({
   const onDeleteDraftRef = useRef(onDeleteDraft);
   onDeleteDraftRef.current = onDeleteDraft;
 
+  // When opening a reply with a quoted original message, place the cursor cleanly at the top
+  // (index 0 for fresh reply, or right at the end of carried-over quick-reply draft above the quote)
+  useEffect(() => {
+    const initialBody = prefill?.body;
+    if (!initialBody) return;
+    const quoteIdx = initialBody.indexOf('\n\n---------- ');
+    if (quoteIdx < 0) return;
+    const hasPrefilledRecipients = Boolean(prefill?.recipients && prefill.recipients.length > 0);
+    const frame = window.requestAnimationFrame(() => {
+      const el = bodyRef.current;
+      if (!el) return;
+      if (hasPrefilledRecipients) {
+        el.focus();
+      }
+      el.setSelectionRange(quoteIdx, quoteIdx);
+      el.scrollTop = 0;
+    });
+    return () => window.cancelAnimationFrame(frame);
+  }, []);
+
   // Clean up timers on unmount (flush pending send if user navigates away)
   useEffect(() => {
     return () => {
