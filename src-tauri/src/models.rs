@@ -287,6 +287,10 @@ pub struct SystemSettingsState {
     pub skipped_update_version: String,
     #[serde(default)]
     pub update_mirror_url: String,
+    #[serde(default = "default_notify_color")]
+    pub default_notify_color: String,
+    #[serde(default = "default_notify_style")]
+    pub default_notify_style: String,
 }
 
 impl Default for SystemSettingsState {
@@ -306,6 +310,8 @@ impl Default for SystemSettingsState {
             auto_check_updates: true,
             skipped_update_version: String::new(),
             update_mirror_url: String::new(),
+            default_notify_color: default_notify_color(),
+            default_notify_style: default_notify_style(),
         }
     }
 }
@@ -320,6 +326,14 @@ fn default_translation_engine() -> String {
 
 fn default_translation_target_lang() -> String {
     "auto".to_string()
+}
+
+fn default_notify_color() -> String {
+    "terracotta".to_string()
+}
+
+fn default_notify_style() -> String {
+    "letterpress".to_string()
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

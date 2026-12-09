@@ -100,7 +100,10 @@ export const FilterToastCard: React.FC<FilterToastCardProps> = ({
     return () => window.clearInterval(timer);
   }, [autoDismiss, hovered, durationMs, item, onDismiss]);
 
-  const ruleLabel = item.ruleName?.trim() || '收件箱新邮件';
+  const isFilterRuleToast = Boolean(item.ruleId);
+  const headerLabel = isFilterRuleToast
+    ? item.ruleName?.trim() || '自动过滤规则'
+    : '新邮件';
   const safeInitials = (item.initials || item.sender || '信').trim().slice(0, 1);
 
   const handleCardClick = () => {
@@ -130,9 +133,23 @@ export const FilterToastCard: React.FC<FilterToastCardProps> = ({
 
           <div className="min-w-0 flex-1 flex flex-col gap-0.5">
             <div className="flex items-center gap-1.5 text-[11px] leading-4 min-w-0">
-              <span className={`font-label font-semibold truncate ${color.accentTextClass}`}>
-                {ruleLabel}
-              </span>
+              {isFilterRuleToast ? (
+                <span
+                  className={`inline-flex items-center gap-0.5 font-label font-semibold truncate ${color.accentTextClass}`}
+                >
+                  <span
+                    className="material-symbols-outlined text-[13px] shrink-0"
+                    aria-hidden="true"
+                  >
+                    filter_alt
+                  </span>
+                  <span className="truncate">{headerLabel}</span>
+                </span>
+              ) : (
+                <span className={`font-label font-medium shrink-0 ${color.mutedTextClass}`}>
+                  {headerLabel}
+                </span>
+              )}
               <span className={color.mutedTextClass} aria-hidden="true">
                 ·
               </span>
@@ -198,9 +215,9 @@ export const FilterToastCard: React.FC<FilterToastCardProps> = ({
         >
           <div className="flex items-center gap-1.5 min-w-0 text-[12px] font-label font-semibold">
             <span className="material-symbols-outlined text-[15px] shrink-0" aria-hidden="true">
-              priority_high
+              {isFilterRuleToast ? 'filter_alt' : 'mail'}
             </span>
-            <span className="truncate">{ruleLabel}</span>
+            <span className="truncate">{headerLabel}</span>
             {item.tag && (
               <>
                 <span className="opacity-60" aria-hidden="true">
@@ -254,7 +271,11 @@ export const FilterToastCard: React.FC<FilterToastCardProps> = ({
             className={`flex items-center justify-between gap-2 px-4 py-2 border-t ${color.actionBarClass}`}
           >
             <span className={`font-label text-[11.5px] ${color.mutedTextClass}`}>
-              {item.hasAttachment ? '含附件 · 点击直达邮件' : '点击卡片查看邮件详情'}
+              {item.hasAttachment
+                ? '含附件 · 点击直达邮件'
+                : isFilterRuleToast
+                ? '点击卡片查看邮件详情'
+                : '素笺新邮件提醒 · 点击查看详情'}
             </span>
             <div className="flex items-center gap-1 shrink-0">
               {onMarkRead && !item.isPreview && (
@@ -322,9 +343,23 @@ export const FilterToastCard: React.FC<FilterToastCardProps> = ({
             <div className="min-w-0 flex-1 flex flex-col gap-0.5">
               <div className="flex items-center justify-between gap-2">
                 <div className="flex items-center gap-1.5 min-w-0 text-[11.5px]">
-                  <span className={`font-label font-semibold truncate ${color.accentTextClass}`}>
-                    {ruleLabel}
-                  </span>
+                  {isFilterRuleToast ? (
+                    <span
+                      className={`inline-flex items-center gap-0.5 font-label font-semibold truncate ${color.accentTextClass}`}
+                    >
+                      <span
+                        className="material-symbols-outlined text-[13px] shrink-0"
+                        aria-hidden="true"
+                      >
+                        filter_alt
+                      </span>
+                      <span className="truncate">{headerLabel}</span>
+                    </span>
+                  ) : (
+                    <span className={`font-label font-medium shrink-0 ${color.mutedTextClass}`}>
+                      {headerLabel}
+                    </span>
+                  )}
                   <span className={color.mutedTextClass} aria-hidden="true">
                     ·
                   </span>
@@ -367,7 +402,11 @@ export const FilterToastCard: React.FC<FilterToastCardProps> = ({
           {interactive && (
             <div className="flex items-center justify-between gap-2 pt-1.5 border-t border-current/10">
               <span className={`font-body text-[11.5px] ${color.mutedTextClass}`}>
-                {item.hasAttachment ? '附有邮件附件' : '素笺桌面提醒'}
+                {item.hasAttachment
+                  ? '附有邮件附件'
+                  : isFilterRuleToast
+                  ? '规则专属提醒 · 点击查看详情'
+                  : '素笺新邮件提醒 · 点击查看详情'}
               </span>
               <div className="flex items-center gap-1">
                 {onMarkRead && !item.isPreview && (
@@ -441,9 +480,23 @@ export const FilterToastCard: React.FC<FilterToastCardProps> = ({
         <div className="flex items-start justify-between gap-3">
           <div className="min-w-0 flex-1 flex flex-col gap-0.5">
             <div className="flex items-center gap-1.5 text-[11.5px] min-w-0">
-              <span className={`font-label font-semibold truncate ${color.accentTextClass}`}>
-                {ruleLabel}
-              </span>
+              {isFilterRuleToast ? (
+                <span
+                  className={`inline-flex items-center gap-0.5 font-label font-semibold truncate ${color.accentTextClass}`}
+                >
+                  <span
+                    className="material-symbols-outlined text-[13px] shrink-0"
+                    aria-hidden="true"
+                  >
+                    filter_alt
+                  </span>
+                  <span className="truncate">{headerLabel}</span>
+                </span>
+              ) : (
+                <span className={`font-label font-medium shrink-0 ${color.mutedTextClass}`}>
+                  {headerLabel}
+                </span>
+              )}
               <span className={color.mutedTextClass} aria-hidden="true">
                 ·
               </span>
@@ -498,7 +551,13 @@ export const FilterToastCard: React.FC<FilterToastCardProps> = ({
           className={`flex items-center justify-between gap-2 px-4 py-2 border-t ${color.actionBarClass}`}
         >
           <span className={`font-body text-[11.5px] truncate ${color.mutedTextClass}`}>
-            {item.tag ? `标签：${item.tag}` : item.hasAttachment ? '包含附件' : '素笺 LinenMail'}
+            {item.tag
+              ? `标签：${item.tag}`
+              : item.hasAttachment
+              ? '包含附件 · 点击查看详情'
+              : isFilterRuleToast
+              ? '规则命中提醒 · 点击查看详情'
+              : '素笺新邮件提醒 · 点击查看详情'}
           </span>
           <div className="flex items-center gap-1 shrink-0">
             {onMarkRead && !item.isPreview && (

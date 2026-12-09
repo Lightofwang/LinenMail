@@ -391,11 +391,16 @@ pub async fn run_sync_all_internal(
         db.list_accounts_with_secrets()?
     };
 
-    let (notify_enabled, quiet_night) = {
+    let (notify_enabled, quiet_night, default_notify_color, default_notify_style) = {
         let db = db_arc.lock().map_err(|_| "数据库锁异常".to_string())?;
         let settings = db.get_system_settings()?;
         let profile = db.get_user_profile()?;
-        (settings.desktop_notifications, profile.quiet_night_mode)
+        (
+            settings.desktop_notifications,
+            profile.quiet_night_mode,
+            settings.default_notify_color,
+            settings.default_notify_style,
+        )
     };
 
     let db_for_task = Arc::clone(&db_arc);
@@ -426,9 +431,14 @@ pub async fn run_sync_all_internal(
 
     let new_unread_count = notifications.len();
 
-    // Deliver new unread mail alerts (filter-styled bottom-right overlay on desktop, native notification on mobile)
+    // Deliver new unread mail alerts (styled bottom-right overlay on desktop, native notification on mobile)
     if notify_enabled && new_unread_count > 0 && !is_in_quiet_hours(quiet_night) {
-        deliver_incoming_mail_notifications(app, &notifications);
+        deliver_incoming_mail_notifications(
+            app,
+            &notifications,
+            &default_notify_color,
+            &default_notify_style,
+        );
     }
 
     let summary = SyncSummary {
@@ -471,11 +481,16 @@ pub async fn run_sync_account_internal(
         });
     };
 
-    let (notify_enabled, quiet_night) = {
+    let (notify_enabled, quiet_night, default_notify_color, default_notify_style) = {
         let db = db_arc.lock().map_err(|_| "数据库锁异常".to_string())?;
         let settings = db.get_system_settings()?;
         let profile = db.get_user_profile()?;
-        (settings.desktop_notifications, profile.quiet_night_mode)
+        (
+            settings.desktop_notifications,
+            profile.quiet_night_mode,
+            settings.default_notify_color,
+            settings.default_notify_style,
+        )
     };
 
     let db_for_task = Arc::clone(&db_arc);
@@ -491,7 +506,12 @@ pub async fn run_sync_account_internal(
     let new_unread_count = notifications.len();
 
     if notify_enabled && new_unread_count > 0 && !is_in_quiet_hours(quiet_night) {
-        deliver_incoming_mail_notifications(app, &notifications);
+        deliver_incoming_mail_notifications(
+            app,
+            &notifications,
+            &default_notify_color,
+            &default_notify_style,
+        );
     }
 
     let summary = SyncSummary {
@@ -1490,9 +1510,77 @@ fn dispatch_desktop_toasts(
     Ok(())
 }
 
+#[cfg(any(desktop, test))]
+fn resolve_notify_value(
+    override_value: Option<&str>,
+    global_default: &str,
+    hard_fallback: &str,
+) -> String {
+    override_value
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .or_else(|| {
+            let trimmed = global_default.trim();
+            if trimmed.is_empty() {
+                None
+            } else {
+                Some(trimmed)
+            }
+        })
+        .unwrap_or(hard_fallback)
+        .to_string()
+}
+
+#[cfg(any(desktop, test))]
+fn incoming_notification_priority(
+    n: &crate::mail_protocol::SyncedMailNotification,
+) -> u8 {
+    let custom_color = n
+        .notify_color
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+    let custom_style = n
+        .notify_style
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+    let has_custom = custom_color.is_some() || custom_style.is_some();
+
+    if has_custom {
+        match custom_style {
+            Some("urgent") => 5,
+            Some("wax-seal") => 4,
+            _ => 3,
+        }
+    } else if n.rule_id.is_some() {
+        2
+    } else {
+        1
+    }
+}
+
+#[cfg(any(desktop, test))]
+fn select_top_incoming_notifications(
+    notifications: &[crate::mail_protocol::SyncedMailNotification],
+    max_items: usize,
+) -> Vec<&crate::mail_protocol::SyncedMailNotification> {
+    let mut indexed: Vec<(usize, &crate::mail_protocol::SyncedMailNotification)> =
+        notifications.iter().enumerate().collect();
+    indexed.sort_by(|(idx_a, a), (idx_b, b)| {
+        incoming_notification_priority(b)
+            .cmp(&incoming_notification_priority(a))
+            .then_with(|| idx_b.cmp(idx_a))
+    });
+    indexed.truncate(max_items);
+    indexed.into_iter().map(|(_, item)| item).collect()
+}
+
 fn deliver_incoming_mail_notifications(
     app: &AppHandle,
     notifications: &[crate::mail_protocol::SyncedMailNotification],
+    #[allow(unused_variables)] default_notify_color: &str,
+    #[allow(unused_variables)] default_notify_style: &str,
 ) {
     if notifications.is_empty() {
         return;
@@ -1500,9 +1588,9 @@ fn deliver_incoming_mail_notifications(
 
     #[cfg(desktop)]
     {
-        let start = notifications.len().saturating_sub(3);
-        let toasts: Vec<FilterToastItem> = notifications[start..]
-            .iter()
+        let selected = select_top_incoming_notifications(notifications, 3);
+        let toasts: Vec<FilterToastItem> = selected
+            .into_iter()
             .map(|n| FilterToastItem {
                 id: format!("toast-{}", Uuid::new_v4()),
                 email_id: n.email_id.clone(),
@@ -1517,14 +1605,16 @@ fn deliver_incoming_mail_notifications(
                 rule_name: n.rule_name.clone(),
                 tag: n.tag.clone(),
                 folder: n.folder.clone(),
-                notify_color: n
-                    .notify_color
-                    .clone()
-                    .unwrap_or_else(|| "terracotta".to_string()),
-                notify_style: n
-                    .notify_style
-                    .clone()
-                    .unwrap_or_else(|| "letterpress".to_string()),
+                notify_color: resolve_notify_value(
+                    n.notify_color.as_deref(),
+                    default_notify_color,
+                    "terracotta",
+                ),
+                notify_style: resolve_notify_value(
+                    n.notify_style.as_deref(),
+                    default_notify_style,
+                    "letterpress",
+                ),
                 has_attachment: n.has_attachment,
                 is_preview: false,
             })
@@ -1737,44 +1827,30 @@ pub fn send_test_notification(
 ) -> Result<(), String> {
     #[cfg(desktop)]
     {
-        let custom_rule = state
+        let (default_color, default_style) = state
             .db
             .lock()
             .ok()
-            .and_then(|db| db.list_filters().ok())
-            .and_then(|rules| {
-                rules.into_iter().find(|r| {
-                    r.enabled
-                        && r.notify_enabled != Some(false)
-                        && (r.notify_color.is_some() || r.notify_style.is_some())
-                })
-            });
+            .and_then(|db| db.get_system_settings().ok())
+            .map(|s| (s.default_notify_color, s.default_notify_style))
+            .unwrap_or_else(|| ("terracotta".to_string(), "letterpress".to_string()));
 
         let toast = FilterToastItem {
             id: format!("preview-{}", Uuid::new_v4()),
-            email_id: "preview-test".into(),
+            email_id: "preview-default-test".into(),
             account_id: None,
             sender: "素笺 LinenMail".into(),
             sender_email: "notify@linenmail.cn".into(),
             initials: "素".into(),
-            subject: match &custom_rule {
-                Some(r) => format!("规则「{}」右下角样式测试", r.name),
-                None => "桌面右下角新邮件提醒已就绪".into(),
-            },
-            preview: "收到新邮件时将按命中的过滤器配色与卡片样式在屏幕右下角轻盈弹出，点击即可直达邮件详情。".into(),
+            subject: "默认新邮件桌面提醒样式测试".into(),
+            preview: "普通未读新邮件及选择「跟随全局默认」的过滤规则来信时，将按当前默认配色与卡片造型在屏幕右下角弹出，点击即可直达邮件详情。".into(),
             time_label: Local::now().format("%H:%M").to_string(),
-            rule_id: custom_rule.as_ref().map(|r| r.id.clone()),
-            rule_name: custom_rule.as_ref().map(|r| r.name.clone()),
-            tag: custom_rule.as_ref().and_then(|r| r.action_tag.clone()),
+            rule_id: None,
+            rule_name: None,
+            tag: None,
             folder: "inbox".into(),
-            notify_color: custom_rule
-                .as_ref()
-                .and_then(|r| r.notify_color.clone())
-                .unwrap_or_else(|| "terracotta".into()),
-            notify_style: custom_rule
-                .as_ref()
-                .and_then(|r| r.notify_style.clone())
-                .unwrap_or_else(|| "letterpress".into()),
+            notify_color: resolve_notify_value(None, &default_color, "terracotta"),
+            notify_style: resolve_notify_value(None, &default_style, "letterpress"),
             has_attachment: false,
             is_preview: true,
         };
@@ -2176,3 +2252,83 @@ pub fn open_release_page(
     updater::open_release_page_validated(url.as_deref().unwrap_or(""), &configured_mirror)
 }
 
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::mail_protocol::SyncedMailNotification;
+
+    fn make_notif(
+        email_id: &str,
+        rule_id: Option<&str>,
+        notify_color: Option<&str>,
+        notify_style: Option<&str>,
+    ) -> SyncedMailNotification {
+        SyncedMailNotification {
+            email_id: email_id.to_string(),
+            account_id: None,
+            sender: "测试发件人".to_string(),
+            sender_email: "test@example.com".to_string(),
+            initials: "测".to_string(),
+            subject: email_id.to_string(),
+            preview: "preview".to_string(),
+            time_label: "10:00".to_string(),
+            folder: "inbox".to_string(),
+            tag: None,
+            has_attachment: false,
+            rule_id: rule_id.map(str::to_string),
+            rule_name: rule_id.map(str::to_string),
+            notify_color: notify_color.map(str::to_string),
+            notify_style: notify_style.map(str::to_string),
+        }
+    }
+
+    #[test]
+    fn test_resolve_notify_value_fallback_chain() {
+        assert_eq!(
+            resolve_notify_value(Some("crimson"), "cobalt", "terracotta"),
+            "crimson"
+        );
+        assert_eq!(
+            resolve_notify_value(Some("  "), "cobalt", "terracotta"),
+            "cobalt"
+        );
+        assert_eq!(
+            resolve_notify_value(None, "wax-seal", "letterpress"),
+            "wax-seal"
+        );
+        assert_eq!(
+            resolve_notify_value(None, "   ", "letterpress"),
+            "letterpress"
+        );
+    }
+
+    #[test]
+    fn test_select_top_incoming_notifications_preserves_urgent_over_normal() {
+        let items = vec![
+            make_notif("m0-urgent", Some("r1"), Some("crimson"), Some("urgent")),
+            make_notif("m1-normal-old", None, None, None),
+            make_notif("m2-wax", Some("r2"), Some("amber"), Some("wax-seal")),
+            make_notif("m3-normal-mid", None, None, None),
+            make_notif("m4-follow-default", Some("r3"), None, None),
+            make_notif("m5-normal-latest", None, None, None),
+        ];
+
+        let top = select_top_incoming_notifications(&items, 3);
+        let ids: Vec<&str> = top.into_iter().map(|n| n.email_id.as_str()).collect();
+        assert_eq!(ids, vec!["m0-urgent", "m2-wax", "m4-follow-default"]);
+    }
+
+    #[test]
+    fn test_select_top_incoming_notifications_keeps_latest_within_same_tier() {
+        let items = vec![
+            make_notif("n0", None, None, None),
+            make_notif("n1", None, None, None),
+            make_notif("n2", None, None, None),
+            make_notif("n3", None, None, None),
+        ];
+
+        let top = select_top_incoming_notifications(&items, 3);
+        let ids: Vec<&str> = top.into_iter().map(|n| n.email_id.as_str()).collect();
+        assert_eq!(ids, vec!["n3", "n2", "n1"]);
+    }
+}

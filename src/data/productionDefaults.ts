@@ -38,6 +38,8 @@ export const DEFAULT_SYSTEM_SETTINGS: SystemSettingsState = {
   cacheText: '本地附件缓存当前占用 0 KB',
   minimizeToTray: true,
   desktopNotifications: true,
+  defaultNotifyColor: 'terracotta',
+  defaultNotifyStyle: 'letterpress',
 };
 
 export const DEFAULT_LLM_PROFILES: LlmProfile[] = [];

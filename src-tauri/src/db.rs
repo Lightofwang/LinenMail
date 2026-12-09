@@ -1947,7 +1947,7 @@ impl Database {
         }
 
         if let Ok(rules) = self.list_filters() {
-            let mut has_custom_style = false;
+            let mut best_notify_rank: Option<(bool, u8)> = None;
             for rule in rules.into_iter().filter(|r| r.enabled) {
                 if email_matches_rule(mail, &rule) {
                     if let Some(ref tag) = rule.action_tag {
@@ -1989,15 +1989,29 @@ impl Database {
                         .filter(|s| !s.is_empty())
                         .map(|s| s.to_string());
                     let rule_has_custom = rule_color.is_some() || rule_style.is_some();
+                    let style_urgency = if rule_has_custom {
+                        match rule_style.as_deref() {
+                            Some("urgent") => 4,
+                            Some("wax-seal") => 3,
+                            Some("letterpress") => 2,
+                            Some("minimal") => 1,
+                            _ => 0,
+                        }
+                    } else {
+                        0
+                    };
+                    let candidate_rank = (rule_has_custom, style_urgency);
 
-                    if outcome.matched_rule_id.is_none() || (!has_custom_style && rule_has_custom) {
+                    let should_replace = match best_notify_rank {
+                        None => true,
+                        Some(current_rank) => candidate_rank > current_rank,
+                    };
+                    if should_replace {
                         outcome.matched_rule_id = Some(rule.id.clone());
                         outcome.matched_rule_name = Some(rule.name.clone());
                         outcome.notify_color = rule_color;
                         outcome.notify_style = rule_style;
-                        if rule_has_custom {
-                            has_custom_style = true;
-                        }
+                        best_notify_rank = Some(candidate_rank);
                     }
 
                     let _ = self.conn.execute(

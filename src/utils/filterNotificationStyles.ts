@@ -218,6 +218,60 @@ export function resolveNotifyStyle(styleId?: string | null): NotifyStylePreset {
   );
 }
 
+export function hasCustomRuleNotification(
+  rule: Pick<FilterRuleItem, 'notifyColor' | 'notifyStyle'>
+): boolean {
+  return Boolean(rule.notifyColor?.trim() || rule.notifyStyle?.trim());
+}
+
+export function resolveRuleEffectiveNotification(
+  rule: Pick<FilterRuleItem, 'notifyColor' | 'notifyStyle'>,
+  defaults?: { color?: string | null; style?: string | null }
+): {
+  isCustom: boolean;
+  color: NotifyColorPreset;
+  style: NotifyStylePreset;
+} {
+  const isCustom = hasCustomRuleNotification(rule);
+  const effectiveColorId = rule.notifyColor?.trim() || defaults?.color || 'terracotta';
+  const effectiveStyleId = rule.notifyStyle?.trim() || defaults?.style || 'letterpress';
+  return {
+    isCustom,
+    color: resolveNotifyColor(effectiveColorId),
+    style: resolveNotifyStyle(effectiveStyleId),
+  };
+}
+
+export function buildPreviewToastForDefault(params?: {
+  notifyColor?: string | null;
+  notifyStyle?: string | null;
+}): FilterToastItem {
+  const now = new Date();
+  const timeLabel = `${String(now.getHours()).padStart(2, '0')}:${String(
+    now.getMinutes()
+  ).padStart(2, '0')}`;
+  return {
+    id: `preview-default-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+    emailId: 'preview-default-toast',
+    accountId: null,
+    sender: '素笺 LinenMail',
+    senderEmail: 'notify@linenmail.local',
+    initials: '素',
+    subject: '默认新邮件桌面提醒样式预览',
+    preview:
+      '普通未读新邮件及选择「跟随全局默认」的过滤规则命中来信时，均会按此配色与卡片造型在屏幕右下角弹出。',
+    timeLabel,
+    ruleId: null,
+    ruleName: null,
+    tag: null,
+    folder: 'inbox',
+    notifyColor: resolveNotifyColor(params?.notifyColor).id,
+    notifyStyle: resolveNotifyStyle(params?.notifyStyle).id,
+    hasAttachment: false,
+    isPreview: true,
+  };
+}
+
 export function buildPreviewToastForRule(params: {
   ruleId?: string | null;
   ruleName?: string | null;
@@ -248,7 +302,7 @@ export function buildPreviewToastForRule(params: {
     subject: `关于「${cleanRuleName}」的新邮件提醒样式预览`,
     preview: `${folderHint} · 这是该过滤规则命中新邮件时在 Windows 屏幕右下角呈现的真实弹窗效果。`,
     timeLabel,
-    ruleId: params.ruleId || null,
+    ruleId: params.ruleId?.trim() || 'preview-rule',
     ruleName: cleanRuleName,
     tag: cleanTag,
     folder: 'inbox',
@@ -259,11 +313,16 @@ export function buildPreviewToastForRule(params: {
   };
 }
 
-export function describeRuleNotification(rule: FilterRuleItem): string {
+export function describeRuleNotification(
+  rule: FilterRuleItem,
+  defaults?: { color?: string | null; style?: string | null }
+): string {
   if (rule.notifyEnabled === false) {
     return '静默免打扰';
   }
-  const color = resolveNotifyColor(rule.notifyColor);
-  const style = resolveNotifyStyle(rule.notifyStyle);
-  return `${color.name} · ${style.name}`;
+  const { isCustom, color, style } = resolveRuleEffectiveNotification(rule, defaults);
+  if (!isCustom) {
+    return `跟随默认（${color.name} · ${style.name}）`;
+  }
+  return `专属样式：${color.name} · ${style.name}`;
 }

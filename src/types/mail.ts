@@ -300,6 +300,8 @@ export interface SystemSettingsState {
   autoCheckUpdates?: boolean;
   skippedUpdateVersion?: string;
   updateMirrorUrl?: string;
+  defaultNotifyColor?: FilterNotifyColor;
+  defaultNotifyStyle?: FilterNotifyStyle;
 }
 
 export interface SendEmailPayload {
