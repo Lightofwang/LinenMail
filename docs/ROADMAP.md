@@ -14,6 +14,7 @@
 - [ ] **P1 - Windows 默认新邮件弹窗与过滤器差异化样式体系**：支持全局默认新邮件右下角提醒样式（可独立配置与测试），并与过滤规则的「跟随默认 / 专属覆盖 / 静默免打扰」三态模型联动
 - [ ] **P1 - 富文本 HTML 邮件安全渲染**：保留原始 HTML 字段，前端引入 `iframe sandbox` + 远程追踪像素默认拦截开关
 - [ ] **P1 - SQLite 并发与搜索优化**：确认开启 `WAL` 模式，引入 FTS5 全文检索索引提升万级邮件搜索速度
+- [ ] **P2 - README 产品介绍升级与真实脱敏截图体系**：基于脱敏演示数据生成桌面/移动端/弹窗样式真实截图至 `docs/screenshots/`，清理 `public/assets/aistudio/` 冗余调试图片并同步更新 `README.md`
 - [ ] **P2 - 现代邮箱 OAuth2 认证**：支持 Gmail / Outlook XOAUTH2 授权流与自动续期
 
 ---
@@ -188,6 +189,64 @@ LinenMail 当前存在 **Windows NSIS 安装版**、**Windows 便携版 (`portab
 ### 4. 前后端改动文件范围
 - **Rust 后端**：`src-tauri/src/models.rs`、`src-tauri/src/db.rs`、`src-tauri/src/commands.rs`
 - **前端**：`src/types/mail.ts`、`src/data/productionDefaults.ts`、`src/utils/filterNotificationStyles.ts`、`src/components/FilterToastCard.tsx`、`src/views/SystemSettingsView.tsx`
+
+### 5. 给施工 AI 的可直接复制指令
+> 请严格参照本规格书及仓库根目录 `GEMINI.md` 施工，完整 Prompt 见本次架构师对话输出《AI Studio 施工专用 Prompt》。
+
+---
+
+## 功能规格书：README 真实页面截图与文档展示升级 (README Screenshots Spec)
+
+### 1. 核心避坑清单（4 大红线）
+1. **构建产物零污染（严禁存放于 `public/`）**：
+   - `README.md` 引用的全部展示截图必须统一存放于 `docs/screenshots/` 目录。**严禁**放入 `public/`（否则 Vite 打包时会自动全量复制到 `dist/`，直接膨胀 Windows/macOS/Android 安装包体积）。
+   - 顺手清理历史冗余：当前 `public/assets/aistudio/` 下存在 36 个未在源码（`src/` 与 `index.html`）中引用的调试图片与截图（合计约 3.7 MB），应在施工中核实零引用后一并清理，仅保留 `public/apple-touch-icon.png`、`public/favicon.png` 与 `src/assets/images/linenmail_app_icon_1796396538004.jpg`。
+2. **隐私信息零泄露红线**：
+   - 严禁直接把个人真实邮箱账号、真实邮件主题/正文、联系人信息、私密 AI 中转地址或本机用户名目录截进公开 GitHub 仓库的截图。
+   - 截图必须基于仓库内置的脱敏演示数据 `src/data/demoFixtures.ts`（林晨曦、陈思远、苏婉清等虚拟场景数据；生产构建下经 `import.meta.env.DEV` 静态剔除，不进入安装包）截取 **100% 真实渲染界面**。
+3. **杜绝裂图与第三方外链依赖**：
+   - `README.md` 一律采用相对路径（`./docs/screenshots/<name>.png`）引用仓库内截图，禁止依赖第三方不稳定图床。
+   - **铁律**：严禁在 `docs/screenshots/` 尚未真实写入对应 PNG 文件之前就在 `README.md` 中提前插入死链接，避免 GitHub 首页出现破损图片图标。
+4. **体积与多主题阅读体验**：
+   - 桌面端截图推荐视口 `1280×800` 或 `1440×900`，移动端截图推荐视口 `390×844`（2x DPR 或清晰 1x），单张图片建议压缩控制在 `≤ 300 KB` 以内；
+   - GitHub README 排版兼顾桌面端与深色/浅色主题，推荐使用带柔和圆角视觉的 Markdown 表格或居中 HTML `<img src="./docs/screenshots/..." width="..." alt="..." />` 布局。
+
+---
+
+### 2. 核心页面截图清单（`docs/screenshots/`）
+建议精选以下 **5 张** 覆盖桌面、写信 AI、特色通知、系统配置与移动端的真实界面截图：
+1. `docs/screenshots/desktop-inbox.png` — **三栏桌面主界面**（收件箱列表 + 暖纸张阅读栏 + 侧边栏智能文件夹/标签）
+2. `docs/screenshots/desktop-compose-ai.png` — **写信编辑与 AI 润色/翻译助手**（展示收件人芯片、正文编辑与 AI 辅助区）
+3. `docs/screenshots/desktop-toast-styles.png` — **Windows 右下角 4 款新邮件弹窗样式**（集中展示 `FilterToastCard` 的素笺信封、急件封条、朱印请柬、极简微笺四种真实卡片渲染）
+4. `docs/screenshots/desktop-settings.png` — **系统设置工作台**（展示自动过滤规则、自定义标签配色、AI 大模型、更新设置等核心配置）
+5. `docs/screenshots/mobile-inbox.png` — **移动端 / Android 响应式收件箱界面**（390×844 窄屏视图与底部导航栏）
+
+---
+
+### 3. 可复现的真实页面截图方案（Dev-only 视图路由 + 自动化截屏脚本）
+1. **前端开发态快捷入口（仅 `import.meta.env.DEV` 生效，生产打包 0 残留）**：
+   - 在 `src/App.tsx` 开发预览模式（`import.meta.env.DEV && !mailService.isDesktop()`）下读取 URL 查询参数 `?demoView=`：
+     - `inbox`：自动打开主收件箱并选中第一封示例邮件（`mail-1`）；
+     - `compose`：自动进入写信页并预填一段脱敏商务回复示例；
+     - `settings`：自动进入系统设置页面（支持可选 `&section=filters-section|labels-section|llm-section|sync-section|about-section` 滚动定位）；
+     - `toast-showcase`：仅在 `DEV` 下渲染一个居中画板，横向/网格呈现 4 款真实 `FilterToastCard` 组件实例（`autoDismiss={false}`），便于一次截取高质量弹窗样式图。
+   - **生产包安全验证**：上述逻辑必须完全包裹在 `import.meta.env.DEV` 条件分支内，确保 `npm run build` 打包后 `demoFixtures.ts` 依然被完整 tree-shake 剔除。
+2. **自动化截屏脚本 (`scripts/capture-screenshots.mjs`)**：
+   - 脚本启动 `npx vite --port 4173 --strictPort`，优先尝试探测本地可用的 Playwright 或系统 Chrome/Edge Headless，依次访问 `?demoView=inbox`、`compose`、`toast-showcase`、`settings`（桌面视口）与 `?demoView=inbox`（移动端 `390×844` 视口）截取高清 PNG 保存至 `docs/screenshots/`，结束后自动关闭临时进程。
+   - 若执行环境（如部分网页端容器）未安装无头浏览器，脚本应打印明确的手动截屏操作指引并友好退出，不破坏正常开发/构建流程。
+
+---
+
+### 4. `README.md` 内容与真实截图同步升级要点
+1. **新增「📸 界面预览（Screenshots）」板块**（置于标题简介之后、核心特性之前）：
+   - 主图全宽展示 `desktop-inbox.png`；
+   - 下方用 2×2 网格表格展示 `desktop-compose-ai.png`、`desktop-toast-styles.png`、`desktop-settings.png` 与 `mobile-inbox.png`（配合简短中文说明与宽度控制）。
+2. **修正与同步已过时的文档说明**：
+   - **技术栈修正**：将过时的 `native-tls` 更正为当前实际使用的 `rustls`（pure-Rust `ring`，零 OpenSSL 外部依赖）。
+   - **能力清单同步**：补全「跨平台自动更新（SHA-256 校验 + 便携版无损自替换）」「Windows 右下角默认新邮件弹窗 + 过滤规则差异化样式」「个人标签自定义颜色与快捷键」等已落地功能。
+   - **项目结构同步**：补全 `.github/workflows/release.yml`、`build-macos.yml`、`build-android.yml`、`src-tauri/src/updater.rs`、`src-tauri/src/carddav.rs` 等现有模块。
+
+---
 
 ### 5. 给施工 AI 的可直接复制指令
 > 请严格参照本规格书及仓库根目录 `GEMINI.md` 施工，完整 Prompt 见本次架构师对话输出《AI Studio 施工专用 Prompt》。
