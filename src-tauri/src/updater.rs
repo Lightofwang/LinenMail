@@ -563,6 +563,11 @@ pub fn cleanup_stale_update_artifacts(data_dir: &Path, current_version: &str) {
 async fn fetch_manifest(client: &reqwest::Client, url: &str) -> Result<RemoteManifest, String> {
     let resp = client
         .get(url)
+        .header(
+            reqwest::header::CACHE_CONTROL,
+            "no-cache, no-store, max-age=0",
+        )
+        .header(reqwest::header::PRAGMA, "no-cache")
         .send()
         .await
         .map_err(|e| format!("请求更新清单失败 ({}): {}", url, e))?;

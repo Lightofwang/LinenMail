@@ -208,6 +208,7 @@ export default function App() {
   } | null>(null);
   const [sentToast, setSentToast] = useState<string | null>(null);
   const [availableUpdate, setAvailableUpdate] = useState<UpdateCheckResult | null>(null);
+  const [lastUpdateCheckAt, setLastUpdateCheckAt] = useState<number | null>(null);
   const [updateBannerDismissed, setUpdateBannerDismissed] = useState<boolean>(false);
   const [composeUpdateConfirmOpen, setComposeUpdateConfirmOpen] = useState<boolean>(false);
   const lastBackExitAttemptRef = useRef<number>(0);
@@ -216,7 +217,10 @@ export default function App() {
   const sentToastTimerRef = useRef<number | null>(null);
   const lastForegroundSyncRef = useRef<number>(0);
   const startupSyncRanRef = useRef<boolean>(false);
-  const startupUpdateCheckRanRef = useRef<boolean>(false);
+  const updateCheckInFlightRef = useRef<boolean>(false);
+  const lastUpdateCheckAtRef = useRef<number>(0);
+  const updateSchedulerStartedAtRef = useRef<number>(Date.now());
+  const lastNotifiedUpdateVersionRef = useRef<string | null>(null);
   const systemSettingsRef = useRef<SystemSettingsState>(systemSettings);
   systemSettingsRef.current = systemSettings;
   const pendingOpenEmailIdRef = useRef<string | null>(null);
@@ -247,28 +251,135 @@ export default function App() {
     };
   }, []);
 
-  // Silent background update check 8 seconds after startup (respects autoCheckUpdates & skippedUpdateVersion)
-  useEffect(() => {
-    if (!mailService.isDesktop() || startupUpdateCheckRanRef.current) return;
-    startupUpdateCheckRanRef.current = true;
-    const timer = window.setTimeout(() => {
+  const autoCheckUpdatesEnabled = systemSettings.autoCheckUpdates !== false;
+
+  const runUpdateCheck = useCallback(
+    async (
+      source: 'startup' | 'retry' | 'interval' | 'resume'
+    ): Promise<'ok' | 'failed' | 'skipped'> => {
+      if (!mailService.isDesktop()) return 'skipped';
       const cfg = systemSettingsRef.current;
-      if (cfg.autoCheckUpdates === false) return;
-      void mailService
-        .checkForUpdates(cfg.updateMirrorUrl || undefined)
-        .then((res) => {
-          if (!res.hasUpdate) return;
-          const skipped = (systemSettingsRef.current.skippedUpdateVersion || '').trim();
-          if (skipped && skipped === res.latestVersion) return;
-          setAvailableUpdate(res);
-          setUpdateBannerDismissed(false);
-        })
-        .catch(() => {
-          // Silent failure on startup check
+      if (cfg.autoCheckUpdates === false) return 'skipped';
+      if (updateCheckInFlightRef.current) return 'skipped';
+
+      updateCheckInFlightRef.current = true;
+      try {
+        const res = await mailService.checkForUpdates(cfg.updateMirrorUrl || undefined);
+        const checkedAt = Date.now();
+        lastUpdateCheckAtRef.current = checkedAt;
+        setLastUpdateCheckAt(checkedAt);
+        setAvailableUpdate(res);
+
+        if (res.hasUpdate) {
+          const latestCfg = systemSettingsRef.current;
+          const skipped = (latestCfg.skippedUpdateVersion || '').trim();
+          if (latestCfg.autoCheckUpdates === false || (skipped && skipped === res.latestVersion)) {
+            setUpdateBannerDismissed(true);
+          } else if (
+            source === 'interval' ||
+            lastNotifiedUpdateVersionRef.current !== res.latestVersion
+          ) {
+            lastNotifiedUpdateVersionRef.current = res.latestVersion;
+            setUpdateBannerDismissed(false);
+          }
+        }
+        return 'ok';
+      } catch {
+        // Silent failure on background checks — never disturb the user
+        return 'failed';
+      } finally {
+        updateCheckInFlightRef.current = false;
+      }
+    },
+    []
+  );
+
+  // Three-stage background auto-update scheduler:
+  // 1) Startup check after 8s (+ single 5-minute backoff retry on network failure)
+  // 2) Periodic silent polling every 2 hours while resident in tray/desktop
+  // 3) Focus / visibility resume check (debounced 1.5s, 30-minute cooldown)
+  useEffect(() => {
+    if (!mailService.isDesktop() || !autoCheckUpdatesEnabled) return;
+
+    const STARTUP_DELAY_MS = 8 * 1000;
+    const RETRY_DELAY_MS = 5 * 60 * 1000;
+    const PERIODIC_INTERVAL_MS = 2 * 60 * 60 * 1000;
+    const RESUME_COOLDOWN_MS = 30 * 60 * 1000;
+    const RESUME_DEBOUNCE_MS = 1500;
+
+    let active = true;
+    let startupTimer: number | null = null;
+    let retryTimer: number | null = null;
+    let resumeTimer: number | null = null;
+
+    if (
+      lastUpdateCheckAtRef.current === 0 ||
+      Date.now() - lastUpdateCheckAtRef.current >= RESUME_COOLDOWN_MS
+    ) {
+      startupTimer = window.setTimeout(() => {
+        startupTimer = null;
+        if (!active) return;
+        void runUpdateCheck('startup').then((outcome) => {
+          if (!active || outcome !== 'failed') return;
+          retryTimer = window.setTimeout(() => {
+            retryTimer = null;
+            if (!active) return;
+            void runUpdateCheck('retry');
+          }, RETRY_DELAY_MS);
         });
-    }, 8000);
-    return () => window.clearTimeout(timer);
-  }, []);
+      }, STARTUP_DELAY_MS);
+    }
+
+    const intervalId = window.setInterval(() => {
+      if (!active) return;
+      void runUpdateCheck('interval');
+    }, PERIODIC_INTERVAL_MS);
+
+    const scheduleResumeCheck = () => {
+      if (!active) return;
+      if (document.visibilityState === 'hidden') return;
+      if (updateCheckInFlightRef.current) return;
+      const baselineAt =
+        lastUpdateCheckAtRef.current > 0
+          ? lastUpdateCheckAtRef.current
+          : updateSchedulerStartedAtRef.current;
+      if (Date.now() - baselineAt < RESUME_COOLDOWN_MS) return;
+
+      if (resumeTimer !== null) {
+        window.clearTimeout(resumeTimer);
+      }
+      resumeTimer = window.setTimeout(() => {
+        resumeTimer = null;
+        if (!active) return;
+        if (document.visibilityState === 'hidden') return;
+        const latestBaseline =
+          lastUpdateCheckAtRef.current > 0
+            ? lastUpdateCheckAtRef.current
+            : updateSchedulerStartedAtRef.current;
+        if (Date.now() - latestBaseline < RESUME_COOLDOWN_MS) return;
+        void runUpdateCheck('resume');
+      }, RESUME_DEBOUNCE_MS);
+    };
+
+    const handleVisibilityChange = () => {
+      if (document.visibilityState === 'visible') {
+        scheduleResumeCheck();
+      }
+    };
+
+    window.addEventListener('focus', scheduleResumeCheck);
+    document.addEventListener('visibilitychange', handleVisibilityChange);
+
+    return () => {
+      active = false;
+      if (startupTimer !== null) window.clearTimeout(startupTimer);
+      if (retryTimer !== null) window.clearTimeout(retryTimer);
+      if (resumeTimer !== null) window.clearTimeout(resumeTimer);
+      window.clearInterval(intervalId);
+      window.removeEventListener('focus', scheduleResumeCheck);
+      document.removeEventListener('visibilitychange', handleVisibilityChange);
+    };
+  }, [autoCheckUpdatesEnabled, runUpdateCheck]);
 
   const refreshFromSqlite = useCallback(async () => {
     const snap = await mailService.getWorkspace();
@@ -1789,10 +1900,19 @@ export default function App() {
           initialSection={settingsInitialSection}
           onInitialSectionConsumed={() => setSettingsInitialSection(null)}
           initialUpdateResult={availableUpdate}
-          onUpdateResultChange={(res) => {
+          lastUpdateCheckAt={lastUpdateCheckAt}
+          onUpdateResultChange={(res, checkedAt) => {
             setAvailableUpdate(res);
+            if (typeof checkedAt === 'number' && checkedAt > 0) {
+              lastUpdateCheckAtRef.current = checkedAt;
+              setLastUpdateCheckAt(checkedAt);
+            }
             if (res?.hasUpdate) {
-              setUpdateBannerDismissed(false);
+              const skipped = (systemSettingsRef.current.skippedUpdateVersion || '').trim();
+              if (!skipped || skipped !== res.latestVersion) {
+                lastNotifiedUpdateVersionRef.current = res.latestVersion;
+                setUpdateBannerDismissed(false);
+              }
             }
           }}
           onBackToInbox={() => handleNavigateRoute('inbox')}

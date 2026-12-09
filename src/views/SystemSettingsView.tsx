@@ -60,7 +60,8 @@ interface SystemSettingsViewProps {
   onUpdateSystemSettings: (next: Partial<SystemSettingsState>) => void;
   onClearCache: () => Promise<void>;
   initialUpdateResult?: UpdateCheckResult | null;
-  onUpdateResultChange?: (res: UpdateCheckResult | null) => void;
+  lastUpdateCheckAt?: number | null;
+  onUpdateResultChange?: (res: UpdateCheckResult | null, checkedAt?: number) => void;
 }
 
 const LLM_PRESETS = {
@@ -115,6 +116,23 @@ const LABEL_COLOR_OPTIONS = [
   { label: '靛蓝', dotClass: 'bg-light-tertiary' },
 ] as const;
 
+function formatLastUpdateCheckTime(timestamp: number | null): string {
+  if (!timestamp || !Number.isFinite(timestamp)) return '';
+  const dt = new Date(timestamp);
+  if (Number.isNaN(dt.getTime())) return '';
+  const now = new Date();
+  const pad = (n: number) => String(n).padStart(2, '0');
+  const hhmm = `${pad(dt.getHours())}:${pad(dt.getMinutes())}`;
+  const isSameDay =
+    dt.getFullYear() === now.getFullYear() &&
+    dt.getMonth() === now.getMonth() &&
+    dt.getDate() === now.getDate();
+  if (isSameDay) {
+    return `今天 ${hhmm}`;
+  }
+  return `${pad(dt.getMonth() + 1)}-${pad(dt.getDate())} ${hhmm}`;
+}
+
 export const SystemSettingsView: React.FC<SystemSettingsViewProps> = ({
   emails,
   imapFolders,
@@ -141,6 +159,7 @@ export const SystemSettingsView: React.FC<SystemSettingsViewProps> = ({
   onUpdateSystemSettings,
   onClearCache,
   initialUpdateResult = null,
+  lastUpdateCheckAt = null,
   onUpdateResultChange,
 }) => {
   const [activeNav, setActiveNav] = useState(initialSection || 'filters-section');
@@ -154,6 +173,7 @@ export const SystemSettingsView: React.FC<SystemSettingsViewProps> = ({
   const [mirrorSavedToast, setMirrorSavedToast] = useState<string | null>(null);
   const [checkingUpdate, setCheckingUpdate] = useState(false);
   const [updateResult, setUpdateResult] = useState<UpdateCheckResult | null>(initialUpdateResult);
+  const [localLastCheckedAt, setLocalLastCheckedAt] = useState<number | null>(lastUpdateCheckAt);
   const [updateError, setUpdateError] = useState<string | null>(null);
   const [downloadingUpdate, setDownloadingUpdate] = useState(false);
   const [updateProgress, setUpdateProgress] = useState<UpdateProgressEvent | null>(null);
@@ -250,10 +270,28 @@ export const SystemSettingsView: React.FC<SystemSettingsViewProps> = ({
   }, [systemSettings.updateMirrorUrl]);
 
   useEffect(() => {
-    if (initialUpdateResult && (!updateResult || initialUpdateResult.latestVersion !== updateResult.latestVersion)) {
+    if (initialUpdateResult) {
       setUpdateResult(initialUpdateResult);
     }
-  }, [initialUpdateResult, updateResult]);
+  }, [initialUpdateResult]);
+
+  useEffect(() => {
+    if (lastUpdateCheckAt && (!localLastCheckedAt || lastUpdateCheckAt > localLastCheckedAt)) {
+      setLocalLastCheckedAt(lastUpdateCheckAt);
+    }
+  }, [lastUpdateCheckAt, localLastCheckedAt]);
+
+  const effectiveLastCheckedAt = useMemo(() => {
+    const a = localLastCheckedAt ?? 0;
+    const b = lastUpdateCheckAt ?? 0;
+    const latest = Math.max(a, b);
+    return latest > 0 ? latest : null;
+  }, [localLastCheckedAt, lastUpdateCheckAt]);
+
+  const formattedLastCheckTime = useMemo(
+    () => formatLastUpdateCheckTime(effectiveLastCheckedAt),
+    [effectiveLastCheckedAt]
+  );
 
   useEffect(() => {
     isMountedRef.current = true;
@@ -788,8 +826,10 @@ export const SystemSettingsView: React.FC<SystemSettingsViewProps> = ({
     setInstallNotice(null);
     try {
       const res = await mailService.checkForUpdates(trimmedMirror);
+      const checkedAt = Date.now();
       setUpdateResult(res);
-      onUpdateResultChange?.(res);
+      setLocalLastCheckedAt(checkedAt);
+      onUpdateResultChange?.(res, checkedAt);
       if (
         !res.hasUpdate ||
         (downloadedPackage &&
@@ -1991,17 +2031,17 @@ export const SystemSettingsView: React.FC<SystemSettingsViewProps> = ({
             <div className="flex items-center justify-between gap-3">
               <div className="flex flex-col min-w-0 flex-1">
                 <span className="font-title text-title-md text-light-on-surface">
-                  启动时自动静默检查更新
+                  自动静默检查更新
                 </span>
                 <span className="font-body text-body-sm text-light-on-surface-variant">
-                  应用启动 8 秒后在后台检查是否有新版发布，发现新版本时以非侵入式提示横幅通知
+                  启动 8 秒后检查，并在后台每 2 小时及重新回到应用时（距上次超过 30 分钟）静默检查新版本，发现新版后以非侵入式横幅提醒
                 </span>
               </div>
               <div className="shrink-0">
                 <SwitchToggle
                   checked={systemSettings.autoCheckUpdates ?? true}
                   onChange={(next) => onUpdateSystemSettings({ autoCheckUpdates: next })}
-                  ariaLabel="切换启动时自动检查更新"
+                  ariaLabel="切换自动静默检查更新"
                 />
               </div>
             </div>
@@ -2104,13 +2144,18 @@ export const SystemSettingsView: React.FC<SystemSettingsViewProps> = ({
                     当前已是最新版本（v{updateResult.currentVersion}）
                   </span>
                 </div>
-                <span className="font-mono text-[11px] text-light-on-surface-variant">
-                  {updateResult.usedFallback
-                    ? '镜像不可达 · 已回退 GitHub 官方源'
-                    : updateResult.sourceUsed === 'mirror'
-                    ? '来自镜像加速源'
-                    : '来自 GitHub 官方源'}
-                </span>
+                <div className="flex flex-wrap items-center gap-x-2.5 gap-y-0.5 font-mono text-[11px] text-light-on-surface-variant tabular-nums">
+                  {formattedLastCheckTime && (
+                    <span>上次检查：{formattedLastCheckTime}</span>
+                  )}
+                  <span>
+                    {updateResult.usedFallback
+                      ? '镜像不可达 · 已回退 GitHub 官方源'
+                      : updateResult.sourceUsed === 'mirror'
+                      ? '来自镜像加速源'
+                      : '来自 GitHub 官方源'}
+                  </span>
+                </div>
               </div>
             )}
 
@@ -2136,13 +2181,18 @@ export const SystemSettingsView: React.FC<SystemSettingsViewProps> = ({
                       </button>
                     )}
                   </div>
-                  <span className="font-mono text-[11px] text-light-on-surface-variant">
-                    {updateResult.usedFallback
-                      ? '镜像不可达 · 已自动回退官方源'
-                      : updateResult.sourceUsed === 'mirror'
-                      ? '来源：镜像加速源'
-                      : '来源：GitHub 官方'}
-                  </span>
+                  <div className="flex flex-wrap items-center gap-x-2.5 gap-y-0.5 font-mono text-[11px] text-light-on-surface-variant tabular-nums">
+                    {formattedLastCheckTime && (
+                      <span>上次检查：{formattedLastCheckTime}</span>
+                    )}
+                    <span>
+                      {updateResult.usedFallback
+                        ? '镜像不可达 · 已自动回退官方源'
+                        : updateResult.sourceUsed === 'mirror'
+                        ? '来源：镜像加速源'
+                        : '来源：GitHub 官方'}
+                    </span>
+                  </div>
                 </div>
 
                 {updateResult.notes && (
