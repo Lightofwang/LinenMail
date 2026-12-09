@@ -1989,8 +1989,8 @@ export const MainInboxView: React.FC<MainInboxViewProps> = ({
             <div className="shrink-0 px-4 pt-3.5 pb-3.5 md:px-8 md:pt-6 md:pb-5 border-b border-light-surface-container-high">
             <div className="w-full max-w-[840px] mx-auto flex flex-col gap-3 md:gap-4">
             {/* Desktop Reader Top Toolbar */}
-            <div className="hidden md:flex items-center justify-between gap-gutter-md">
-              <div className="flex items-center gap-gutter-sm min-w-0">
+            <div className="hidden md:flex flex-wrap items-center justify-between gap-x-3 gap-y-2">
+              <div className="flex flex-wrap items-center gap-gutter-sm min-w-0">
                 {FORWARD_SUBJECT_RE.test(cleanMailText(activeMail.subject)) && (
                   <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-sm bg-light-primary/10 text-light-primary font-label text-label-sm whitespace-nowrap shrink-0">
                     <span className="material-symbols-outlined text-body-md" aria-hidden="true">
@@ -2026,12 +2026,21 @@ export const MainInboxView: React.FC<MainInboxViewProps> = ({
                 )}
               </div>
 
-              <div className="relative flex items-center gap-gutter-xs">
+              <div className="relative flex flex-wrap items-center justify-end gap-1 2xl:gap-gutter-xs ml-auto">
                 <button
                   type="button"
                   onClick={handleToggleTranslate}
                   disabled={translating}
-                  className={`inline-flex items-center gap-gutter-xs px-gutter-md py-gutter-xs rounded-full font-label text-label-md transition-colors duration-state-change whitespace-nowrap shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-light-primary cursor-pointer disabled:opacity-60 ${
+                  title={
+                    translating
+                      ? '正在翻译...'
+                      : showTranslation && translation
+                      ? '查看原文'
+                      : translation
+                      ? '查看译文（已缓存）'
+                      : '翻译邮件'
+                  }
+                  className={`inline-flex items-center gap-1 2xl:gap-gutter-xs px-2.5 py-1 2xl:px-gutter-md 2xl:py-gutter-xs rounded-full font-label text-label-sm 2xl:text-label-md transition-colors duration-state-change whitespace-nowrap shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-light-primary cursor-pointer disabled:opacity-60 ${
                     showTranslation && translation
                       ? 'bg-light-secondary-container text-light-on-secondary-container hover:bg-light-secondary-container/80'
                       : translation
@@ -2048,13 +2057,21 @@ export const MainInboxView: React.FC<MainInboxViewProps> = ({
                     {translating ? 'progress_activity' : 'translate'}
                   </span>
                   <span>
-                    {translating
-                      ? '正在翻译...'
-                      : showTranslation && translation
-                      ? '查看原文'
-                      : translation
-                      ? '查看译文（已缓存）'
-                      : '翻译邮件'}
+                    {translating ? (
+                      '翻译中...'
+                    ) : showTranslation && translation ? (
+                      '查看原文'
+                    ) : translation ? (
+                      <>
+                        <span className="2xl:hidden">查看译文</span>
+                        <span className="hidden 2xl:inline">查看译文（已缓存）</span>
+                      </>
+                    ) : (
+                      <>
+                        <span className="2xl:hidden">翻译</span>
+                        <span className="hidden 2xl:inline">翻译邮件</span>
+                      </>
+                    )}
                   </span>
                 </button>
 
@@ -2063,7 +2080,7 @@ export const MainInboxView: React.FC<MainInboxViewProps> = ({
                   onClick={() => handleReplyMail(activeMail, 'reply', quickReply)}
                   aria-label="回复此邮件"
                   title="在完整信纸中回复 (Shift + R)"
-                  className="inline-flex items-center gap-gutter-xs px-gutter-md py-gutter-xs rounded-full bg-light-primary/10 text-light-primary hover:bg-light-primary/18 font-label text-label-md transition-colors duration-state-change whitespace-nowrap shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-light-primary cursor-pointer"
+                  className="inline-flex items-center gap-1 2xl:gap-gutter-xs px-2.5 py-1 2xl:px-gutter-md 2xl:py-gutter-xs rounded-full bg-light-primary/10 text-light-primary hover:bg-light-primary/18 font-label text-label-sm 2xl:text-label-md transition-colors duration-state-change whitespace-nowrap shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-light-primary cursor-pointer"
                 >
                   <span className="material-symbols-outlined text-title-md" aria-hidden="true">
                     reply
@@ -2077,7 +2094,7 @@ export const MainInboxView: React.FC<MainInboxViewProps> = ({
                     onClick={() => handleReplyMail(activeMail, 'reply-all', quickReply)}
                     aria-label="回复全部"
                     title="回复全部参与者 (A)"
-                    className="inline-flex items-center gap-gutter-xs px-gutter-md py-gutter-xs rounded-full bg-light-surface-container-low text-light-on-surface hover:bg-light-surface-container font-label text-label-md transition-colors duration-state-change whitespace-nowrap shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-light-primary cursor-pointer"
+                    className="inline-flex items-center gap-1 2xl:gap-gutter-xs px-2.5 py-1 2xl:px-gutter-md 2xl:py-gutter-xs rounded-full bg-light-surface-container-low text-light-on-surface hover:bg-light-surface-container font-label text-label-sm 2xl:text-label-md transition-colors duration-state-change whitespace-nowrap shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-light-primary cursor-pointer"
                   >
                     <span className="material-symbols-outlined text-title-md" aria-hidden="true">
                       reply_all
@@ -2091,7 +2108,7 @@ export const MainInboxView: React.FC<MainInboxViewProps> = ({
                   onClick={() => handleForwardMail(activeMail)}
                   aria-label="转发此邮件"
                   title="转发 (F)"
-                  className="inline-flex items-center gap-gutter-xs px-gutter-md py-gutter-xs rounded-full bg-light-surface-container-low text-light-on-surface hover:bg-light-surface-container font-label text-label-md transition-colors duration-state-change mr-gutter-xs whitespace-nowrap shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-light-primary cursor-pointer"
+                  className="inline-flex items-center gap-1 2xl:gap-gutter-xs px-2.5 py-1 2xl:px-gutter-md 2xl:py-gutter-xs rounded-full bg-light-surface-container-low text-light-on-surface hover:bg-light-surface-container font-label text-label-sm 2xl:text-label-md transition-colors duration-state-change 2xl:mr-gutter-xs whitespace-nowrap shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-light-primary cursor-pointer"
                 >
                   <span className="material-symbols-outlined text-title-md" aria-hidden="true">
                     forward
@@ -2105,7 +2122,7 @@ export const MainInboxView: React.FC<MainInboxViewProps> = ({
                     onClick={() => onRestoreEmail(activeMail.id)}
                     aria-label="恢复至收件箱"
                     title="恢复至收件箱"
-                    className="inline-flex items-center gap-1 px-gutter-md py-gutter-xs rounded-full bg-light-surface-container-low hover:bg-light-surface-container text-light-primary font-label text-label-md whitespace-nowrap shrink-0 transition-colors duration-state-change cursor-pointer"
+                    className="inline-flex items-center gap-1 px-2.5 py-1 2xl:px-gutter-md 2xl:py-gutter-xs rounded-full bg-light-surface-container-low hover:bg-light-surface-container text-light-primary font-label text-label-sm 2xl:text-label-md whitespace-nowrap shrink-0 transition-colors duration-state-change cursor-pointer"
                   >
                     <span className="material-symbols-outlined text-title-md" aria-hidden="true">
                       restore_from_trash
@@ -2118,7 +2135,7 @@ export const MainInboxView: React.FC<MainInboxViewProps> = ({
                     onClick={() => onArchiveEmail(activeMail.id)}
                     aria-label="归档此邮件"
                     title="归档 (E)"
-                    className="inline-flex items-center justify-center w-9 h-9 rounded-full text-light-on-surface-variant transition-colors duration-state-change ease-state-change hover:bg-light-surface-container hover:text-light-on-surface focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-light-primary cursor-pointer"
+                    className="inline-flex items-center justify-center w-8 h-8 2xl:w-9 2xl:h-9 rounded-full text-light-on-surface-variant transition-colors duration-state-change ease-state-change hover:bg-light-surface-container hover:text-light-on-surface focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-light-primary cursor-pointer"
                   >
                     <span className="material-symbols-outlined text-title-lg" aria-hidden="true">
                       archive
@@ -2136,7 +2153,7 @@ export const MainInboxView: React.FC<MainInboxViewProps> = ({
                     }}
                     aria-label="设置个人标签"
                     title="设置个人标签（快捷键 1–9，0 清除）"
-                    className={`inline-flex items-center justify-center w-9 h-9 rounded-full transition-colors duration-state-change ease-state-change hover:bg-light-surface-container hover:text-light-primary focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-light-primary cursor-pointer ${
+                    className={`inline-flex items-center justify-center w-8 h-8 2xl:w-9 2xl:h-9 rounded-full transition-colors duration-state-change ease-state-change hover:bg-light-surface-container hover:text-light-primary focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-light-primary cursor-pointer ${
                       activeMail.tag || tagPickerOpen
                         ? 'text-light-primary bg-light-surface-container-low'
                         : 'text-light-on-surface-variant'
@@ -2239,44 +2256,46 @@ export const MainInboxView: React.FC<MainInboxViewProps> = ({
                 </div>
 
                 {activeFolder !== 'trash' && (
-                  <button
-                    type="button"
-                    onClick={(e) => {
-                      e.stopPropagation();
-                      setTagPickerOpen(false);
-                      setSnoozeOpen((o) => !o);
-                    }}
-                    aria-label="稍后提醒"
-                    title="稍后提醒"
-                    className="inline-flex items-center justify-center w-9 h-9 rounded-full text-light-on-surface-variant transition-colors duration-state-change ease-state-change hover:bg-light-surface-container hover:text-light-on-surface focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-light-primary cursor-pointer"
-                  >
-                    <span className="material-symbols-outlined text-title-lg" aria-hidden="true">
-                      schedule
-                    </span>
-                  </button>
-                )}
+                  <div className="relative">
+                    <button
+                      type="button"
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        setTagPickerOpen(false);
+                        setSnoozeOpen((o) => !o);
+                      }}
+                      aria-label="稍后提醒"
+                      title="稍后提醒"
+                      className="inline-flex items-center justify-center w-8 h-8 2xl:w-9 2xl:h-9 rounded-full text-light-on-surface-variant transition-colors duration-state-change ease-state-change hover:bg-light-surface-container hover:text-light-on-surface focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-light-primary cursor-pointer"
+                    >
+                      <span className="material-symbols-outlined text-title-lg" aria-hidden="true">
+                        schedule
+                      </span>
+                    </button>
 
-                {snoozeOpen && (
-                  <div
-                    onClick={(e) => e.stopPropagation()}
-                    className="absolute right-16 top-11 w-48 bg-light-surface-container-lowest rounded-xl p-gutter-xs shadow-[0_16px_40px_-8px_rgba(35,25,20,0.16)] ring-1 ring-light-outline-variant/40 flex flex-col gap-0.5 z-30"
-                  >
-                    <span className="px-gutter-sm py-1 font-label text-label-sm text-light-on-surface-variant">
-                      稍后提醒时间
-                    </span>
-                    {['今天 16:00', '明早 09:00', '下周一 09:30'].map((slot) => (
-                      <button
-                        key={slot}
-                        type="button"
-                        onClick={() => {
-                          setSnoozeOpen(false);
-                          showNotice(`已设提醒：${slot}`);
-                        }}
-                        className="text-left px-gutter-sm py-gutter-xs rounded-lg hover:bg-light-surface-container-low font-body text-body-sm text-light-on-surface cursor-pointer"
+                    {snoozeOpen && (
+                      <div
+                        onClick={(e) => e.stopPropagation()}
+                        className="absolute right-0 top-full mt-1.5 w-48 bg-light-surface-container-lowest rounded-xl p-gutter-xs shadow-[0_16px_40px_-8px_rgba(35,25,20,0.16)] ring-1 ring-light-outline-variant/40 flex flex-col gap-0.5 z-30"
                       >
-                        {slot}
-                      </button>
-                    ))}
+                        <span className="px-gutter-sm py-1 font-label text-label-sm text-light-on-surface-variant">
+                          稍后提醒时间
+                        </span>
+                        {['今天 16:00', '明早 09:00', '下周一 09:30'].map((slot) => (
+                          <button
+                            key={slot}
+                            type="button"
+                            onClick={() => {
+                              setSnoozeOpen(false);
+                              showNotice(`已设提醒：${slot}`);
+                            }}
+                            className="text-left px-gutter-sm py-gutter-xs rounded-lg hover:bg-light-surface-container-low font-body text-body-sm text-light-on-surface cursor-pointer"
+                          >
+                            {slot}
+                          </button>
+                        ))}
+                      </div>
+                    )}
                   </div>
                 )}
 
@@ -2285,7 +2304,7 @@ export const MainInboxView: React.FC<MainInboxViewProps> = ({
                   onClick={() => onToggleStar(activeMail.id)}
                   aria-label="标星"
                   title="标星 (S)"
-                  className={`inline-flex items-center justify-center w-9 h-9 rounded-full transition-colors duration-state-change ease-state-change hover:bg-light-surface-container hover:text-light-primary focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-light-primary cursor-pointer ${
+                  className={`inline-flex items-center justify-center w-8 h-8 2xl:w-9 2xl:h-9 rounded-full transition-colors duration-state-change ease-state-change hover:bg-light-surface-container hover:text-light-primary focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-light-primary cursor-pointer ${
                     activeMail.starred ? 'text-light-primary' : 'text-light-on-surface-variant'
                   }`}
                 >
@@ -2304,7 +2323,7 @@ export const MainInboxView: React.FC<MainInboxViewProps> = ({
                   onClick={() => onDeleteEmail(activeMail.id)}
                   aria-label={isEmailInTrash(activeMail, imapFolders) ? '彻底删除邮件' : '移入已删除'}
                   title={isEmailInTrash(activeMail, imapFolders) ? '彻底删除（不可恢复）' : '移入已删除'}
-                  className={`inline-flex items-center justify-center w-9 h-9 rounded-full transition-colors duration-state-change ease-state-change hover:bg-light-error-container hover:text-light-on-error-container focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-light-primary cursor-pointer ${
+                  className={`inline-flex items-center justify-center w-8 h-8 2xl:w-9 2xl:h-9 rounded-full transition-colors duration-state-change ease-state-change hover:bg-light-error-container hover:text-light-on-error-container focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-light-primary cursor-pointer ${
                     isEmailInTrash(activeMail, imapFolders)
                       ? 'text-light-error'
                       : 'text-light-on-surface-variant'
