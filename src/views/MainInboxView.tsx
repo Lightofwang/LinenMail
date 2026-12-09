@@ -338,6 +338,7 @@ export const MainInboxView: React.FC<MainInboxViewProps> = ({
   const noticeTimerRef = useRef<number | null>(null);
   const replyToastTimerRef = useRef<number | null>(null);
   const focusReplyTimerRef = useRef<number | null>(null);
+  const pendingQuickReplyMailIdRef = useRef<string | null>(null);
   const [loadingHtmlEmailId, setLoadingHtmlEmailId] = useState<string | null>(null);
   const [emptyTrashConfirmOpen, setEmptyTrashConfirmOpen] = useState(false);
   const [emptyingTrash, setEmptyingTrash] = useState(false);
@@ -583,7 +584,13 @@ export const MainInboxView: React.FC<MainInboxViewProps> = ({
     setTranslationError(null);
     setTranslating(false);
     setQuickReply('');
-    setMobileQuickReplyOpen(false);
+    if (activeMail && pendingQuickReplyMailIdRef.current === activeMail.id) {
+      pendingQuickReplyMailIdRef.current = null;
+      setMobileQuickReplyOpen(true);
+    } else {
+      pendingQuickReplyMailIdRef.current = null;
+      setMobileQuickReplyOpen(false);
+    }
     setReplyRecipientVisible(true);
     setSnoozeOpen(false);
     setTagPickerOpen(false);
@@ -2633,12 +2640,14 @@ export const MainInboxView: React.FC<MainInboxViewProps> = ({
                         edit_note
                       </span>
                       <span className="font-body text-body-sm truncate">
-                        快速回复 {activeMail.sender.replace('我 → ', '')}…
+                        {quickReply.trim()
+                          ? `[草稿] ${quickReply.trim()}`
+                          : `快速回复 ${activeMail.sender.replace('我 → ', '')}…`}
                       </span>
                     </button>
                     <button
                       type="button"
-                      onClick={() => handleReplyMail(activeMail, 'reply')}
+                      onClick={() => handleReplyMail(activeMail, 'reply', quickReply)}
                       aria-label="在完整信纸中回复"
                       className="linen-touch-compact inline-flex items-center gap-1 h-10 px-3 rounded-full bg-light-primary/10 text-light-primary active:bg-light-primary/20 font-label text-label-md whitespace-nowrap shrink-0 cursor-pointer"
                     >
@@ -2671,30 +2680,36 @@ export const MainInboxView: React.FC<MainInboxViewProps> = ({
                       <span className="font-label text-label-sm md:text-label-md text-light-on-surface-variant shrink-0">
                         回复
                       </span>
-                      {replyRecipientVisible ? (
-                        <span className="inline-flex items-center gap-1 pl-2 pr-1 h-[26px] rounded-sm bg-light-surface-container-lowest border border-light-outline-variant/40 text-light-on-surface max-w-full min-w-0">
-                          <span className="font-label text-label-sm truncate">
-                            {activeMailReplyTarget}
+                      {activeMailReplyTarget ? (
+                        replyRecipientVisible ? (
+                          <span className="inline-flex items-center gap-1 pl-2 pr-1 h-[26px] rounded-sm bg-light-surface-container-lowest border border-light-outline-variant/40 text-light-on-surface max-w-full min-w-0">
+                            <span className="font-label text-label-sm truncate">
+                              {activeMailReplyTarget}
+                            </span>
+                            <button
+                              type="button"
+                              aria-label="移除收件人"
+                              onClick={() => setReplyRecipientVisible(false)}
+                              className="linen-touch-compact inline-flex items-center justify-center w-5 h-5 rounded-sm text-light-on-surface-variant hover:bg-light-surface-container hover:text-light-on-surface transition-colors duration-state-change shrink-0 cursor-pointer"
+                            >
+                              <span className="material-symbols-outlined text-[15px]" aria-hidden="true">
+                                close
+                              </span>
+                            </button>
                           </span>
+                        ) : (
                           <button
                             type="button"
-                            aria-label="移除收件人"
-                            onClick={() => setReplyRecipientVisible(false)}
-                            className="linen-touch-compact inline-flex items-center justify-center w-5 h-5 rounded-sm text-light-on-surface-variant hover:bg-light-surface-container hover:text-light-on-surface transition-colors duration-state-change shrink-0 cursor-pointer"
+                            onClick={() => setReplyRecipientVisible(true)}
+                            className="linen-touch-compact h-[26px] px-1.5 font-label text-label-sm text-light-primary hover:underline whitespace-nowrap shrink-0 cursor-pointer"
                           >
-                            <span className="material-symbols-outlined text-[15px]" aria-hidden="true">
-                              close
-                            </span>
+                            + 恢复收件人
                           </button>
-                        </span>
+                        )
                       ) : (
-                        <button
-                          type="button"
-                          onClick={() => setReplyRecipientVisible(true)}
-                          className="linen-touch-compact h-[26px] px-1.5 font-label text-label-sm text-light-primary hover:underline whitespace-nowrap shrink-0 cursor-pointer"
-                        >
-                          + 恢复收件人
-                        </button>
+                        <span className="font-label text-label-sm text-light-on-surface-variant/80 truncate">
+                          无可用收件人地址
+                        </span>
                       )}
                     </div>
 
@@ -2807,6 +2822,9 @@ export const MainInboxView: React.FC<MainInboxViewProps> = ({
             type="button"
             role="menuitem"
             onClick={() => {
+              if (ctxTargetMail.id !== activeMail?.id) {
+                pendingQuickReplyMailIdRef.current = ctxTargetMail.id;
+              }
               onSelectEmail(ctxTargetMail.id);
               setCtxMenu((p) => ({ ...p, open: false }));
               focusQuickReplyInput(true);
@@ -3401,7 +3419,10 @@ export const MainInboxView: React.FC<MainInboxViewProps> = ({
                   <span>{mobileSheetMail.starred ? '取消星标' : '添加星标'}</span>
                 </button>
 
-                {isEmailInTrash(mobileSheetMail, imapFolders) && onRestoreEmail ? (
+                {(isEmailInTrash(mobileSheetMail, imapFolders) ||
+                  activeFolder === 'junk' ||
+                  emailBelongsToFolder(mobileSheetMail, 'junk', imapFolders)) &&
+                onRestoreEmail ? (
                   <button
                     type="button"
                     onClick={() => {

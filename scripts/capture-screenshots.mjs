@@ -82,9 +82,13 @@ function sleep(ms) {
   return new Promise((resolve) => setTimeout(resolve, ms));
 }
 
-async function waitForServer(url, timeoutMs = 25000) {
+async function waitForServer(url, { timeoutMs = 25000, getFatalError } = {}) {
   const start = Date.now();
   while (Date.now() - start < timeoutMs) {
+    const fatalError = getFatalError?.();
+    if (fatalError) {
+      throw fatalError;
+    }
     try {
       const res = await fetch(url);
       if (res.ok) return;
@@ -92,6 +96,10 @@ async function waitForServer(url, timeoutMs = 25000) {
       // Server still booting
     }
     await sleep(300);
+  }
+  const fatalError = getFatalError?.();
+  if (fatalError) {
+    throw fatalError;
   }
   throw new Error(`Vite dev server did not become ready at ${url} within ${timeoutMs}ms`);
 }
@@ -240,30 +248,47 @@ async function main() {
   fs.mkdirSync(OUT_DIR, { recursive: true });
 
   console.log(`[capture-screenshots] 启动临时 Vite 开发服务器 (${BASE_URL})...`);
-  const viteBin = path.join(
-    ROOT_DIR,
-    'node_modules',
-    '.bin',
-    process.platform === 'win32' ? 'vite.cmd' : 'vite'
-  );
-  const viteCmd = fs.existsSync(viteBin) ? viteBin : process.platform === 'win32' ? 'npx.cmd' : 'npx';
-  const viteArgs = fs.existsSync(viteBin)
-    ? ['--port', String(PORT), '--strictPort', '--host', '127.0.0.1', '--bypass-lock']
+  const viteJsEntry = path.join(ROOT_DIR, 'node_modules', 'vite', 'bin', 'vite.js');
+  const hasLocalViteJs = fs.existsSync(viteJsEntry);
+  const viteCmd = hasLocalViteJs ? process.execPath : 'npx';
+  const viteArgs = hasLocalViteJs
+    ? [viteJsEntry, '--port', String(PORT), '--strictPort', '--host', '127.0.0.1', '--bypass-lock']
     : ['vite', '--port', String(PORT), '--strictPort', '--host', '127.0.0.1', '--bypass-lock'];
 
   const viteProc = spawn(viteCmd, viteArgs, {
     cwd: ROOT_DIR,
     stdio: ['ignore', 'pipe', 'pipe'],
+    shell: !hasLocalViteJs && process.platform === 'win32',
     env: { ...process.env, BROWSER: 'none' },
   });
 
   let viteStderr = '';
+  let viteSpawnError = null;
+  let viteEarlyExitCode = null;
+  viteProc.on('error', (err) => {
+    viteSpawnError = err;
+  });
+  viteProc.on('exit', (code) => {
+    if (code !== null && code !== 0) {
+      viteEarlyExitCode = code;
+    }
+  });
   viteProc.stderr?.on('data', (chunk) => {
     viteStderr += chunk.toString();
   });
 
   try {
-    await waitForServer(BASE_URL);
+    await waitForServer(BASE_URL, {
+      getFatalError: () => {
+        if (viteSpawnError) {
+          return new Error(`启动 Vite 失败: ${viteSpawnError.message}`);
+        }
+        if (viteEarlyExitCode !== null) {
+          return new Error(`Vite 开发服务器提前退出 (exit code ${viteEarlyExitCode})`);
+        }
+        return null;
+      },
+    });
     console.log(
       pw
         ? `[capture-screenshots] 使用 Playwright (${pw.source}) 截取 5 张真实界面图...`
