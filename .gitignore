@@ -9,4 +9,4 @@ coverage/
 src-tauri/target/
 src-tauri/gen/
 linenmail-data/
-
+build-release-notes.md
