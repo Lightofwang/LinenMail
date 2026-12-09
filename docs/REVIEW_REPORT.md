@@ -2,88 +2,59 @@
 
 ## 审查元数据
 
-- **验收模式**：模式 B（架构师 + Bug 猎人双视角验收）
+- **验收模式**：模式 B（架构师 + Bug 猎人双视角复检）
 - **审查日期**：2026-12-09
-- **审查对象**：`ff19d27` — `feat(compose): add smart reply prefill and cursor positioning`（3 files changed, +597 / -159）
-- **改动文件**：`src/App.tsx`、`src/views/ComposeView.tsx`、`src/views/MainInboxView.tsx`
-- **综合验收结论**：`**[REJECT]**`（本次 `ff19d27` 全端回复体验重构核心实现质量优秀、编译全绿、零安全/架构红线违规；但存在 **1 处手机端垃圾邮件文件夹功能回退**、**1 处手机折叠底栏草稿透传遗漏**，且仓库仍未清理上一轮 `7bdc4bc` 遗留的 **2 项阻断问题**，建议合并轻量收口后即刻复检转 `[PASS]`）
+- **审查对象**：`fd7ee2d` — `chore(screenshots): update desktop inbox screenshot and fix script handling`（3 files changed, +79 / -33）
+- **改动文件**：`scripts/capture-screenshots.mjs`、`src/views/MainInboxView.tsx`、`docs/screenshots/desktop-inbox.png`
+- **综合验收结论**：`**[REJECT]**`（上一轮指出的 3 项代码 Bug 已全部高质量修复并通过实测验证；但目视审查新截图 `desktop-inbox.png` 时发现 **1 处桌面端 1280px 阅读顶栏按钮遮挡左侧标签胶囊的 UI 重叠 Bug**，且 `public/assets/aistudio/` 3.55 MB 历史垃圾图片仍未清理）
 
 ---
 
-## 一、编译与静态检查验证
+## 一、编译、静态检查与定向修复验证
 
 | 检查项 | 执行环境 / 命令 | 结果 | 实测数据 |
 | --- | --- | --- | --- |
 | 前端 TypeScript 类型检查 | Node `v22.21.1` / `npm run lint` | **PASS** | 退出码 `0`，耗时 `1.03s`，0 错误 |
-| 前端生产构建 | Node `v22.21.1` / `npm run build` | **PASS** | 退出码 `0`，耗时 `1.35s`（Vite built in `448ms`，`index-CJ8Jb0ig.js` `995.83 kB`） |
-| Rust 后端编译检查 | `cargo check --manifest-path src-tauri/Cargo.toml` | **PASS** | 退出码 `0`，耗时 `1.64s`（仅 3 条既有非阻塞 warning，本次零 Rust 改动） |
+| 前端生产构建 | Node `v22.21.1` / `npm run build` | **PASS** | 退出码 `0`，耗时 `1.22s`（Vite built in `386ms`） |
+| Rust 后端编译检查 | `cargo check --manifest-path src-tauri/Cargo.toml` | **PASS** | 退出码 `0`，耗时 `1.50s`（零 Rust 改动） |
+| Windows Node 22 Vite 启动修复复测 | `execFileSync(process.execPath, [vite.js, '--version'])` | **PASS** | `VITE_SPAWN_OK=vite/8.4.1 win32-x64 node-v22.21.1`（`EINVAL` 彻底解决） |
+| `MainInboxView.tsx` 3 项代码修复复测 | 审查 `fd7ee2d` 代码 diff | **PASS** | `junk` 恢复入口、手机折叠底栏草稿透传、空收件人守卫与右键竞态均已妥善修复 |
+| 桌面截图目视 UI 验收 | 检查 `docs/screenshots/desktop-inbox.png` | **FAIL** | 1280px 视口下阅读页顶栏右侧「翻译邮件」向左溢出并遮挡了左侧「■ 设计评审」标签 |
+| 冗余静态资源清理复测 | 检查 `public/assets/aistudio` 与 `dist/assets/aistudio` | **FAIL** | `PUBLIC_AISTUDIO_EXISTS=True`、`DIST_AISTUDIO_EXISTS=True`（36 个文件约 3.55 MB 仍在打包产物中） |
 
 ---
 
-## 二、架构红线与运行时 Bug 猎杀核查（针对 `ff19d27`）
+## 二、架构红线与运行时 Bug 猎杀核查
 
-### 1. 架构红线审查
-- **红线 1（凭证零泄露）**：**PASS**（纯前端 UI 与交互重构，未触碰任何凭证或 `aiClient.ts`）。
-- **红线 2（数据库与便携模式）**：**PASS**（零 SQLite Schema 或文件存储路径变更）。
-
-### 2. 运行时 Bug 猎杀清单
-- **清单 1（前后端 IPC 契约一致性）**：**PASS**（复用现有 `ComposePrefill` 与 `onSendQuickReply`，新增 `onReplyEmail` 仅在前端组件间透传，与 Rust 后端完全兼容）。
-- **清单 2（Rust 零 Panic 红线）**：**PASS**（无 Rust 改动）。
-- **清单 3（异步竞态与内存泄漏）**：**PASS（附 1 项低风险竞态建议）**
-  - 原 `MainInboxView.tsx` 裸 `setTimeout` 已全部迁移至 `replyToastTimerRef`、`focusReplyTimerRef` 并在 unmount 时 `clearTimeout`；
-  - `ComposeView.tsx:238-254` 的 `requestAnimationFrame` 已在 cleanup 中 `cancelAnimationFrame`；
-  - 切换 `activeMail?.id` 时已同步复位 `quickReply`、`mobileQuickReplyOpen` 与 `textarea` 内联高度。
-- **清单 4（极端邮件边界与规格对齐）**：**PASS（附 2 处体验/回退修复项）**
-  - `extractEmailAddresses` + `buildReplyTargets` 对 `"姓名 <addr>"`、带逗号显示名、多分隔符、重复地址、大小写及在 `sent` 文件夹避免“回复给自己”处理严谨；
-  - 移动端快捷回复芯片、关闭按钮、恢复按钮与操作按钮全部补齐 `linen-touch-compact`，彻底根治 44px 高度膨胀；
-  - PC 顶栏新增「回复 / 回复全部」，快捷回复区升级 `auto-grow` 与显式 `open_in_full` 按钮；移动端默认折叠底栏、顶栏「返回」不换行。
+- **架构红线 1（凭证零泄露）**：**PASS**
+- **架构红线 2（数据库与便携模式）**：**PASS**
+- **Bug 猎杀清单 1–3（IPC 契约 / Rust 零 Panic / 异步竞态与内存泄漏）**：**PASS**（`scripts/capture-screenshots.mjs` 新增了 `viteProc.on('error')`、`viteProc.on('exit')` 与 `waitForServer` 早退检查；`MainInboxView.tsx` 新增 `pendingQuickReplyMailIdRef` 消除了跨邮件右键「快捷回复」竞态）
+- **Bug 猎杀清单 4（布局边界与构建产物）**：**FAIL**（见下方问题 #1、#2）
 
 ---
 
 ## 三、分级问题清单
 
-### `[严重/闪退级]`（上一轮 `7bdc4bc` 遗留，尚未修复）
-
-1. **`scripts/capture-screenshots.mjs` 在 Windows（Node.js 22+）直接运行必抛 `Error: spawn EINVAL` 崩溃**
-   - **位置**：`scripts/capture-screenshots.mjs:243-258`
-   - **根因**：直接对 `vite.cmd` / `npx.cmd` 调用 `spawn()` 而未传 `shell: true`（或未改用 `spawn(process.execPath, [viteJsEntry, ...])`），在 Windows Node `v22.21.1` 下实测同步抛出 `EINVAL`。
-   - **修复方案**：优先通过 `process.execPath` 直接启动 `node_modules/vite/bin/vite.js`（零 `.cmd` 依赖、无需 `shell: true`、`finally` 可精准杀进程），`npx` 降级分支在 Windows 上补 `shell: process.platform === 'win32'`，并监听 `viteProc.on('error', ...)`。
-
 ### `[逻辑/体验级]`
 
-2. **【本次 `ff19d27` 功能回退】手机端精简顶栏后，「垃圾邮件（`junk`）」文件夹详情页丢失「恢复到收件箱」按钮**
-   - **位置**：`src/views/MainInboxView.tsx:3404`（对比移除前的 `MainInboxView.tsx:1704`）
-   - **现象与影响**：原手机端顶栏在 `activeFolder === 'trash' || activeFolder === 'junk'` 时均提供「恢复至收件箱」按钮。本次将该按钮从顶栏移除并收敛至 `more_vert` 底部操作菜单，但第 3404 行仅判断了 `isEmailInTrash(mobileSheetMail, imapFolders)`（`src/utils/folderMatching.ts:53-56` 仅匹配 `trash`，不含 `junk`），导致手机端用户在垃圾邮件详情页**无法恢复邮件至收件箱**（只显示「归档」）。
-   - **修复方案**：将 `MainInboxView.tsx:3404` 条件修正为：
-     ```tsx
-     {(isEmailInTrash(mobileSheetMail, imapFolders) ||
-       activeFolder === 'junk' ||
-       emailBelongsToFolder(mobileSheetMail, 'junk', imapFolders)) &&
-     onRestoreEmail ? (
-     ```
-
-3. **【本次 `ff19d27` 体验遗漏】手机端折叠底栏「回复」按钮未带入已输入但收起的快捷回复草稿**
-   - **位置**：`src/views/MainInboxView.tsx:2631-2652`
-   - **现象与影响**：手机顶栏「回复」（第 1927 行）与桌面顶栏「回复」（第 2056 行）均正确传入 `quickReply`（`handleReplyMail(activeMail, 'reply', quickReply)`），但手机折叠底栏的「回复」按钮（第 2647 行）仅调用 `handleReplyMail(activeMail, 'reply')`。若用户在手机快捷框输入了半段文字后点击收起，再点击折叠底栏「回复」，草稿不会被带入完整写信页且仍残留在底部 state 中。
+1. **【新发现 — 截图实锤】桌面端 1280px 常见视口下，阅读页顶栏右侧按钮过多导致「翻译邮件」遮挡左侧个人标签胶囊**
+   - **位置**：`src/views/MainInboxView.tsx:1985-2145`（实测现象见 `docs/screenshots/desktop-inbox.png` 右上角）
+   - **现象与影响**：在 1280×800 三栏桌面布局下，阅读栏正文宽度约 `580–620px`。本次新增「回复」（及多参与者时的「回复全部」）文字胶囊后，右侧 8–9 个按钮总宽度超出可用空间，而顶栏外层 `flex items-center justify-between` 未设置 `flex-wrap`，导致右侧「翻译邮件」按钮直接覆盖在左侧「■ 设计评审」标签胶囊上方（遮住后半个字）；若同时存在「回复全部」或「恢复到收件箱」，遮挡会进一步恶化。
    - **修复方案**：
-     - 将第 2647 行改为 `onClick={() => handleReplyMail(activeMail, 'reply', quickReply)}`；
-     - 第 2641 行折叠底栏触发条文案在 `quickReply.trim()` 非空时优先提示 `[草稿] ${quickReply.trim()}`，避免用户忘记已写内容。
+     1. 将 `MainInboxView.tsx:1985` 顶栏容器改为 `hidden md:flex flex-wrap items-center justify-between gap-x-3 gap-y-2`，确保空间不足时自然折行，绝不重叠遮挡；
+     2. 将 `MainInboxView.tsx:2022` 右侧操作组改为 `relative flex flex-wrap items-center justify-end gap-1 xl:gap-gutter-xs ml-auto`；
+     3. 在 `md–lg` 紧凑桌面宽度下适当精简文字胶囊横向内边距（如 `px-2.5 py-1 text-label-sm xl:px-gutter-md xl:py-gutter-xs xl:text-label-md`，并在 `< xl` 时将「翻译邮件」紧凑显示为「翻译」），让 1280px 常见屏幕下标签与主操作按钮能舒展排在同一行且零重叠；
+     4. 修复后重新运行 `node scripts/capture-screenshots.mjs` 更新 `docs/screenshots/desktop-inbox.png` 验证效果。
 
-4. **【上一轮 `7bdc4bc` 遗留】`public/assets/aistudio/` 下 36 张零引用历史图片（约 3.55 MB）仍未清理**
+2. **【历史遗留】`public/assets/aistudio/` 目录下 36 张零引用图片（约 3.55 MB）仍未删除**
    - **位置**：`public/assets/aistudio/`
-   - **影响**：全仓库零引用（`REF_COUNT=0`），但每次 `npm run build` 仍会被 Vite 复制到 `dist/assets/aistudio/`，持续污染 Windows/macOS/Android 安装包体积。
-   - **修复方案**：删除整个 `public/assets/aistudio/` 目录。
-
-### `[架构建议]`
-
-5. **边界健壮性微调（`MainInboxView.tsx`）**
-   - **位置 1**：`src/views/MainInboxView.tsx:2655` — 当极端畸形邮件缺失 `email` 与 `recipient` 导致 `activeMailReplyTarget` 为空字符串时，快捷回复收件人芯片会显示空白边框胶囊，建议改为 `replyRecipientVisible && activeMailReplyTarget`。
-   - **位置 2**：`src/views/MainInboxView.tsx:2809-2812` — 右键非当前选中的邮件并点击「快捷回复」时，`onSelectEmail(ctxTargetMail.id)` 与 `focusQuickReplyInput(true)` 同 tick 触发，在 `< md` 窄窗下紧接着的 `useEffect([activeMail?.id])` 会将 `mobileQuickReplyOpen` 重置为 `false`（桌面端 `md:flex` 不受影响）。可通过 ref 标记待展开的 `pendingQuickReplyMailId` 规避竞态。
+   - **影响**：每次 `npm run build` 仍会被 Vite 原样拷贝到 `dist/assets/aistudio/`，持续膨胀 Windows / macOS / Android 安装包体积。
+   - **修复方案**：彻底删除 `public/assets/aistudio/` 目录（若 AI Studio 网页环境不便批量删除二进制图片，可由开发者在本地终端执行 `git rm -r public/assets/aistudio` 提交）。
 
 ---
 
 ## 四、复检通过条件
 
-1. 修复 `src/views/MainInboxView.tsx:3404` 手机端底部操作菜单在 `junk` 文件夹下缺失「恢复到收件箱」的回退问题；补全手机折叠底栏「回复」透传 `quickReply` 草稿。
-2. 修复 `scripts/capture-screenshots.mjs` 的 Windows Node 22+ `spawn EINVAL` 崩溃并删除零引用的 `public/assets/aistudio/` 目录。
-3. 保持 `npm run lint`、`npm run build` 与 `cargo check` 全绿且 `dist/assets/aistudio/` 不再生成。
+1. 修复桌面阅读页顶栏在 1280px 视口下的按钮重叠遮挡问题，并刷新 `docs/screenshots/desktop-inbox.png` 确认视觉零遮挡。
+2. 删除零引用的 `public/assets/aistudio/` 目录，确保 `npm run build` 后不再生成 `dist/assets/aistudio/`。
+3. 保持 `npm run lint`、`npm run build` 与 `cargo check` 全绿。
