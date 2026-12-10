@@ -596,3 +596,104 @@ LinenMail 当前存在 **Windows NSIS 安装版**、**Windows 便携版 (`portab
 
 ### 5. 给施工 AI 的可直接复制指令
 > 请严格参照本规格书及仓库根目录 `GEMINI.md` 施工，完整 Prompt 见本次架构师对话输出《AI Studio 施工专用 Prompt》。
+
+
+---
+
+## 功能规格书：CI/CD 触发治理、轻重分层与发版抗脆弱优化 (CI/CD Pipeline Governance Spec)
+
+### 1. 现状痛点与隐患定位
+1. **每次提交文档均触发三端重型编译（极度浪费额度并加剧 Runner 排队）**：
+   - `.github/workflows/build-windows.yml`、`build-macos.yml`、`build-android.yml` 均配置了 `on: push: branches: [main, master]` 且**没有任何 `paths-ignore` 或 `concurrency` 控制**。
+   - 每次提交 `docs/REVIEW_REPORT.md`、`docs/ROADMAP.md`、`README.md`、`.agent/` 等纯文档文件，都会同时触发一轮 Windows + macOS + Android 全量 Rust/Tauri 打包（macOS 分钟消耗倍率高且极易排队失败，如 `v1.1.0` 发版时遭遇 `The job was not acquired by Runner of type hosted`）。
+2. **过时 Actions 与 Node.js 20 弃用警告**：
+   - 当前工作流仍使用 `actions/checkout@v4`、`actions/setup-node@v4`、`actions/setup-java@v4`、`actions/upload-artifact@v4`、`actions/download-artifact@v4`、`gradle/actions/setup-gradle@v4`，GitHub Actions 已明确发出 Node.js 20 强制迁移与 `setup-java@v4` 弃用告警。
+3. **缺少超时保护与手动应急降级能力**：
+   - 三端构建 job 均未设置 `timeout-minutes`；`workflow_dispatch` 手动联调测试包时，若某单一平台（如 macOS）遇 GitHub Runner 故障，无法先汇总其余平台产物进行测试。
+
+---
+
+### 2. 架构升级方案（轻重分层 + 0 无效构建）
+
+#### 一、三端重型打包工作流转为「按需 / 发版触发」
+修改 `.github/workflows/build-windows.yml`、`.github/workflows/build-macos.yml`、`.github/workflows/build-android.yml`：
+1. **移除 `push: branches: [main, master]` 自动触发**，仅保留：
+   ```yaml
+   on:
+     workflow_call:
+     workflow_dispatch:
+   ```
+   - 正式发版：推送 `v*` tag 时由 `release.yml` 通过 `workflow_call` 统一调度三端并发打包；
+   - 平时测包：随时可在 GitHub Actions 页面点击对应工作流的 `Run workflow`（`workflow_dispatch`）单端按需打包。
+2. **补充超时与防挂死保护**：三个 job 均新增 `timeout-minutes: 45`。
+3. **升级全部核心 Actions 至已验证稳定的 `@v5`（Node 24 原生兼容，消除弃用警告）**：
+   - `actions/checkout@v5`
+   - `actions/setup-node@v5`
+   - `actions/setup-java@v5`
+   - `actions/upload-artifact@v5`
+   - `actions/download-artifact@v5`
+   - `gradle/actions/setup-gradle@v5`
+
+#### 二、新增超轻量日常质检工作流 `.github/workflows/ci-check.yml`
+替代原先在 `push main` 上跑 20 分钟三端打包的笨重做法，每次真正改动代码时在 `ubuntu-latest` 上 1 分钟完成快速验收：
+1. **精准路径过滤（改文档 0 触发）**：
+   ```yaml
+   on:
+     push:
+       branches: [main, master]
+       paths-ignore:
+         - 'docs/**'
+         - '.agent/**'
+         - '**/*.md'
+         - 'LICENSE'
+         - '.gitignore'
+     pull_request:
+       branches: [main, master]
+       paths-ignore:
+         - 'docs/**'
+         - '.agent/**'
+         - '**/*.md'
+         - 'LICENSE'
+         - '.gitignore'
+   ```
+2. **并发自动取消旧任务**：
+   ```yaml
+   concurrency:
+     group: ci-check-${{ github.ref }}
+     cancel-in-progress: true
+   ```
+3. **质检步骤（注意仓库无 `package-lock.json`，必须使用 `npm install` 严禁写 `npm ci`！）**：
+   - `actions/checkout@v5` + `actions/setup-node@v5`（`node-version: 22`）
+   - `npm install`
+   - `npm run lint`（TypeScript 零错误检查）
+   - `npm run build`（前端生产构建检查，同时校验 `dist/assets/aistudio` 不存在、防止历史垃圾图回流）
+   - `node --check` 批量语法校验 `scripts/` 下的全部 `.mjs` 工具脚本（`sync-version.mjs`、`generate-latest-json.mjs`、`generate-release-notes.mjs`、`patch-android-project.mjs`、`capture-screenshots.mjs`）
+   - 设置 `timeout-minutes: 15`。
+
+#### 三、增强统一发版流水线 `.github/workflows/release.yml`
+1. **同步升级 Actions 至 `@v5`**（`actions/checkout@v5`、`actions/setup-node@v5`、`actions/download-artifact@v5`、`actions/upload-artifact@v5`），保留 `fetch-depth: 0` 与 `build-release-notes.md` 动态日志联动。
+2. **新增 `workflow_dispatch` 可选应急测试参数 `allow_partial`（boolean，默认 `false`）**：
+   - **正常 `push` `v*` tag 发版（严格模式）**：`publish-release` 仍要求 `needs: [build-windows, build-macos, build-android]` 全部成功且调用 `generate-latest-json.mjs ... --strict`，确保对外正式发布的 `Latest` 永远四渠道齐全、绝不缺平台。
+   - **手动 `workflow_dispatch` 且勾选 `allow_partial: true`（应急测包模式）**：`publish-release` 放行部分成功场景（`if: success() || (github.event_name == 'workflow_dispatch' && inputs.allow_partial == true && (needs.build-windows.result == 'success' || needs.build-macos.result == 'success' || needs.build-android.result == 'success'))`），下载产物时容错并省略 `--strict`，仅上传合并后的 `latest.json` Artifact 供维护者下载自测（`action-gh-release` 仍严格受 `if: startsWith(github.ref, 'refs/tags/v')` 守卫，**绝不污染线上 Release**）。
+3. **为 `publish-release` 增加 `timeout-minutes: 15`**。
+
+---
+
+### 3. QA 排雷与边缘场景清单
+1. **严禁使用 `npm ci`**：本仓库未提交 `package-lock.json`，任何工作流写成 `npm ci` 都会立即失败，必须统一使用 `npm install`。
+2. **严禁破坏 `workflow_call` 传递与 `secrets: inherit`**：`release.yml` 调用 `build-android.yml` 必须保留 `secrets: inherit`（用于 Android APK 签名密钥）。
+3. **发版 tag 绝不自动取消**：`release.yml` 不应设置 `cancel-in-progress: true`，防止连续打 tag 时意外中断正在发版的任务。
+4. **Action 版本真实性**：全部升级的 `@v5` 版本均已实测确认为 GitHub 官方已发布稳定 tag，且兼容 `merge-multiple: true`、`retention-days` 等既有入参。
+5. **零应用代码与零后端变更**：本次严格只改 `.github/workflows/` 下的 YAML 文件，严禁改动 `src/`、`src-tauri/` 与 `scripts/`。
+
+---
+
+### 4. 改动文件范围
+- `.github/workflows/build-windows.yml`（移除 `push main` 自动打包、加 `timeout-minutes: 45`、升级 Actions 至 `@v5`）
+- `.github/workflows/build-macos.yml`（移除 `push main` 自动打包、加 `timeout-minutes: 45`、升级 Actions 至 `@v5`）
+- `.github/workflows/build-android.yml`（移除 `push main` 自动打包、加 `timeout-minutes: 45`、升级 Actions 至 `@v5`）
+- `.github/workflows/release.yml`（升级 Actions 至 `@v5`、增加 `workflow_dispatch` 的 `allow_partial` 测试容错开关与 `timeout-minutes: 15`）
+- `.github/workflows/ci-check.yml`（新增 1 分钟轻量前端 & 脚本质检工作流，带 `paths-ignore` 跳过文档提交）
+
+### 5. 给施工 AI 的可直接复制指令
+> 请严格参照本规格书及仓库根目录 `GEMINI.md` 施工，完整 Prompt 见本次架构师对话输出《AI Studio 施工专用 Prompt》。
