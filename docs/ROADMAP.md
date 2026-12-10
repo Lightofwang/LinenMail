@@ -771,3 +771,115 @@ LinenMail 当前存在 **Windows NSIS 安装版**、**Windows 便携版 (`portab
 
 ### 5. 给施工 AI 的可直接复制指令
 > 请严格参照本规格书及仓库根目录 `GEMINI.md` 施工，完整 Prompt 见本次架构师对话输出《AI Studio 施工专用 Prompt》。
+
+
+---
+
+## 功能规格书：Android 应用内直下 APK（SHA-256 校验）与原生安装器一键唤起 (Android In-App APK Update Spec)
+
+### 1. 现状原因定位（为什么目前 Android 跳转到浏览器下载）
+1. Rust 后端 `src-tauri/src/updater.rs` 的 `download_update_package_async` 已经完整支持全平台流式下载、镜像加速与 GitHub 回退、进度事件推送与 SHA-256 强制校验，但首版为了跳过 Android 原生 `FileProvider` 与 `REQUEST_INSTALL_PACKAGES` 适配：
+   - `src-tauri/src/updater.rs:1069-1089` 的 `#[cfg(target_os = "android")]` 直接返回 `action: "open_url"`；
+   - `src/views/SystemSettingsView.tsx:2257-2268` 将 `android-arm64` 分支硬编码为「前往下载新版 APK」并跳系统浏览器。
+2. 目标体验：让 Android 端与 Windows 端一样，支持 **App 内直接下载 APK（实时进度条 + 可取消 + 镜像加速/回退 + 强制 SHA-256 校验）→ 一键唤起 Android 系统原生 APK 安装器覆盖升级**（首次自动引导开启「允许安装未知应用」权限并在返回 App 后自动续装），同时保留「手动下载（GitHub Release）」作为极端 ROM 兜底。
+
+---
+
+### 2. 全链路架构设计（零引入第三方不稳定 Tauri 插件，复用现有补丁体系）
+
+#### 一、前后端 IPC 契约最小化兼容扩展
+1. **`src-tauri/src/models.rs`**：在 `InstallUpdateResult` 新增可选字段（100% 向后兼容）：
+   ```rust
+   #[serde(default, skip_serializing_if = "Option::is_none")]
+   pub file_path: Option<String>,
+   ```
+2. **`src/types/mail.ts`**：
+   - `InstallUpdateResult.action` 联合类型补充 `'install_android_apk'`；
+   - 新增可选字段 `filePath?: string | null`。
+3. **所有既有 `InstallUpdateResult` 构造处**（Windows NSIS / Windows 便携版 / macOS DMG / 非三端兜底）均补齐 `file_path: None`。
+
+#### 二、Rust 后端统一校验与返回受信任 APK 路径（`src-tauri/src/updater.rs`）
+1. **放开 `resolve_confined_update_file` 为全平台共用**（移除 `#[cfg(desktop)]` 限制）：保证 Android 与桌面端享有同等强度的目录穿越防护（仅允许 `data_dir/updates/` 内的常规文件）。
+2. **改造 `install_downloaded_update_async` 的 `#[cfg(target_os = "android")]` 分支**：
+   - 校验 `downloaded` 非空，校验 `expected_hash` 为合法 64 位 SHA-256；
+   - 调用 `resolve_confined_update_file(&data_dir, &pkg.file_path)?` 核验路径未逃逸出 `updates/` 目录且文件名以 `.apk` 结尾；
+   - 在 `tokio::task::spawn_blocking` 中执行 **安装前二次 SHA-256 校验**，不通过立即删除损坏 APK 并报错；
+   - 校验通过后返回：
+     ```rust
+     Ok(InstallUpdateResult {
+         action: "install_android_apk".to_string(),
+         message: "正在调起 Android 系统安装器...".to_string(),
+         download_url: None,
+         file_path: Some(canon_file.to_string_lossy().to_string()),
+     })
+     ```
+   - 严禁使用 `.unwrap()` / `.expect()`，全程 `?` / `map_err` 优雅返回中文错误。
+
+#### 三、Android 原生 Manifest + `FileProvider` + Kotlin 安装桥接（`scripts/patch-android-project.mjs`）
+1. **幂等补丁 `AndroidManifest.xml`（防 Manifest Merger 冲突！）**：
+   - 若尚未包含 `android.permission.REQUEST_INSTALL_PACKAGES`，紧随 `INTERNET` 权限后安全注入：
+     `<uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />`
+   - **FileProvider 防冲突策略**：
+     - 检测 `AndroidManifest.xml` 中是否已有 `androidx.core.content.FileProvider`：
+       - 若**已存在**：解析其 `android:resource="@xml/<name>"` 对应的 `app/src/main/res/xml/<name>.xml`（并记录其 `authorities` 模式），确保其中包含 `<files-path name="linen_files" path="." />` 与 `<cache-path name="linen_cache" path="." />`（幂等追加，不重复插入）；
+       - 若**不存在**：创建 `app/src/main/res/xml/linen_file_paths.xml`（包含上述 `files-path` 与 `cache-path`），并在 `<application>` 结束标签前注入标准 `<provider android:name="androidx.core.content.FileProvider" android:authorities="${applicationId}.fileprovider" android:exported="false" android:grantUriPermissions="true">`。
+2. **增强 `MainActivity.kt` 原生安装桥接（`window.LinenAndroidUpdater`）**：
+   - 保留现有全部沉浸状态栏、刘海安全区与返回手势桥接（`__linenHandleAndroidBack`）逻辑无损；
+   - 通过 `override fun onWebViewCreate(webView: WebView)` 以及 `onCreate` 中 `window.decorView.post { findWebView(...) }` 双重幂等挂载 `webView.addJavascriptInterface(AndroidUpdaterBridge(), "LinenAndroidUpdater")`（以 `updaterBridgeAttached` 标志防重复注册）；
+   - **`AndroidUpdaterBridge.installApk(apkPath: String): String`**（返回 JSON 字符串，安全且线程隔离）：
+     1. **强路径白名单校验（防任意文件注入）**：解析 `File(apkPath).canonicalFile`，验证文件存在、后缀 `.apk`，且 `canonicalPath` 必须位于 `applicationContext.filesDir.canonicalPath` 或 `applicationContext.cacheDir.canonicalPath`（或其 `updates` 子目录）之内；否则直接返回 `{"status":"error","message":"拒绝安装非受信任目录的 APK 文件"}`；
+     2. **FileProvider 路径兜底**：优先直接用 `FileProvider.getUriForFile(this, "${applicationContext.packageName}.fileprovider", apkFile)`；若因符号链接（如 `/data/data/` vs `/data/user/0/`）或特定 ROM 抛出 `IllegalArgumentException`，自动将已校验 APK 安全复制到 `File(cacheDir, "updates/linenmail-install.apk")` 再生成 `content://` URI；
+     3. **Android 8.0+（API 26+）未知来源授权引导与自动续装**：
+        - 若 `Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && !packageManager.canRequestPackageInstalls()`：
+          - 保存 `pendingInstallApkPath = targetFile.absolutePath`；
+          - 在 `runOnUiThread` 中启动 `Intent(Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES, Uri.parse("package:$packageName"))`（加 `FLAG_ACTIVITY_NEW_TASK`）；
+          - 返回 `{"status":"needs_permission","message":"请在系统设置中开启“允许来自此来源的应用”，返回素笺后将自动拉起安装器"}`；
+        - 已具备安装权限时：在 `runOnUiThread` 中启动标准系统安装 Intent：
+          ```kotlin
+          val intent = Intent(Intent.ACTION_VIEW).apply {
+            setDataAndType(apkUri, "application/vnd.android.package-archive")
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+          }
+          startActivity(intent)
+          ```
+          并返回 `{"status":"launched","message":"已调起系统安装器，请按提示完成更新"}`；
+     4. **`onResume()` 自动续装**：覆写 `onResume()`，若 `pendingInstallApkPath != null` 且已满足 `canRequestPackageInstalls()`，立即清空 `pendingInstallApkPath` 并在确认文件存在后自动调起 `launchApkInstaller(File(path))`（免用户二次点击）；若用户未授权就返回，同样清空 `pendingInstallApkPath` 避免反复弹窗死循环！
+     5. 所有异常（如 `ActivityNotFoundException` / `SecurityException`）均 `try/catch` 捕获并返回 `{"status":"error","message":"..."}`，绝不导致 App 闪退。
+
+#### 四、前端统一全平台下载与安装交互（`src/views/SystemSettingsView.tsx`）
+1. **移除 `android-arm64` 单独跳浏览器的硬编码分支**（`SystemSettingsView.tsx:2257-2268` 与 `893`）：
+   - Android 端现在与其他平台完全一致：
+     - 未下载时展示 **「下载更新包 (XX MB)」**（实时进度条 + 取消下载 + 镜像加速/回退 + SHA-256 校验）；
+     - 下载校验完成后展示 **「安装新版 APK」** 主按钮；
+     - 右侧仍保留 **「手动下载（GitHub Release）」** 作为兜底入口。
+2. **扩展 `handleInstallUpdate` 处理 `action === 'install_android_apk'`**：
+   - 调用 `mailService.installDownloadedUpdate()` 获取经过 Rust 二次 SHA-256 校验的 `res.filePath`；
+   - 检测 `(window as Window & { LinenAndroidUpdater?: { installApk: (p: string) => string } }).LinenAndroidUpdater`：
+     - 存在时调用 `installApk(res.filePath)` 并解析返回的 JSON：
+       - `status === 'launched'` 或 `'needs_permission'`：通过 `setInstallNotice(parsed.message)` 清晰反馈；
+       - `status === 'error'`：展示明确错误提示并引导点击右侧「手动下载（GitHub Release）」；
+     - 若原生桥接不存在（如旧壳环境/非 Android），优雅提示并保留手动下载指引，绝不抛未捕获异常。
+3. **补充签名一致性运维提示**：
+   - 若要实现 Android 覆盖安装无损保留本地数据（不提示「签名冲突」），需确保 GitHub 仓库 Secrets 已配置固定的 `ANDROID_KEYSTORE_BASE64`、`ANDROID_KEYSTORE_PASSWORD`、`ANDROID_KEY_ALIAS`、`ANDROID_KEY_PASSWORD`（否则 `.github/workflows/build-android.yml` 每次生成的临时自签名证书不同，系统会要求先卸载旧版）。
+
+---
+
+### 3. QA 排雷与边缘场景清单
+1. **严禁 `file://` URI**：Android 7+ 必须使用 `FileProvider` `content://` URI + `FLAG_GRANT_READ_URI_PERMISSION`，否则必抛 `FileUriExposedException` 闪退。
+2. **Gradle Manifest Merger 零冲突**：`patch-android-project.mjs` 必须检测已有 `FileProvider` 并原地合并 `res/xml/*.xml`，绝不盲目重复声明第二个 `FileProvider`。
+3. **线程安全**：`@JavascriptInterface` 运行在 `JavaBridge` 线程，`startActivity` 必须切回 `runOnUiThread`。
+4. **二次安装与权限被拒防循环**：`onResume()` 无论是否授权都要消费并清空 `pendingInstallApkPath`，防止用户取消授权返回后无限跳回系统设置。
+5. **跨平台编译保障**：改动后必须在桌面端通过 `npm run lint`、`npm run build`、`cargo check --manifest-path src-tauri/Cargo.toml` 及 `node --check scripts/patch-android-project.mjs`，且 Rust 中 Android 专属分支不能破坏 Windows/macOS 编译。
+
+---
+
+### 4. 改动文件范围
+- `src-tauri/src/models.rs`（`InstallUpdateResult` 新增可选 `file_path: Option<String>`）
+- `src-tauri/src/updater.rs`（`resolve_confined_update_file` 全平台共用；Android 分支启用二次 SHA-256 校验并返回 `install_android_apk` + `file_path`）
+- `scripts/patch-android-project.mjs`（注入 `REQUEST_INSTALL_PACKAGES`、幂等配置 `FileProvider` 路径 XML、在 `MainActivity.kt` 注入 `LinenAndroidUpdater` 原生安装桥接与 `onResume` 自动续装）
+- `src/types/mail.ts`（同步 `InstallUpdateResult` 类型）
+- `src/views/SystemSettingsView.tsx`（Android 接入内置下载进度条 + SHA-256 校验 + 唤起原生安装器，保留手动下载兜底）
+
+### 5. 给施工 AI 的可直接复制指令
+> 请严格参照本规格书及仓库根目录 `GEMINI.md` 施工，完整 Prompt 见本次架构师对话输出《AI Studio 施工专用 Prompt》。
