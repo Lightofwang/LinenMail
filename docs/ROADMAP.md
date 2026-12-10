@@ -697,3 +697,77 @@ LinenMail 当前存在 **Windows NSIS 安装版**、**Windows 便携版 (`portab
 
 ### 5. 给施工 AI 的可直接复制指令
 > 请严格参照本规格书及仓库根目录 `GEMINI.md` 施工，完整 Prompt 见本次架构师对话输出《AI Studio 施工专用 Prompt》。
+
+
+---
+
+## 功能规格书：软件更新说明安全 Markdown 渲染器 (Release Notes Markdown Renderer Spec)
+
+### 1. 现状痛点与安全红线
+1. **现状问题**：`src/views/SystemSettingsView.tsx:2198-2202` 直接以 `whitespace-pre-wrap` 纯文本渲染 `updateResult.notes`，导致 GitHub Release / `latest.json` 中的 `##`、`###`、`- **scope**：`、`` `*-setup.exe` `` 以及 `https://github.com/.../compare/...` 原样裸露，观感粗糙。
+2. **核心安全红线（绝对零 XSS 注入）**：
+   - `updateResult.notes` 来自远程网络（GitHub 或用户配置的第三方镜像 `latest.json`）；
+   - **严禁使用 `dangerouslySetInnerHTML`**，**严禁引入重型第三方富文本/HTML 解析库**，必须通过纯 React JSX 节点树渲染，天然利用 React 文本转义杜绝一切 XSS 风险。
+3. **Tauri WebView 外链安全红线**：
+   - 严禁直接使用未拦截的 `<a href="...">` 导致 Tauri WebView 整页跳转白屏或执行 `javascript:` / `data:` 协议；
+   - Markdown 中的链接点击必须统一走 `onOpenLink(url)`（由 `SystemSettingsView` 接入已有的 `mailService.openReleasePage(url)`，经 Rust 后端 `validate_release_page_url` 白名单校验后在系统浏览器打开；非白名单链接报错优雅提示或仅做纯文本展示）。
+
+---
+
+### 2. 实现方案（零依赖纯 React 安全渲染器）
+
+#### 一、新增独立组件 `src/components/ReleaseNotesMarkdown.tsx`
+编写轻量、零外部依赖的纯 React Markdown 渲染组件（`interface ReleaseNotesMarkdownProps { content: string; onOpenLink?: (url: string) => void }`）：
+1. **输入清洗**：先剥离首尾空白与残留 HTML 注释（`<!-- ... -->`），统一换行符 `\r\n` → `\n`。
+2. **块级语法解析（逐行状态机，零正则回溯风险）**：
+   - **标题**：支持 `#` / `##` / `###` / `####`：
+     - `#` / `##`：`font-headline text-title-sm font-semibold text-light-on-surface`（首块无多余上边距，后续块带清晰段前距）；
+     - `###` / `####`：`font-title text-label-lg font-semibold text-light-primary`（暖棕小标题，清晰区分「✨ 新增功能 / 🐛 问题修复 / 🎨 体验优化与重构 / 📦 安装包说明」）。
+   - **无序列表**（`- ` / `* ` / `+ `，支持缩进子项）与 **有序列表**（`1. `）：
+     - 使用语义 `<ul>` / `<ol>`，带柔和暖棕圆点或等宽数字序标与优雅行距。
+   - **围栏代码块**（```` ``` ````）：
+     - 渲染为浅暖底等宽圆角 `<pre><code>` 块（`overflow-x-auto bg-light-surface-container-low rounded-lg p-2.5 font-mono text-[11px]`）。
+   - **引用块（`> `）** 与 **水平分割线（`---` / `***`）**。
+   - **普通段落**：连续非空普通行合并为 `<p>`，保持舒适行高 `leading-relaxed`。
+3. **行内语法解析（单次线性扫描，输出 `React.ReactNode[]`）**：
+   - **行内代码**：`` `code` `` → `font-mono text-[11px] bg-light-surface-container-low text-light-primary px-1.5 py-0.5 rounded border border-light-outline-variant/25`
+   - **加粗**：`**bold**` / `__bold__` → `<strong className="font-semibold text-light-on-surface">`
+   - **斜体**：`*italic*` → `<em className="italic">`
+   - **删除线**：`~~strike~~` → `<del className="line-through opacity-75">`
+   - **链接**：支持 `[label](https://...)` 以及裸链接 `https://...` / `http://...`（自动剔除末尾中文/英文句号括号等标点干扰）：
+     - 仅允许 `https://` 或 `http://` 协议；
+     - 渲染为行内按钮（`<button type="button" onClick={() => onOpenLink?.(url)} className="linen-touch-compact inline text-left text-light-primary underline decoration-light-primary/40 hover:decoration-light-primary break-all cursor-pointer">`），**必须带 `linen-touch-compact`** 防止手机端行内链接被撑成 `44px` 巨型空行！
+     - 若未传入 `onOpenLink`，退化为只读强调文本，绝不直接导航 WebView。
+
+#### 二、接入系统设置更新卡片（`src/views/SystemSettingsView.tsx`）
+1. 替换 `src/views/SystemSettingsView.tsx:2198-2202` 的纯文本 `<div>{updateResult.notes}</div>` 为：
+   ```tsx
+   {updateResult.notes && (
+     <div className="rounded-xl bg-light-surface-container-lowest border border-light-outline-variant/25 px-4 py-3.5 max-h-64 overflow-y-auto">
+       <ReleaseNotesMarkdown
+         content={updateResult.notes}
+         onOpenLink={handleOpenReleaseNoteLink}
+       />
+     </div>
+   )}
+   ```
+2. 新增 `handleOpenReleaseNoteLink(url: string)`：
+   - 调用 `mailService.openReleasePage(url)` 在系统默认浏览器安全打开（复用到 Rust 后端白名单核验）；
+   - 捕获非白名单或打开失败错误，通过现有 `setUpdateError` 或轻量提示优雅反馈，绝不产生未捕获 Promise 拒绝。
+
+---
+
+### 3. QA 排雷与边缘场景清单
+1. **零 XSS 验证**：若 `notes` 包含 `<script>alert(1)</script>`、`<img src=x onerror=alert(1)>`、`[点我](javascript:alert(1))`，全部安全转义为普通纯文本，零脚本执行、零可点击非法协议链接。
+2. **移动端行内链接不撑高**：所有行内链接 `<button>` 必须带 `linen-touch-compact`，避免触碰 `src/index.css:180-192` 的 `< 768px` `min-height: 44px` 规则。
+3. **极端格式容错**：未闭合的 `` ` ``、`**`、```` ``` ```` 或超长无空格 URL（如 `compare/v1.0.9...v1.1.1`）不导致死循环、不崩溃且通过 `break-words` / `break-all` 避免横向撑爆卡片。
+4. **零后端与零依赖变更**：不新增 `package.json` 依赖，不修改 Rust 后端或 SQLite。
+
+---
+
+### 4. 改动文件范围
+- `src/components/ReleaseNotesMarkdown.tsx`（新增零依赖纯 React 安全 Markdown 渲染器）
+- `src/views/SystemSettingsView.tsx`（接入 `ReleaseNotesMarkdown` 与安全外链回调）
+
+### 5. 给施工 AI 的可直接复制指令
+> 请严格参照本规格书及仓库根目录 `GEMINI.md` 施工，完整 Prompt 见本次架构师对话输出《AI Studio 施工专用 Prompt》。
