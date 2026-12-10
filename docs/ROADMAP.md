@@ -533,3 +533,66 @@ LinenMail 当前存在 **Windows NSIS 安装版**、**Windows 便携版 (`portab
 
 ### 5. 给施工 AI 的可直接复制指令
 > 请严格参照本规格书及仓库根目录 `GEMINI.md` 施工，完整 Prompt 见本次架构师对话输出《AI Studio 施工专用 Prompt》。
+
+
+---
+
+## 功能规格书：全端新版本提示条「素笺」纸感视觉重构 (Update Banner UX Polish Spec)
+
+### 1. 现状问题定位（对照手机端实拍截图）
+1. **配色严重割裂**：`src/App.tsx:1703` 使用了 `bg-light-secondary-container/75`（荧光薄荷绿通栏色块），与「素笺」全站暖亚麻纸色（`#FFF8F6` / `#FFFDFC`）和胡桃木棕（`bg-light-primary`）视觉体系冲突明显，像突兀的外部广告条。
+2. **手机端高度暴涨至 ~110px 且强制折两行**：
+   - `src/App.tsx:1714-1734` 的「立即更新 / 稍后提醒 / 跳过此版本」三个按钮全部**漏加 `linen-touch-compact`**，触发 `src/index.css:180-192` 的移动端 `< 768px` 全局 `min-height: 44px; min-width: 44px` 规则，被撑成 3 个巨型药丸按钮并被迫折到第二行。
+3. **安全区与顶部卡片割裂**：
+   - `updateBannerElement` 挂载在 `src/App.tsx:2066`（内容安全区容器之外），缺乏 `env(safe-area-inset-top)` 保护，通栏紧贴状态栏下方，同时又与下方自带 `pt-[calc(0.625rem+env(safe-area-inset-top,0px))]` 的 `AppHeader` 容器产生双重顶距与视觉断层。
+4. **沉浸场景打扰**：手机端打开邮件全屏阅读（`mobileDetailOpen`）或全屏写信（`compose`）时仍常驻显示，挤压宝贵竖屏空间。
+
+---
+
+### 2. 重构方案（纯前端 UI 升级，零后端 / SQLite 变更）
+
+#### 一、抽离独立组件 `src/components/UpdateNoticeBanner.tsx`
+将原内联在 `src/App.tsx:1699-1737` 的横幅抽离为独立轻量组件，统一全端「素笺」暖纸张美学：
+- **统一暖纸张材质（彻底移除荧光薄荷绿）**：
+  - 表面背景：`bg-gradient-to-r from-[#FFF6EC] via-[#FFFBF7] to-[#FFF4E8]`（或 `bg-light-surface-container-lowest` 叠加暖杏底色）
+  - 精致细边：`border border-light-primary/20`
+  - 柔和浮影：`shadow-[0_6px_20px_-6px_rgba(139,69,19,0.12)]`
+  - 圆角卡片形态：`rounded-2xl md:rounded-xl`（与下方 `AppHeader` 的卡片语言浑然一体）
+- **手机端（`< md`）极简单行悬浮胶囊（总高严格控制在 `44–48px`，360px 窄屏 100% 不折行）**：
+  - 容器：`flex md:hidden items-center justify-between gap-2 px-3 py-2`
+  - 左侧：柔和暖棕圆角小图标（`w-7 h-7 rounded-lg bg-light-primary/12 text-light-primary`，图标 `system_update` 或 `auto_awesome`）+ 单行紧凑标题 `新版本 v{latestVersion}`（`font-label text-label-md font-medium text-light-on-surface truncate`）。
+  - 右侧（`flex items-center gap-1.5 shrink-0`，**每个按钮必须显式添加 `linen-touch-compact`**）：
+    1. **主操作「更新」**：`linen-touch-compact h-7 px-3 rounded-full bg-light-primary text-light-on-primary active:bg-light-primary-container font-label text-label-sm font-medium whitespace-nowrap`；
+    2. **弱操作「跳过」**：`linen-touch-compact h-7 px-2 rounded-full text-light-on-surface-variant active:bg-light-surface-container font-label text-label-sm whitespace-nowrap`（触发跳过此版本）；
+    3. **关闭按钮 `×`**：`linen-touch-compact w-7 h-7 rounded-full inline-flex items-center justify-center text-light-on-surface-variant active:bg-light-surface-container`（`aria-label="稍后提醒"`，点击关闭本次横幅）。
+  - 宽度校验（360px 极限窄屏）：可用宽 `312px`；左侧 `~124px` + 右侧 `~128px` = `~252px`，留白充裕，绝不换行、绝不膨胀。
+- **桌面端（`>= md`）纤细纸感提示胶囊（单行高 `40–44px`）**：
+  - 容器：`hidden md:flex items-center justify-between gap-3 px-4 py-2`
+  - 左侧：暖棕圆角徽章图标 + `发现素笺新版本 v{latestVersion}` + 轻量说明标签（如 `新功能与体验优化`，`< lg` 可隐藏防挤）；
+  - 右侧（单行 `shrink-0`）：`立即更新`（暖棕实心胶囊） + `稍后提醒`（轻量浅底按钮 `bg-light-surface-container-low hover:bg-light-surface-container`） + `跳过此版本`（弱文字按钮） + 精致关闭 `×`。
+
+#### 二、挂载位置与安全区修复（`src/App.tsx`）
+1. **主工作区路由（`inbox` / `drafts` / `contacts`）**：
+   - 将 `<UpdateNoticeBanner />` 移入已有 `px-3 pt-[calc(0.625rem+env(safe-area-inset-top,0px))] md:px-6 ... gap-2.5 md:gap-3` 的主内容容器内部、置于 `<AppHeader />` 正上方；
+   - 如此在手机端它与 `AppHeader` 左右完美对齐、共享唯一一份顶部 `safe-area-inset-top` 安全留白（彻底消除状态栏穿透与双重顶距）。
+   - **移动端读信免打扰**：当 `mobileDetailOpen === true` 时，手机端自动隐藏该胶囊（`mobileDetailOpen ? 'hidden md:block shrink-0' : 'shrink-0'`），把全部空间留给阅读与回复。
+2. **写信页（`compose`）与账户设置页（`account-settings`）**：
+   - 写信页手机端（`< md`）默认隐藏更新横幅以保持沉浸式写作（`hidden md:block px-6 pt-2`），桌面端在顶部居中对齐展示，点击仍正常触发草稿保护确认框；
+   - 账户设置页保留展示，外层做好 `px-3 pt-[calc(0.5rem+env(safe-area-inset-top,0px))] md:px-6 md:pt-2` 边距对齐，杜绝贴边与状态栏重叠。
+
+---
+
+### 3. QA 排雷与边缘场景清单
+1. **触控规则免疫**：组件内所有 `<button>` 必须带有 `linen-touch-compact`，防止在 `< 768px` 下被 `src/index.css` 强行撑成 44px 高块。
+2. **长版本号不撑爆**：极端带预发布后缀版本号（如 `v1.10.0-beta.1`）在 360px 屏下由左侧容器 `min-w-0` + 文案 `truncate` 自动省略，绝不把右侧「更新 / 跳过 / ×」挤出屏幕。
+3. **无障碍与反馈完整**：所有图标按钮保留 `aria-label`、`title`、键盘 `focus-visible` 焦点环与移动端 `active:` 按压态。
+4. **零逻辑破坏**：复用既有 `handleTriggerUpdateFromBanner`、`handleSkipAvailableUpdate`、`setUpdateBannerDismissed(true)` 与 `composeUpdateConfirmDialog`，不修改任何 Rust 或 IPC 代码。
+
+---
+
+### 4. 改动文件范围
+- `src/components/UpdateNoticeBanner.tsx`（新增独立美观组件）
+- `src/App.tsx`（替换原内联 `updateBannerElement`，调整挂载位置与移动端读信/写信免打扰与安全区对齐）
+
+### 5. 给施工 AI 的可直接复制指令
+> 请严格参照本规格书及仓库根目录 `GEMINI.md` 施工，完整 Prompt 见本次架构师对话输出《AI Studio 施工专用 Prompt》。
