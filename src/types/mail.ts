@@ -470,9 +470,17 @@ export interface UpdateProgressEvent {
 }
 
 export interface InstallUpdateResult {
-  action: 'restarting_nsis' | 'restarting_portable' | 'opened_dmg' | 'open_url' | 'unsupported' | string;
+  action:
+    | 'restarting_nsis'
+    | 'restarting_portable'
+    | 'opened_dmg'
+    | 'install_android_apk'
+    | 'open_url'
+    | 'unsupported'
+    | string;
   message: string;
   downloadUrl?: string | null;
+  filePath?: string | null;
 }
 
 

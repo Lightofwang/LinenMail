@@ -890,20 +890,67 @@ export const SystemSettingsView: React.FC<SystemSettingsViewProps> = ({
     setUpdateError(null);
     setInstallNotice(null);
     try {
-      if (updateResult.channel !== 'android-arm64' && !downloadedPackage) {
+      if (!downloadedPackage) {
         setUpdateError('请先下载并校验更新安装包');
         return;
       }
       const res = await mailService.installDownloadedUpdate();
+      if (!isMountedRef.current) return;
+
+      if (res.action === 'install_android_apk') {
+        const androidBridge = (
+          window as Window & {
+            LinenAndroidUpdater?: { installApk: (apkPath: string) => string };
+          }
+        ).LinenAndroidUpdater;
+
+        if (!res.filePath || !androidBridge || typeof androidBridge.installApk !== 'function') {
+          setUpdateError(
+            '当前环境未检测到 Android 原生安装桥接，请点击右侧「手动下载（GitHub Release）」安装新版 APK。'
+          );
+          return;
+        }
+
+        let rawBridgeResult = '';
+        try {
+          rawBridgeResult = androidBridge.installApk(res.filePath);
+        } catch (bridgeErr) {
+          const bridgeMsg = bridgeErr instanceof Error ? bridgeErr.message : String(bridgeErr);
+          setUpdateError(
+            `${bridgeMsg || '调起 Android 系统安装器失败'}，请点击右侧「手动下载（GitHub Release）」手动安装。`
+          );
+          return;
+        }
+
+        let parsed: { status?: string; message?: string } | null = null;
+        try {
+          parsed = JSON.parse(rawBridgeResult) as { status?: string; message?: string };
+        } catch {
+          parsed = null;
+        }
+
+        if (parsed?.status === 'launched' || parsed?.status === 'needs_permission') {
+          setInstallNotice(parsed.message || res.message || '已调起 Android 系统安装器');
+        } else {
+          setUpdateError(
+            `${parsed?.message || '调起 Android 系统安装器失败'}，请点击右侧「手动下载（GitHub Release）」手动安装。`
+          );
+        }
+        return;
+      }
+
       setInstallNotice(res.message);
       if (res.action === 'open_url' && res.downloadUrl) {
         await mailService.openReleasePage(res.downloadUrl);
       }
     } catch (err) {
+      if (!isMountedRef.current) return;
       const msg = err instanceof Error ? err.message : String(err);
       setUpdateError(msg || '启动更新安装失败');
     } finally {
-      setInstallingUpdate(false);
+      if (isMountedRef.current) {
+        setInstallingUpdate(false);
+      }
     }
   };
 
@@ -2254,19 +2301,7 @@ export const SystemSettingsView: React.FC<SystemSettingsViewProps> = ({
                 )}
 
                 <div className="flex flex-wrap items-center gap-2 pt-1">
-                  {updateResult.channel === 'android-arm64' ? (
-                    <button
-                      type="button"
-                      disabled={installingUpdate}
-                      onClick={() => void handleInstallUpdate()}
-                      className="inline-flex items-center gap-1.5 px-gutter-md py-gutter-sm rounded-full bg-light-primary text-light-on-primary hover:bg-light-primary-container font-label text-label-md transition-colors cursor-pointer disabled:opacity-60"
-                    >
-                      <span className="material-symbols-outlined text-title-md" aria-hidden="true">
-                        download
-                      </span>
-                      <span>前往下载新版 APK</span>
-                    </button>
-                  ) : downloadingUpdate ? (
+                  {downloadingUpdate ? (
                     <button
                       type="button"
                       onClick={() => void handleCancelDownload()}
@@ -2285,7 +2320,11 @@ export const SystemSettingsView: React.FC<SystemSettingsViewProps> = ({
                       className="inline-flex items-center gap-1.5 px-gutter-md py-gutter-sm rounded-full bg-light-primary text-light-on-primary hover:bg-light-primary-container font-label text-label-md transition-colors cursor-pointer disabled:opacity-60"
                     >
                       <span className="material-symbols-outlined text-title-md" aria-hidden="true">
-                        {updateResult.channel === 'macos-universal' ? 'folder_open' : 'install_desktop'}
+                        {updateResult.channel === 'macos-universal'
+                          ? 'folder_open'
+                          : updateResult.channel === 'android-arm64'
+                          ? 'install_mobile'
+                          : 'install_desktop'}
                       </span>
                       <span>
                         {installingUpdate
@@ -2294,6 +2333,8 @@ export const SystemSettingsView: React.FC<SystemSettingsViewProps> = ({
                           ? '替换便携版并重启'
                           : updateResult.channel === 'macos-universal'
                           ? '打开 DMG 安装镜像'
+                          : updateResult.channel === 'android-arm64'
+                          ? '安装新版 APK'
                           : '立即安装并重启'}
                       </span>
                     </button>

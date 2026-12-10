@@ -946,7 +946,7 @@ pub async fn download_update_package_async(
     })
 }
 
-#[cfg(desktop)]
+#[cfg_attr(not(any(desktop, target_os = "android")), allow(dead_code))]
 fn resolve_confined_update_file(data_dir: &Path, raw_file_path: &str) -> Result<PathBuf, String> {
     let updates_dir = data_dir.join("updates");
     let canon_dir = fs::canonicalize(&updates_dir)
@@ -1068,23 +1068,40 @@ pub async fn install_downloaded_update_async(
 
     #[cfg(target_os = "android")]
     {
-        let _ = (app, data_dir, portable_mode, downloaded);
-        let raw = last_check
-            .and_then(|c| {
-                if !c.download_url.trim().is_empty() {
-                    Some(c.download_url)
-                } else if !c.release_page_url.trim().is_empty() {
-                    Some(c.release_page_url)
-                } else {
-                    None
-                }
-            })
-            .unwrap_or_else(|| GITHUB_RELEASES_LATEST_URL.to_string());
-        let validated = validate_release_page_url(&raw, &configured_mirror)?;
+        let _ = (app, portable_mode, last_check, configured_mirror);
+        let pkg = downloaded.ok_or_else(|| {
+            "尚未下载并通过校验的更新安装包，请先下载更新包后再安装".to_string()
+        })?;
+        let expected_hash = pkg.sha256.trim().to_ascii_lowercase();
+        if !is_valid_sha256_hex(&expected_hash) {
+            return Err("安装前缺少有效的 SHA-256 校验值".to_string());
+        }
+
+        let canon_file = resolve_confined_update_file(&data_dir, &pkg.file_path)?;
+        let file_name_lower = canon_file
+            .file_name()
+            .and_then(|n| n.to_str())
+            .unwrap_or("")
+            .to_ascii_lowercase();
+        if !file_name_lower.ends_with(".apk") {
+            return Err("Android 更新文件必须为 .apk 安装包".to_string());
+        }
+
+        let verify_path = canon_file.clone();
+        let actual_hash = tokio::task::spawn_blocking(move || compute_file_sha256(&verify_path))
+            .await
+            .map_err(|e| format!("校验任务异常中断: {}", e))??;
+
+        if actual_hash != expected_hash {
+            let _ = fs::remove_file(&canon_file);
+            return Err("APK 安装包 SHA-256 二次校验不通过，已删除该文件，请重新下载".to_string());
+        }
+
         Ok(InstallUpdateResult {
-            action: "open_url".to_string(),
-            message: "Android 端请在浏览器中打开并安装新版 APK".to_string(),
-            download_url: Some(validated),
+            action: "install_android_apk".to_string(),
+            message: "正在调起 Android 系统安装器...".to_string(),
+            download_url: None,
+            file_path: Some(canon_file.to_string_lossy().to_string()),
         })
     }
 
@@ -1167,6 +1184,7 @@ pub async fn install_downloaded_update_async(
                     action: "restarting_portable".to_string(),
                     message: "正在安全退出并自动替换便携版程序，您的 portable.flag 与本地数据将完整保留...".to_string(),
                     download_url: None,
+                    file_path: None,
                 })
             } else {
                 prepare_safe_desktop_exit(&db).await;
@@ -1186,6 +1204,7 @@ pub async fn install_downloaded_update_async(
                     action: "restarting_nsis".to_string(),
                     message: "已启动安装程序并正在安全退出素笺，请按安装向导完成覆盖升级。".to_string(),
                     download_url: None,
+                    file_path: None,
                 })
             }
         }
@@ -1211,6 +1230,7 @@ pub async fn install_downloaded_update_async(
                 action: "opened_dmg".to_string(),
                 message: "已挂载并打开新版 .dmg，请将 LinenMail.app 拖入 Applications 文件夹替换安装。".to_string(),
                 download_url: None,
+                file_path: None,
             })
         }
 
@@ -1221,6 +1241,7 @@ pub async fn install_downloaded_update_async(
                 action: "unsupported".to_string(),
                 message: "当前系统暂不支持自动安装，请前往 GitHub Release 手动下载。".to_string(),
                 download_url: Some(GITHUB_RELEASES_LATEST_URL.to_string()),
+                file_path: None,
             })
         }
     }
@@ -1245,6 +1266,7 @@ pub async fn install_downloaded_update_async(
             action: "open_url".to_string(),
             message: "请前往发布页手动下载更新包。".to_string(),
             download_url: Some(validated),
+            file_path: None,
         })
     }
 }
