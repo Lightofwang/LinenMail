@@ -2,10 +2,6 @@ name: Build macOS DMG (LinenMail)
 
 on:
   workflow_call:
-  push:
-    branches:
-      - main
-      - master
   workflow_dispatch:
 
 permissions:
@@ -15,13 +11,14 @@ jobs:
   build-macos:
     name: Build macOS Universal DMG (Apple Silicon + Intel, Ad-Hoc Signed)
     runs-on: macos-latest
+    timeout-minutes: 45
 
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@v5
 
       - name: Setup Node.js
-        uses: actions/setup-node@v4
+        uses: actions/setup-node@v5
         with:
           node-version: 22
 
@@ -92,7 +89,7 @@ jobs:
           ls -lh release-assets
 
       - name: Upload macOS DMG Artifacts
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v5
         with:
           name: LinenMail-macOS-Universal
           path: release-assets/*.dmg

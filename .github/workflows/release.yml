@@ -5,6 +5,12 @@ on:
     tags:
       - "v*"
   workflow_dispatch:
+    inputs:
+      allow_partial:
+        description: "应急测包：允许部分平台构建失败时仍汇总其余产物生成 latest.json Artifact（不发布 GitHub Release）"
+        required: false
+        type: boolean
+        default: false
 
 permissions:
   contents: write
@@ -26,16 +32,18 @@ jobs:
   publish-release:
     name: Generate Unified latest.json & Publish GitHub Release
     needs: [build-windows, build-macos, build-android]
+    if: success() || (github.event_name == 'workflow_dispatch' && inputs.allow_partial == true && (needs.build-windows.result == 'success' || needs.build-macos.result == 'success' || needs.build-android.result == 'success'))
     runs-on: ubuntu-latest
+    timeout-minutes: 15
 
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@v5
         with:
           fetch-depth: 0
 
       - name: Setup Node.js
-        uses: actions/setup-node@v4
+        uses: actions/setup-node@v5
         with:
           node-version: 22
 
@@ -43,7 +51,7 @@ jobs:
         run: node scripts/sync-version.mjs
 
       - name: Download all platform build artifacts
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@v5
         with:
           path: release-assets
           merge-multiple: true
@@ -55,10 +63,18 @@ jobs:
         run: node scripts/generate-release-notes.mjs --out build-release-notes.md
 
       - name: Generate unified multi-platform latest.json
-        run: node scripts/generate-latest-json.mjs --dir release-assets --out release-assets/latest.json --notes-file build-release-notes.md --strict
+        env:
+          ALLOW_PARTIAL: ${{ github.event_name == 'workflow_dispatch' && inputs.allow_partial == true }}
+        run: |
+          if [ "$ALLOW_PARTIAL" = "true" ]; then
+            echo "Running in partial emergency packaging mode (omitting --strict)"
+            node scripts/generate-latest-json.mjs --dir release-assets --out release-assets/latest.json --notes-file build-release-notes.md
+          else
+            node scripts/generate-latest-json.mjs --dir release-assets --out release-assets/latest.json --notes-file build-release-notes.md --strict
+          fi
 
       - name: Upload unified latest.json artifact
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v5
         with:
           name: LinenMail-Release-Manifest
           path: release-assets/latest.json
