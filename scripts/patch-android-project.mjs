@@ -280,8 +280,15 @@ class MainActivity : TauriActivity() {
     }
     if (!candidate.exists() || !candidate.isFile) return null
     if (!candidate.name.lowercase(Locale.ROOT).endsWith(".apk")) return null
+    if (candidate.parentFile?.name != "updates") return null
 
+    val appDataDir = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
+      applicationContext.dataDir
+    } else {
+      applicationContext.applicationInfo?.dataDir?.let { File(it) }
+    }
     val allowedRoots = listOfNotNull(
+      runCatching { appDataDir?.canonicalPath }.getOrNull(),
       runCatching { applicationContext.filesDir.canonicalPath }.getOrNull(),
       runCatching { applicationContext.cacheDir.canonicalPath }.getOrNull()
     )
@@ -310,13 +317,16 @@ class MainActivity : TauriActivity() {
     }
   }
 
-  private fun launchApkInstaller(apkFile: File) {
+  private fun buildInstallIntent(apkFile: File): Intent {
     val apkUri = resolveApkContentUri(apkFile)
-    val installIntent = Intent(Intent.ACTION_VIEW).apply {
+    return Intent(Intent.ACTION_VIEW).apply {
       setDataAndType(apkUri, "application/vnd.android.package-archive")
       addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
       addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
     }
+  }
+
+  private fun startInstallIntentOnUiThread(installIntent: Intent) {
     runOnUiThread {
       try {
         startActivity(installIntent)
@@ -328,6 +338,11 @@ class MainActivity : TauriActivity() {
         // Prevent unhandled crash on install trigger
       }
     }
+  }
+
+  private fun launchApkInstaller(apkFile: File) {
+    val installIntent = buildInstallIntent(apkFile)
+    startInstallIntentOnUiThread(installIntent)
   }
 
   private inner class AndroidUpdaterBridge {
@@ -367,16 +382,24 @@ class MainActivity : TauriActivity() {
           )
         }
 
-        launchApkInstaller(targetFile)
+        val installIntent = buildInstallIntent(targetFile)
+        startInstallIntentOnUiThread(installIntent)
         buildBridgeJson("launched", "已调起系统安装器，请按提示完成更新")
       } catch (e: ActivityNotFoundException) {
-        buildBridgeJson("error", "未找到 Android 系统安装器：\${e.message ?: "请尝试手动安装"}")
+        val detail = e.message?.takeIf { it.isNotBlank() } ?: "请尝试手动安装"
+        buildBridgeJson("error", "未找到 Android 系统安装器：$detail")
       } catch (e: SecurityException) {
-        buildBridgeJson("error", "系统拒绝了安装权限：\${e.message ?: "请检查未知来源应用权限"}")
+        val detail = e.message?.takeIf { it.isNotBlank() } ?: "请检查未知来源应用权限"
+        buildBridgeJson("error", "系统拒绝了安装权限：$detail")
+      } catch (e: IllegalArgumentException) {
+        val detail = e.message?.takeIf { it.isNotBlank() } ?: "FileProvider 路径解析失败"
+        buildBridgeJson("error", "准备安装 URI 失败：$detail")
       } catch (e: IOException) {
-        buildBridgeJson("error", "准备安装文件失败：\${e.message ?: "请重新下载后重试"}")
+        val detail = e.message?.takeIf { it.isNotBlank() } ?: "请重新下载后重试"
+        buildBridgeJson("error", "准备安装文件失败：$detail")
       } catch (e: Exception) {
-        buildBridgeJson("error", "调起系统安装器失败：\${e.message ?: "请尝试手动下载安装"}")
+        val detail = e.message?.takeIf { it.isNotBlank() } ?: "请尝试手动下载安装"
+        buildBridgeJson("error", "调起系统安装器失败：$detail")
       }
     }
   }
