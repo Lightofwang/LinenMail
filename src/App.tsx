@@ -2,6 +2,7 @@ import { type ComponentType, useCallback, useEffect, useMemo, useRef, useState }
 import { AppHeader } from './components/AppHeader';
 import { DesktopTitleBar, isDesktopFramelessEnv } from './components/DesktopTitleBar';
 import { MobileBottomNav } from './components/MobileBottomNav';
+import { UpdateNoticeBanner } from './components/UpdateNoticeBanner';
 import {
   ANDROID_EXIT_DOUBLE_BACK_WINDOW_MS,
   dispatchMobileBackInterceptors,
@@ -1696,46 +1697,6 @@ export default function App() {
     activeRoute !== 'system-settings' &&
     activeRoute !== 'onboarding';
 
-  const updateBannerElement = showUpdateBanner && availableUpdate ? (
-    <div
-      role="status"
-      aria-live="polite"
-      className="w-full shrink-0 bg-light-secondary-container/75 text-light-on-secondary-container border-b border-light-outline-variant/30 px-3 md:px-6 py-2 flex flex-wrap items-center justify-between gap-2 z-30"
-    >
-      <div className="flex items-center gap-2 min-w-0">
-        <span className="material-symbols-outlined text-title-md text-light-primary shrink-0" aria-hidden="true">
-          system_update
-        </span>
-        <span className="font-label text-label-md text-light-on-surface truncate">
-          发现素笺新版本 v{availableUpdate.latestVersion}
-        </span>
-      </div>
-      <div className="flex flex-wrap items-center gap-1.5 shrink-0">
-        <button
-          type="button"
-          onClick={handleTriggerUpdateFromBanner}
-          className="px-3 py-1 rounded-full bg-light-primary text-light-on-primary hover:bg-light-primary-container font-label text-label-sm transition-colors cursor-pointer"
-        >
-          立即更新
-        </button>
-        <button
-          type="button"
-          onClick={() => setUpdateBannerDismissed(true)}
-          className="px-2.5 py-1 rounded-full bg-light-surface-container-lowest/80 hover:bg-light-surface-container text-light-on-surface font-label text-label-sm transition-colors cursor-pointer"
-        >
-          稍后提醒
-        </button>
-        <button
-          type="button"
-          onClick={handleSkipAvailableUpdate}
-          className="px-2.5 py-1 rounded-full text-light-on-surface-variant hover:bg-light-surface-container-lowest/60 font-label text-label-sm transition-colors cursor-pointer"
-        >
-          跳过此版本
-        </button>
-      </div>
-    </div>
-  ) : null;
-
   const composeUpdateConfirmDialog = composeUpdateConfirmOpen ? (
     <div
       role="dialog"
@@ -1799,7 +1760,16 @@ export default function App() {
     return (
       <div className={`h-[100dvh] w-full flex flex-col overflow-hidden bg-light-surface ${MOBILE_TOUCH_LAYOUT_CLASS}`}>
         <DesktopTitleBar subtitle="写邮件" />
-        {updateBannerElement}
+        {showUpdateBanner && availableUpdate && (
+          <div className="hidden md:block shrink-0 px-6 pt-2">
+            <UpdateNoticeBanner
+              latestVersion={availableUpdate.latestVersion}
+              onUpdate={handleTriggerUpdateFromBanner}
+              onDismiss={() => setUpdateBannerDismissed(true)}
+              onSkip={handleSkipAvailableUpdate}
+            />
+          </div>
+        )}
         <div className="flex-1 min-h-0 w-full">
           <ComposeView
             profile={profile}
@@ -1855,7 +1825,16 @@ export default function App() {
     return (
       <div className={`h-[100dvh] w-full flex flex-col overflow-hidden bg-light-surface ${MOBILE_TOUCH_LAYOUT_CLASS}`}>
         {showDesktopTitleBar && <DesktopTitleBar subtitle="账户与外观" />}
-        {updateBannerElement}
+        {showUpdateBanner && availableUpdate && (
+          <div className="shrink-0 px-3 pt-[calc(0.5rem+env(safe-area-inset-top,0px))] md:px-6 md:pt-2">
+            <UpdateNoticeBanner
+              latestVersion={availableUpdate.latestVersion}
+              onUpdate={handleTriggerUpdateFromBanner}
+              onDismiss={() => setUpdateBannerDismissed(true)}
+              onSkip={handleSkipAvailableUpdate}
+            />
+          </div>
+        )}
         <div className="flex-1 min-h-0 w-full flex flex-col">
           <AccountSettingsView
             profile={profile}
@@ -2063,23 +2042,32 @@ export default function App() {
       }
     >
       <DesktopTitleBar subtitle={desktopTitleSubtitle} />
-      {updateBannerElement}
 
       <div
         className={
           isSplitPaneRoute
             ? `flex-1 min-h-0 w-full flex flex-col ${
                 mobileDetailOpen
-                  ? `p-0 md:px-6 ${showDesktopTitleBar ? 'md:pt-1 md:pb-4' : 'md:py-4'} gap-0 md:gap-4`
+                  ? `p-0 md:px-6 ${showDesktopTitleBar ? 'md:pt-1 md:pb-4' : 'md:py-4'} gap-0 md:gap-3`
                   : `px-3 pt-[calc(0.625rem+env(safe-area-inset-top,0px))] pb-0 md:px-6 ${
                       showDesktopTitleBar ? 'md:pt-1 md:pb-4' : 'md:py-4'
-                    } gap-2.5 md:gap-4`
+                    } gap-2.5 md:gap-3`
               }`
             : `flex-1 w-full flex flex-col px-3 pt-[calc(0.75rem+env(safe-area-inset-top,0px))] pb-3 md:px-6 ${
                 showDesktopTitleBar ? 'md:pt-1 md:pb-4' : 'md:py-4'
               } gap-4 md:gap-5`
         }
       >
+      {showUpdateBanner && availableUpdate && (
+        <div className={mobileDetailOpen ? 'hidden md:block shrink-0' : 'shrink-0'}>
+          <UpdateNoticeBanner
+            latestVersion={availableUpdate.latestVersion}
+            onUpdate={handleTriggerUpdateFromBanner}
+            onDismiss={() => setUpdateBannerDismissed(true)}
+            onSkip={handleSkipAvailableUpdate}
+          />
+        </div>
+      )}
       <div className={mobileDetailOpen ? 'hidden md:block shrink-0' : 'shrink-0'}>
         <AppHeader
           activeRoute={activeRoute}
