@@ -1,5 +1,6 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { FilterToastCard } from '../components/FilterToastCard';
+import { ReleaseNotesMarkdown } from '../components/ReleaseNotesMarkdown';
 import { ResponsiveFormSheet } from '../components/ResponsiveFormSheet';
 import { SwitchToggle } from '../components/SwitchToggle';
 import { mailService, matchesFilterRule } from '../services/mailService';
@@ -917,6 +918,23 @@ export const SystemSettingsView: React.FC<SystemSettingsViewProps> = ({
       const msg = err instanceof Error ? err.message : String(err);
       setUpdateError(msg || '无法打开发布页');
     }
+  };
+
+  const handleOpenReleaseNoteLink = (url: string) => {
+    setUpdateError(null);
+    void mailService
+      .openReleasePage(url)
+      .then((openedUrl) => {
+        if (!isMountedRef.current) return;
+        if (!mailService.isDesktop()) {
+          setInstallNotice(`发布页链接：${openedUrl}`);
+        }
+      })
+      .catch((err) => {
+        if (!isMountedRef.current) return;
+        const msg = err instanceof Error ? err.message : String(err);
+        setUpdateError(msg || '无法打开该外部链接');
+      });
   };
 
   const handleCopyXattrCmd = async () => {
@@ -2196,8 +2214,11 @@ export const SystemSettingsView: React.FC<SystemSettingsViewProps> = ({
                 </div>
 
                 {updateResult.notes && (
-                  <div className="rounded-lg bg-light-surface-container-lowest p-3 max-h-52 overflow-y-auto font-body text-body-sm text-light-on-surface whitespace-pre-wrap leading-relaxed">
-                    {updateResult.notes}
+                  <div className="rounded-xl bg-light-surface-container-lowest border border-light-outline-variant/25 px-4 py-3.5 max-h-64 overflow-y-auto">
+                    <ReleaseNotesMarkdown
+                      content={updateResult.notes}
+                      onOpenLink={handleOpenReleaseNoteLink}
+                    />
                   </div>
                 )}
 
