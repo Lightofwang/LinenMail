@@ -3,10 +3,10 @@
 ## 审查元数据
 
 - **验收模式**：模式 B（架构师 + Bug 猎人双视角验收）
-- **审查日期**：2026-12-09
-- **审查对象**：`e6af37b` — `fix(updater): prevent caching on manifest fetches and improve update check state management`（3 files changed, +219 / -44；已打标签 `v1.1.0`）
-- **改动文件**：`src/App.tsx`、`src/views/SystemSettingsView.tsx`、`src-tauri/src/updater.rs`
-- **验收结论**：`**[PASS]**`（一次通过！前后端编译全绿、架构红线与 4 项运行时 Bug 猎杀清单全数通过，三段式自动更新调度器、防并发防风暴门控、上次检查时间联动与 Rust 清单防缓存头全部精准到位）
+- **审查日期**：2026-12-10
+- **审查对象**：`a2e8d78` — `refactor(app): extract UpdateNoticeBanner component`（2 files changed, +158 / -45）
+- **改动文件**：`src/components/UpdateNoticeBanner.tsx`（新增）、`src/App.tsx`
+- **验收结论**：`**[PASS]**`（一次通过！前后端编译全绿，彻底消除荧光绿跳戏与移动端 110px 双行膨胀，全按钮补齐 `linen-touch-compact`，主工作区安全区与读信/写信免打扰全部精准落地）
 
 ---
 
@@ -14,28 +14,29 @@
 
 | 检查项 | 执行环境 / 命令 | 结果 | 实测数据 |
 | --- | --- | --- | --- |
-| 前端 TypeScript 类型检查 | Node `v22.21.1` / `npm run lint` | **PASS** | 退出码 `0`，耗时 `6.67s`，0 错误 |
-| 前端生产构建 | Node `v22.21.1` / `npm run build` | **PASS** | 退出码 `0`，耗时 `6.71s`（Vite built in `849ms`；`index-BX5BRxKo.js` `999.36 kB`） |
-| Rust 后端编译检查 | `cargo check --manifest-path src-tauri/Cargo.toml` | **PASS** | 退出码 `0`，耗时 `32.85s`（仅 3 条既有非阻塞 warning） |
-| Rust 自动更新单元测试 | `cargo test --manifest-path src-tauri/Cargo.toml --lib updater` | **PASS** | 退出码 `0`，耗时 `29.47s`（**4 passed, 0 failed**） |
-| `v1.1.0` 发版日志预演 | `node scripts/generate-release-notes.mjs --version 1.1.0 --tag v1.1.0` | **PASS** | 精准生成 `v1.0.9..v1.1.0` 变更日志（自动过滤 `docs(guard):`，仅保留 3/6 条有效业务提交） |
+| 前端 TypeScript 类型检查 | Node `v22.21.1` / `npm run lint` | **PASS** | 退出码 `0`，耗时 `5.31s`，0 错误 |
+| 前端生产构建 | Node `v22.21.1` / `npm run build` | **PASS** | 退出码 `0`，耗时 `5.46s`（Vite built in `702ms`；`index-RUEKKW7H.js` `1,003.36 kB`） |
+| Rust 后端编译检查 | `cargo check --manifest-path src-tauri/Cargo.toml` | **PASS** | 退出码 `0`，耗时 `11.21s`（零 Rust 改动） |
 
 ---
 
 ## 二、架构红线与运行时 Bug 猎杀核查
 
 ### 1. 架构红线（Architect 视角）
-- **红线 1（凭证零泄露）**：**PASS** — 未触碰任何凭证加解密逻辑与 `aiClient.ts`。
-- **红线 2（数据库与便携模式）**：**PASS** — 零 SQLite Schema 变更，零 IPC 签名变更，完全兼容默认安装版与 `portable.flag` 便携版。
+- **红线 1（凭证零泄露）**：**PASS** — 纯前端展示组件重构，未触碰任何凭证或 `aiClient.ts`。
+- **红线 2（数据库与便携模式）**：**PASS** — 零 SQLite Schema、IPC 或文件路径变更。
 
 ### 2. 运行时 Bug 猎杀清单（QA 排雷视角）
-- **清单 1（前后端 IPC 契约一致性）**：**PASS** — 复用既有 `check_for_updates` 命令与 `UpdateCheckResult` 模型；前端新增的 `lastUpdateCheckAt` 与 `onUpdateResultChange(res, checkedAt)` 均为可选向后兼容 prop。
-- **清单 2（Rust 零 Panic 红线）**：**PASS** — `src-tauri/src/updater.rs:566-570` 仅新增 `reqwest::header::CACHE_CONTROL`（`"no-cache, no-store, max-age=0"`）与 `reqwest::header::PRAGMA`（`"no-cache"`）静态常量头，无 `.unwrap()` / `.expect()`。
-- **清单 3（异步竞态、StrictMode 与内存泄漏）**：**PASS**
-  - 已彻底移除有 StrictMode 丢定时器隐患的 `startupUpdateCheckRanRef`；
-  - `src/App.tsx:254-386` 完整实现三段式调度器（启动 8 秒检查 + 失败 5 分钟重试 1 次 + 2 小时周期轮询 + 窗口 `focus`/`visibilitychange` 1.5 秒防抖与 30 分钟冷却补查），`active` 守卫、`updateCheckInFlightRef` 防并发锁、以及 `useEffect` cleanup 中全部 `clearTimeout` / `clearInterval` / `removeEventListener` 严丝合缝；
-  - 核查 `showUpdateBanner`（`src/App.tsx:1693-1697`）：严格校验 `Boolean(availableUpdate?.hasUpdate)`，因此即使后台静默检查将「无更新」的 `res` 写入 `availableUpdate` 同步给设置页展示「上次检查时间」，也绝不会误弹顶部升级横幅；
-  - 对「稍后提醒」与「跳过此版本」做了精细区分：`resume` 补查尊重当次已关闭横幅不反复打扰，`interval` 2 小时周期或发现更高版本号才柔和再提醒，`skippedUpdateVersion` 全程免打扰。
-- **清单 4（边界与用户可见体验）**：**PASS**
-  - `src/views/SystemSettingsView.tsx` 已清晰化自动更新开关说明文案，并在「当前已是最新版本」与新版本提示卡片同步展示 `上次检查：今天 HH:mm` / `MM-DD HH:mm`；
-  - 手动点击「立即检查更新」后同步更新 `App.tsx` 的 `lastUpdateCheckAtRef`，防止手动检查完短时间内触发重复自动补查。
+- **清单 1（前后端 IPC 契约一致性）**：**PASS** — 完整复用既有 `availableUpdate` 状态、`handleTriggerUpdateFromBanner`、`handleSkipAvailableUpdate` 与 `composeUpdateConfirmDialog`。
+- **清单 2（Rust 零 Panic 红线）**：**PASS** — 无 Rust 改动。
+- **清单 3（异步竞态与内存泄漏）**：**PASS** — `UpdateNoticeBanner` 为纯无状态展示组件，零额外副作用与定时器。
+- **清单 4（移动端触控规则、窄屏边界与沉浸免打扰）**：**PASS**
+  - **材质统一**：`src/components/UpdateNoticeBanner.tsx:22` 采用暖杏纸感渐变（`from-[#FFF6EC] via-[#FFFBF7] to-[#FFF4E8]`）+ `border-light-primary/20` + 柔和浮影 + `rounded-2xl md:rounded-xl`，与「素笺」暖纸张体系高度一致。
+  - **触控膨胀免疫**：组件内全部 7 个 `<button>`（移动端 3 个 + 桌面端 4 个）均显式标注 `linen-touch-compact`，彻底免受 `src/index.css:180-192` 的 `44px` 膨胀规则影响，移动端高度稳定在约 `46px` 单行不折行（360px 窄屏由 `min-w-0 flex-1` + `truncate` 保护长版本号不挤出按钮）。
+  - **安全区与免打扰**：主工作区（`src/App.tsx:2059-2068`）将 `<UpdateNoticeBanner />` 移入 `px-3 pt-[calc(0.625rem+env(safe-area-inset-top,0px))]` 容器内并置于 `AppHeader` 正上方，与 `AppHeader` 左右圆角对齐且共享唯一一份安全留白；手机端进入全屏读信（`mobileDetailOpen`）及写信页（`compose`）时均自动隐藏免打扰。
+
+---
+
+## 三、轻微优化备注（非阻断）
+
+- **`[架构建议]`**：`src/App.tsx:1829` 在 `account-settings` 路由显示更新胶囊时，外层包裹了 `pt-[calc(0.5rem+env(safe-area-inset-top,0px))]`，而 `src/views/AccountSettingsView.tsx:147` 自身头部也带有 `pt-[calc(0.5rem+env(safe-area-inset-top,0px))]`。在 Android 沉浸状态栏下进入「账户与管理」且恰好显示更新条时，更新条与「账户与管理」标题栏之间会多出约一倍状态栏高度的留白（不影响操作与阅读，后续顺手调整账户页可传入 `hasTopBanner` 去掉内层二次安全区即可）。
