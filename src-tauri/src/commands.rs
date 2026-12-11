@@ -391,16 +391,11 @@ pub async fn run_sync_all_internal(
         db.list_accounts_with_secrets()?
     };
 
-    let (notify_enabled, quiet_night, default_notify_color, default_notify_style) = {
+    let (notify_enabled, quiet_night) = {
         let db = db_arc.lock().map_err(|_| "数据库锁异常".to_string())?;
         let settings = db.get_system_settings()?;
         let profile = db.get_user_profile()?;
-        (
-            settings.desktop_notifications,
-            profile.quiet_night_mode,
-            settings.default_notify_color,
-            settings.default_notify_style,
-        )
+        (settings.desktop_notifications, profile.quiet_night_mode)
     };
 
     let db_for_task = Arc::clone(&db_arc);
@@ -433,12 +428,12 @@ pub async fn run_sync_all_internal(
 
     // Deliver new unread mail alerts (styled bottom-right overlay on desktop, native notification on mobile)
     if notify_enabled && new_unread_count > 0 && !is_in_quiet_hours(quiet_night) {
-        deliver_incoming_mail_notifications(
-            app,
-            &notifications,
-            &default_notify_color,
-            &default_notify_style,
-        );
+        let labels = db_arc
+            .lock()
+            .ok()
+            .and_then(|db| db.list_labels(&[]).ok())
+            .unwrap_or_default();
+        deliver_incoming_mail_notifications(app, &notifications, &labels);
     }
 
     let summary = SyncSummary {
@@ -481,16 +476,11 @@ pub async fn run_sync_account_internal(
         });
     };
 
-    let (notify_enabled, quiet_night, default_notify_color, default_notify_style) = {
+    let (notify_enabled, quiet_night) = {
         let db = db_arc.lock().map_err(|_| "数据库锁异常".to_string())?;
         let settings = db.get_system_settings()?;
         let profile = db.get_user_profile()?;
-        (
-            settings.desktop_notifications,
-            profile.quiet_night_mode,
-            settings.default_notify_color,
-            settings.default_notify_style,
-        )
+        (settings.desktop_notifications, profile.quiet_night_mode)
     };
 
     let db_for_task = Arc::clone(&db_arc);
@@ -506,12 +496,12 @@ pub async fn run_sync_account_internal(
     let new_unread_count = notifications.len();
 
     if notify_enabled && new_unread_count > 0 && !is_in_quiet_hours(quiet_night) {
-        deliver_incoming_mail_notifications(
-            app,
-            &notifications,
-            &default_notify_color,
-            &default_notify_style,
-        );
+        let labels = db_arc
+            .lock()
+            .ok()
+            .and_then(|db| db.list_labels(&[]).ok())
+            .unwrap_or_default();
+        deliver_incoming_mail_notifications(app, &notifications, &labels);
     }
 
     let summary = SyncSummary {
@@ -1511,24 +1501,72 @@ fn dispatch_desktop_toasts(
 }
 
 #[cfg(any(desktop, test))]
-fn resolve_notify_value(
-    override_value: Option<&str>,
-    global_default: &str,
-    hard_fallback: &str,
-) -> String {
-    override_value
+const FIXED_DEFAULT_NOTIFY_COLOR: &str = "terracotta";
+#[cfg(any(desktop, test))]
+const FIXED_DEFAULT_NOTIFY_STYLE: &str = "minimal";
+#[cfg(any(desktop, test))]
+const LABEL_TAG_NOTIFY_STYLE: &str = "letterpress";
+
+#[cfg(any(desktop, test))]
+fn map_label_dot_class_to_notify_color(dot_class: &str) -> &'static str {
+    match dot_class.trim() {
+        "bg-light-secondary" | "bg-emerald-600" => "jade",
+        "bg-amber-500" | "bg-amber-600" => "amber",
+        "bg-light-tertiary" => "cobalt",
+        "bg-purple-600" => "obsidian",
+        "bg-rose-600" | "bg-red-600" => "crimson",
+        _ => FIXED_DEFAULT_NOTIFY_COLOR,
+    }
+}
+
+#[cfg(any(desktop, test))]
+fn resolve_label_notify_color(tag: Option<&str>, labels: &[LabelItem]) -> Option<&'static str> {
+    let clean_tag = tag.map(str::trim).filter(|s| !s.is_empty())?;
+    let matched = labels
+        .iter()
+        .find(|lbl| lbl.name.trim().eq_ignore_ascii_case(clean_tag));
+    Some(
+        matched
+            .map(|lbl| map_label_dot_class_to_notify_color(&lbl.dot_class))
+            .unwrap_or(FIXED_DEFAULT_NOTIFY_COLOR),
+    )
+}
+
+#[cfg(any(desktop, test))]
+fn resolve_incoming_toast_appearance(
+    n: &crate::mail_protocol::SyncedMailNotification,
+    labels: &[LabelItem],
+) -> (String, String) {
+    let custom_color = n
+        .notify_color
+        .as_deref()
         .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .or_else(|| {
-            let trimmed = global_default.trim();
-            if trimmed.is_empty() {
-                None
-            } else {
-                Some(trimmed)
-            }
-        })
-        .unwrap_or(hard_fallback)
-        .to_string()
+        .filter(|s| !s.is_empty());
+    let custom_style = n
+        .notify_style
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+
+    // Tier 1: Filter rule explicitly specifies custom notify_color or notify_style
+    if custom_color.is_some() || custom_style.is_some() {
+        let color = custom_color
+            .or_else(|| resolve_label_notify_color(n.tag.as_deref(), labels))
+            .unwrap_or(FIXED_DEFAULT_NOTIFY_COLOR);
+        let style = custom_style.unwrap_or(LABEL_TAG_NOTIFY_STYLE);
+        return (color.to_string(), style.to_string());
+    }
+
+    // Tier 2: Email carries a personal label -> map label dot_class to vivid color + letterpress
+    if let Some(label_color) = resolve_label_notify_color(n.tag.as_deref(), labels) {
+        return (label_color.to_string(), LABEL_TAG_NOTIFY_STYLE.to_string());
+    }
+
+    // Tier 3: Ordinary unclassified incoming mail -> fixed low-key terracotta + minimal
+    (
+        FIXED_DEFAULT_NOTIFY_COLOR.to_string(),
+        FIXED_DEFAULT_NOTIFY_STYLE.to_string(),
+    )
 }
 
 #[cfg(any(desktop, test))]
@@ -1546,6 +1584,12 @@ fn incoming_notification_priority(
         .map(str::trim)
         .filter(|s| !s.is_empty());
     let has_custom = custom_color.is_some() || custom_style.is_some();
+    let has_tag = n
+        .tag
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .is_some();
 
     if has_custom {
         match custom_style {
@@ -1553,7 +1597,7 @@ fn incoming_notification_priority(
             Some("wax-seal") => 4,
             _ => 3,
         }
-    } else if n.rule_id.is_some() {
+    } else if n.rule_id.is_some() || has_tag {
         2
     } else {
         1
@@ -1579,8 +1623,7 @@ fn select_top_incoming_notifications(
 fn deliver_incoming_mail_notifications(
     app: &AppHandle,
     notifications: &[crate::mail_protocol::SyncedMailNotification],
-    #[allow(unused_variables)] default_notify_color: &str,
-    #[allow(unused_variables)] default_notify_style: &str,
+    #[allow(unused_variables)] labels: &[LabelItem],
 ) {
     if notifications.is_empty() {
         return;
@@ -1591,32 +1634,27 @@ fn deliver_incoming_mail_notifications(
         let selected = select_top_incoming_notifications(notifications, 3);
         let toasts: Vec<FilterToastItem> = selected
             .into_iter()
-            .map(|n| FilterToastItem {
-                id: format!("toast-{}", Uuid::new_v4()),
-                email_id: n.email_id.clone(),
-                account_id: n.account_id.clone(),
-                sender: n.sender.clone(),
-                sender_email: n.sender_email.clone(),
-                initials: n.initials.clone(),
-                subject: n.subject.clone(),
-                preview: n.preview.clone(),
-                time_label: n.time_label.clone(),
-                rule_id: n.rule_id.clone(),
-                rule_name: n.rule_name.clone(),
-                tag: n.tag.clone(),
-                folder: n.folder.clone(),
-                notify_color: resolve_notify_value(
-                    n.notify_color.as_deref(),
-                    default_notify_color,
-                    "terracotta",
-                ),
-                notify_style: resolve_notify_value(
-                    n.notify_style.as_deref(),
-                    default_notify_style,
-                    "letterpress",
-                ),
-                has_attachment: n.has_attachment,
-                is_preview: false,
+            .map(|n| {
+                let (notify_color, notify_style) = resolve_incoming_toast_appearance(n, labels);
+                FilterToastItem {
+                    id: format!("toast-{}", Uuid::new_v4()),
+                    email_id: n.email_id.clone(),
+                    account_id: n.account_id.clone(),
+                    sender: n.sender.clone(),
+                    sender_email: n.sender_email.clone(),
+                    initials: n.initials.clone(),
+                    subject: n.subject.clone(),
+                    preview: n.preview.clone(),
+                    time_label: n.time_label.clone(),
+                    rule_id: n.rule_id.clone(),
+                    rule_name: n.rule_name.clone(),
+                    tag: n.tag.clone(),
+                    folder: n.folder.clone(),
+                    notify_color,
+                    notify_style,
+                    has_attachment: n.has_attachment,
+                    is_preview: false,
+                }
             })
             .collect();
 
@@ -1827,14 +1865,6 @@ pub fn send_test_notification(
 ) -> Result<(), String> {
     #[cfg(desktop)]
     {
-        let (default_color, default_style) = state
-            .db
-            .lock()
-            .ok()
-            .and_then(|db| db.get_system_settings().ok())
-            .map(|s| (s.default_notify_color, s.default_notify_style))
-            .unwrap_or_else(|| ("terracotta".to_string(), "letterpress".to_string()));
-
         let toast = FilterToastItem {
             id: format!("preview-{}", Uuid::new_v4()),
             email_id: "preview-default-test".into(),
@@ -1842,15 +1872,15 @@ pub fn send_test_notification(
             sender: "素笺 LinenMail".into(),
             sender_email: "notify@linenmail.cn".into(),
             initials: "素".into(),
-            subject: "默认新邮件桌面提醒样式测试".into(),
-            preview: "普通未读新邮件及选择「跟随全局默认」的过滤规则来信时，将按当前默认配色与卡片造型在屏幕右下角弹出，点击即可直达邮件详情。".into(),
+            subject: "普通新邮件默认提醒（极简微笺）".into(),
+            preview: "普通未读新邮件统一采用低调轻巧的默认样式；命中带个人标签或专属样式的过滤规则时，将自动弹出高辨识度卡片提醒。".into(),
             time_label: Local::now().format("%H:%M").to_string(),
             rule_id: None,
             rule_name: None,
             tag: None,
             folder: "inbox".into(),
-            notify_color: resolve_notify_value(None, &default_color, "terracotta"),
-            notify_style: resolve_notify_value(None, &default_style, "letterpress"),
+            notify_color: FIXED_DEFAULT_NOTIFY_COLOR.to_string(),
+            notify_style: FIXED_DEFAULT_NOTIFY_STYLE.to_string(),
             has_attachment: false,
             is_preview: true,
         };
@@ -2282,23 +2312,80 @@ mod tests {
         }
     }
 
+    fn make_label(name: &str, dot_class: &str) -> LabelItem {
+        LabelItem {
+            id: format!("lbl-{}", name),
+            name: name.to_string(),
+            count: 0,
+            dot_class: dot_class.to_string(),
+        }
+    }
+
     #[test]
-    fn test_resolve_notify_value_fallback_chain() {
+    fn test_map_label_dot_class_to_notify_color() {
+        assert_eq!(map_label_dot_class_to_notify_color("bg-light-secondary"), "jade");
+        assert_eq!(map_label_dot_class_to_notify_color("bg-emerald-600"), "jade");
+        assert_eq!(map_label_dot_class_to_notify_color("bg-amber-500"), "amber");
+        assert_eq!(map_label_dot_class_to_notify_color("bg-amber-600"), "amber");
+        assert_eq!(map_label_dot_class_to_notify_color("bg-light-tertiary"), "cobalt");
+        assert_eq!(map_label_dot_class_to_notify_color("bg-purple-600"), "obsidian");
+        assert_eq!(map_label_dot_class_to_notify_color("bg-rose-600"), "crimson");
+        assert_eq!(map_label_dot_class_to_notify_color("bg-red-600"), "crimson");
+        assert_eq!(map_label_dot_class_to_notify_color("bg-light-primary"), "terracotta");
+        assert_eq!(map_label_dot_class_to_notify_color("unknown-class"), "terracotta");
+    }
+
+    #[test]
+    fn test_resolve_incoming_toast_appearance_three_tiers() {
+        let labels = vec![
+            make_label("财务发票", "bg-emerald-600"),
+            make_label("法务公函", "bg-light-tertiary"),
+            make_label("VIP 客户", "bg-purple-600"),
+        ];
+
+        // Tier 1: Explicit custom filter rule style takes precedence
+        let mut custom = make_notif("m1", Some("r1"), Some("crimson"), Some("urgent"));
+        custom.tag = Some("财务发票".to_string());
         assert_eq!(
-            resolve_notify_value(Some("crimson"), "cobalt", "terracotta"),
-            "crimson"
+            resolve_incoming_toast_appearance(&custom, &labels),
+            ("crimson".to_string(), "urgent".to_string())
         );
+
+        // Tier 1 partial: custom style only + tag falls back to label color
+        let mut custom_style_only = make_notif("m1b", Some("r1b"), None, Some("wax-seal"));
+        custom_style_only.tag = Some("财务发票".to_string());
         assert_eq!(
-            resolve_notify_value(Some("  "), "cobalt", "terracotta"),
-            "cobalt"
+            resolve_incoming_toast_appearance(&custom_style_only, &labels),
+            ("jade".to_string(), "wax-seal".to_string())
         );
+
+        // Tier 2: Personal label without custom style maps dot_class -> color + letterpress
+        let mut tagged_cobalt = make_notif("m2", Some("r2"), None, None);
+        tagged_cobalt.tag = Some("法务公函".to_string());
         assert_eq!(
-            resolve_notify_value(None, "wax-seal", "letterpress"),
-            "wax-seal"
+            resolve_incoming_toast_appearance(&tagged_cobalt, &labels),
+            ("cobalt".to_string(), "letterpress".to_string())
         );
+
+        let mut tagged_obsidian = make_notif("m2b", None, None, None);
+        tagged_obsidian.tag = Some("VIP 客户".to_string());
         assert_eq!(
-            resolve_notify_value(None, "   ", "letterpress"),
-            "letterpress"
+            resolve_incoming_toast_appearance(&tagged_obsidian, &labels),
+            ("obsidian".to_string(), "letterpress".to_string())
+        );
+
+        let mut tagged_unknown = make_notif("m2c", None, None, None);
+        tagged_unknown.tag = Some("未配置标签".to_string());
+        assert_eq!(
+            resolve_incoming_toast_appearance(&tagged_unknown, &labels),
+            ("terracotta".to_string(), "letterpress".to_string())
+        );
+
+        // Tier 3: Ordinary incoming mail uses fixed low-key terracotta + minimal
+        let normal = make_notif("m3", None, None, None);
+        assert_eq!(
+            resolve_incoming_toast_appearance(&normal, &labels),
+            ("terracotta".to_string(), "minimal".to_string())
         );
     }
 
@@ -2316,6 +2403,22 @@ mod tests {
         let top = select_top_incoming_notifications(&items, 3);
         let ids: Vec<&str> = top.into_iter().map(|n| n.email_id.as_str()).collect();
         assert_eq!(ids, vec!["m0-urgent", "m2-wax", "m4-follow-default"]);
+    }
+
+    #[test]
+    fn test_select_top_incoming_notifications_prioritizes_tagged_mail_over_normal() {
+        let mut tagged = make_notif("m-tagged", None, None, None);
+        tagged.tag = Some("财务发票".to_string());
+        let items = vec![
+            tagged,
+            make_notif("m1-normal", None, None, None),
+            make_notif("m2-normal", None, None, None),
+            make_notif("m3-normal", None, None, None),
+        ];
+
+        let top = select_top_incoming_notifications(&items, 3);
+        let ids: Vec<&str> = top.into_iter().map(|n| n.email_id.as_str()).collect();
+        assert_eq!(ids, vec!["m-tagged", "m3-normal", "m2-normal"]);
     }
 
     #[test]

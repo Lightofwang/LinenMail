@@ -1,4 +1,14 @@
-import { FilterNotifyColor, FilterNotifyStyle, FilterRuleItem, FilterToastItem } from '../types/mail';
+import {
+  FilterNotifyColor,
+  FilterNotifyStyle,
+  FilterRuleItem,
+  FilterToastItem,
+  LabelItem,
+} from '../types/mail';
+
+export const FIXED_DEFAULT_NOTIFY_COLOR: FilterNotifyColor = 'terracotta';
+export const FIXED_DEFAULT_NOTIFY_STYLE: FilterNotifyStyle = 'minimal';
+export const LABEL_TAG_NOTIFY_STYLE: FilterNotifyStyle = 'letterpress';
 
 export interface NotifyColorPreset {
   id: FilterNotifyColor;
@@ -218,34 +228,85 @@ export function resolveNotifyStyle(styleId?: string | null): NotifyStylePreset {
   );
 }
 
+export function mapLabelDotClassToNotifyColor(dotClass?: string | null): FilterNotifyColor {
+  switch ((dotClass || '').trim()) {
+    case 'bg-light-secondary':
+    case 'bg-emerald-600':
+      return 'jade';
+    case 'bg-amber-500':
+    case 'bg-amber-600':
+      return 'amber';
+    case 'bg-light-tertiary':
+      return 'cobalt';
+    case 'bg-purple-600':
+      return 'obsidian';
+    case 'bg-rose-600':
+    case 'bg-red-600':
+      return 'crimson';
+    default:
+      return FIXED_DEFAULT_NOTIFY_COLOR;
+  }
+}
+
+export function resolveLabelNotifyColor(
+  tag?: string | null,
+  labels?: LabelItem[]
+): FilterNotifyColor | null {
+  const cleanTag = tag?.trim();
+  if (!cleanTag) return null;
+  const lower = cleanTag.toLowerCase();
+  const matched = labels?.find((lbl) => lbl.name.trim().toLowerCase() === lower);
+  return matched ? mapLabelDotClassToNotifyColor(matched.dotClass) : FIXED_DEFAULT_NOTIFY_COLOR;
+}
+
 export function hasCustomRuleNotification(
   rule: Pick<FilterRuleItem, 'notifyColor' | 'notifyStyle'>
 ): boolean {
   return Boolean(rule.notifyColor?.trim() || rule.notifyStyle?.trim());
 }
 
+export type RuleNotificationTier = 'custom' | 'label' | 'default';
+
 export function resolveRuleEffectiveNotification(
-  rule: Pick<FilterRuleItem, 'notifyColor' | 'notifyStyle'>,
-  defaults?: { color?: string | null; style?: string | null }
+  rule: Pick<FilterRuleItem, 'notifyColor' | 'notifyStyle' | 'actionTag'>,
+  labels?: LabelItem[]
 ): {
+  tier: RuleNotificationTier;
   isCustom: boolean;
   color: NotifyColorPreset;
   style: NotifyStylePreset;
 } {
-  const isCustom = hasCustomRuleNotification(rule);
-  const effectiveColorId = rule.notifyColor?.trim() || defaults?.color || 'terracotta';
-  const effectiveStyleId = rule.notifyStyle?.trim() || defaults?.style || 'letterpress';
+  const customColor = rule.notifyColor?.trim() || null;
+  const customStyle = rule.notifyStyle?.trim() || null;
+  const labelColor = resolveLabelNotifyColor(rule.actionTag, labels);
+
+  if (customColor || customStyle) {
+    return {
+      tier: 'custom',
+      isCustom: true,
+      color: resolveNotifyColor(customColor || labelColor || FIXED_DEFAULT_NOTIFY_COLOR),
+      style: resolveNotifyStyle(customStyle || LABEL_TAG_NOTIFY_STYLE),
+    };
+  }
+
+  if (labelColor) {
+    return {
+      tier: 'label',
+      isCustom: false,
+      color: resolveNotifyColor(labelColor),
+      style: resolveNotifyStyle(LABEL_TAG_NOTIFY_STYLE),
+    };
+  }
+
   return {
-    isCustom,
-    color: resolveNotifyColor(effectiveColorId),
-    style: resolveNotifyStyle(effectiveStyleId),
+    tier: 'default',
+    isCustom: false,
+    color: resolveNotifyColor(FIXED_DEFAULT_NOTIFY_COLOR),
+    style: resolveNotifyStyle(FIXED_DEFAULT_NOTIFY_STYLE),
   };
 }
 
-export function buildPreviewToastForDefault(params?: {
-  notifyColor?: string | null;
-  notifyStyle?: string | null;
-}): FilterToastItem {
+export function buildPreviewToastForDefault(): FilterToastItem {
   const now = new Date();
   const timeLabel = `${String(now.getHours()).padStart(2, '0')}:${String(
     now.getMinutes()
@@ -257,16 +318,16 @@ export function buildPreviewToastForDefault(params?: {
     sender: '素笺 LinenMail',
     senderEmail: 'notify@linenmail.local',
     initials: '素',
-    subject: '默认新邮件桌面提醒样式预览',
+    subject: '普通新邮件默认提醒（极简微笺）',
     preview:
-      '普通未读新邮件及选择「跟随全局默认」的过滤规则命中来信时，均会按此配色与卡片造型在屏幕右下角弹出。',
+      '普通未读新邮件统一采用系统默认低调样式；命中带个人标签或专属样式的过滤规则时，将自动弹出高辨识度卡片提醒。',
     timeLabel,
     ruleId: null,
     ruleName: null,
     tag: null,
     folder: 'inbox',
-    notifyColor: resolveNotifyColor(params?.notifyColor).id,
-    notifyStyle: resolveNotifyStyle(params?.notifyStyle).id,
+    notifyColor: FIXED_DEFAULT_NOTIFY_COLOR,
+    notifyStyle: FIXED_DEFAULT_NOTIFY_STYLE,
     hasAttachment: false,
     isPreview: true,
   };
@@ -315,14 +376,17 @@ export function buildPreviewToastForRule(params: {
 
 export function describeRuleNotification(
   rule: FilterRuleItem,
-  defaults?: { color?: string | null; style?: string | null }
+  labels?: LabelItem[]
 ): string {
   if (rule.notifyEnabled === false) {
     return '静默免打扰';
   }
-  const { isCustom, color, style } = resolveRuleEffectiveNotification(rule, defaults);
-  if (!isCustom) {
-    return `跟随默认（${color.name} · ${style.name}）`;
+  const { tier, color, style } = resolveRuleEffectiveNotification(rule, labels);
+  if (tier === 'custom') {
+    return `专属样式：${color.name} · ${style.name}`;
   }
-  return `专属样式：${color.name} · ${style.name}`;
+  if (tier === 'label') {
+    return `跟随标签色（${color.name} · ${style.name}）`;
+  }
+  return `系统默认（${color.name} · ${style.name}）`;
 }
