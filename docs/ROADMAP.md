@@ -883,3 +883,74 @@ LinenMail 当前存在 **Windows NSIS 安装版**、**Windows 便携版 (`portab
 
 ### 5. 给施工 AI 的可直接复制指令
 > 请严格参照本规格书及仓库根目录 `GEMINI.md` 施工，完整 Prompt 见本次架构师对话输出《AI Studio 施工专用 Prompt》。
+
+
+---
+
+## 功能规格书：信息架构解耦 — 联系人同步与导入迁移至「账户与管理」页 (Contacts Sync & Import Relocation Spec)
+
+### 1. 产品定位与改造目标
+1. **职责清晰解耦**：
+   - **「邮件」与「联系人」主标签**：专注内容展示、检索、阅读与沟通互动（浏览联系人、查看往来附件/邮件记录、标星常用、快速写信），页面顶部保持极简纸感呼吸感，不堆砌数据源同步/导入等运维操作按钮。
+   - **「账户与管理」页 (`AccountSettingsView.tsx`)**：作为统一的外部数据源连接中心，与「关联邮箱账户」并列承接 **「通讯录同步与导入」**（CardDAV 企业/云端通讯录同步 + 本地 VCF/CSV 联系人导入）。
+2. **零后端与零协议破坏**：完全复用现有 `mailService.getCardDavConfig` / `syncCardDavContacts` / `importContactsFile` / `importContactsText` 与 Rust `carddav.rs` / SQLite 持久化逻辑，不改动 Rust 后端或数据库表结构。
+
+---
+
+### 2. 改造明细（3 个前端文件）
+
+#### 一、精简「联系人」页回归纯粹展示（`src/views/ContactsView.tsx`）
+1. **移除运维操作 UI 与状态**：
+   - 删除顶部按钮区（「同步企业通讯录」「导入 VCF / CSV」）、隐藏 `<input type="file">`、同步提示横幅 `syncToast`、整个 CardDAV `ResponsiveFormSheet` 弹窗及相关状态（`cardDavOpen`、`selectedPresetId`、`serverUrl`、`useDefaultAccount`、`username`、`password`、`hasStoredPassword`、`lastSyncInfo`、`syncingCardDav`、`cardDavError`、`cardDavSuccess`、`importingFile`）与处理函数（`handleCardDavSyncSubmit`、`handleImportFileClick`、`handleBrowserFilePick`）；
+   - 清理不再使用的 import（`ResponsiveFormSheet`、`CARDDAV_PRESETS`、`mailService`、`CardDavConfigInput`、`CardDavConfigState`、`ContactSyncResult`、`DirectoryContact`、`parseClientContactsFile`、`useMobileBackHandler`）。
+2. **精简 Props 接口**：
+   - 移除 `defaultAccountEmail`、`onSyncCardDav`、`onImportContactsDesktop`、`onImportContactsText`、`onImportContactsLocalFallback`；
+   - 新增可选轻量引导回调：`onManageContactsInAccount?: () => void`。
+3. **空态温和引导（不喧宾夺主）**：
+   - 当联系人列表为空且非搜索状态时，文案更新为「暂无联系人，可前往「账户与管理」同步企业通讯录或导入 VCF / CSV」，并在下方提供一个轻盈文字按钮「前往账户页面管理通讯录 →」（触发 `onManageContactsInAccount?.()`）；有联系人时页面零运维按钮干扰。
+4. **顺带修复定时器泄漏**：将 `triggerDownload`（原第 115 行）中的裸 `setTimeout(() => setDownloadToast(null), 2800)` 改为 `useRef<number | null>` 管理并在组件卸载时 `clearTimeout`。
+
+#### 二、「账户与管理」页新增「通讯录同步与导入」区块（`src/views/AccountSettingsView.tsx`）
+1. **Props 与锚点直达扩展**：
+   - 新增 Props：
+     - `directoryContactCount?: number`（当前已同步/导入通讯录人数）
+     - `onSyncCardDav: (input: CardDavConfigInput) => Promise<ContactSyncResult>`
+     - `onImportContactsDesktop: () => Promise<ContactSyncResult | null>`
+     - `onImportContactsText?: (content: string, fileName: string) => Promise<ContactSyncResult | null>`
+     - `onImportContactsLocalFallback: (imported: DirectoryContact[], fileName: string) => void`
+     - `initialSection?: string | null`、`onInitialSectionConsumed?: () => void`（与 `SystemSettingsView` 对齐，支持外部直达滚动到 `#contacts-sync-section`）
+     - `hasTopBanner?: boolean`（可选：当外部上方存在更新提示条时，移动端头部改用 `pt-2` 避免二次叠加 `safe-area-inset-top`）
+2. **左侧分组导航新增第 2 项**：
+   - 在 `accounts-section`（关联邮箱账户）正下方新增：`{ id: 'contacts-sync-section', icon: 'contacts', label: '通讯录同步与导入' }`。
+3. **右侧新增独立卡片 `<section id="contacts-sync-section">`**（置于「关联邮箱账户」与「邮件签名与发信设置」之间）：
+   - 标题：**「通讯录同步与导入」**，说明：「同步企业邮箱 / 云端 CardDAV 通讯录，或导入本地 VCF / CSV 联系人文件，同步后自动展示在「联系人」标签与写信收件人补全中。」
+   - **状态概览条**（`bg-light-surface-container-low rounded-lg px-3.5 py-2.5`）：
+     - 页面挂载时静默读取 `mailService.getCardDavConfig()`（需带 `active` 卸载守卫），直接展示当前已导入/同步通讯录人数（`directoryContactCount`）及上次 CardDAV 同步记录（若有），无需点开弹窗即可查看状态。
+   - **操作按钮组**：
+     1. **「同步企业通讯录」**（暖棕主按钮，打开迁移过来的 CardDAV `ResponsiveFormSheet` 表单，完整保留预设服务商切换、默认邮箱账号复用 `defaultAccount?.email || profile.primaryEmail`、加密密码留空沿用、提交后立即 `setPassword('')`、错误/成功提示及 `useMobileBackHandler` 返回手势）；
+     2. **「导入 VCF / CSV」**（次级胶囊按钮，桌面端走原生文件选择器 `onImportContactsDesktop`，Android/Web 走隐藏 `<input type="file" accept=".vcf,.csv,text/vcard,text/csv">` + `onImportContactsText` / `onImportContactsLocalFallback`）；
+     3. **轻量快捷链接「查看联系人 →」**（调用 `onNavigate('contacts')`，同步或导入成功后方便一键前往联系人标签浏览）。
+   - **操作反馈条**：使用 `useRef<number | null>` 管理 `contactSyncToast` 自动隐藏定时器并在组件卸载时 `clearTimeout`。
+
+#### 三、路由透传调整（`src/App.tsx`）
+1. 新增状态 `accountInitialSection: string | null` 及辅助函数 `handleOpenAccountSection(sectionId: string)`（切换至 `account-settings` 并设定目标锚点）；
+2. 将 `onSyncCardDav`、`onImportContactsDesktop`、`onImportContactsText`、`onImportContactsLocalFallback` 四个回调从 `<ContactsView>` 完整迁移至 `<AccountSettingsView>`，并传入 `directoryContactCount={directoryContacts.length}`、`initialSection={accountInitialSection}`、`onInitialSectionConsumed={() => setAccountInitialSection(null)}`、`hasTopBanner={Boolean(showUpdateBanner && availableUpdate)}`；
+3. `<ContactsView>` 仅保留纯粹展示与互动所需 Props，并传入 `onManageContactsInAccount={() => handleOpenAccountSection('contacts-sync-section')}`。
+
+---
+
+### 3. QA 排雷与边缘场景清单
+1. **安全红线保持不变**：CardDAV 密码仍在 Rust `crypto.rs` 加密落盘，前端不回显明文且提交后立即清空 `password` state。
+2. **移动端返回手势不丢**：`AccountSettingsView` 中的 CardDAV 弹窗必须接入 `useMobileBackHandler(cardDavOpen, () => setCardDavOpen(false))`，支持 Android 返回键关闭弹窗。
+3. **跨平台导入路径完整保留**：桌面端走 `mailService.importContactsFile()`（原生系统文件对话框），Android 原生端走 `<input type="file">` + `onImportContactsText`，Web 预览走 `parseClientContactsFile` + `onImportContactsLocalFallback`，三端行为 100% 无损迁移。
+4. **定时器与异步卸载守卫**：新增的 `getCardDavConfig()` 异步调用与 toast 定时器均需带 `cancelled` / `clearTimeout` 清理，防组件切换后 `setState` 警告。
+
+---
+
+### 4. 改动文件范围
+- `src/views/ContactsView.tsx`（移除同步/导入按钮、弹窗与冗余 Props，保留纯粹展示与空态跳转引导）
+- `src/views/AccountSettingsView.tsx`（新增「通讯录同步与导入」分组与 CardDAV/VCF/CSV 完整能力，支持锚点直达）
+- `src/App.tsx`（迁移联系人同步/导入回调至 `AccountSettingsView`，透传空态跳转回调与 `hasTopBanner`）
+
+### 5. 给施工 AI 的可直接复制指令
+> 请严格参照本规格书及仓库根目录 `GEMINI.md` 施工，完整 Prompt 见本次架构师对话输出《AI Studio 施工专用 Prompt》。
