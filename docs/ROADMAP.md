@@ -954,3 +954,81 @@ LinenMail 当前存在 **Windows NSIS 安装版**、**Windows 便携版 (`portab
 
 ### 5. 给施工 AI 的可直接复制指令
 > 请严格参照本规格书及仓库根目录 `GEMINI.md` 施工，完整 Prompt 见本次架构师对话输出《AI Studio 施工专用 Prompt》。
+
+
+---
+
+## 功能规格书：桌面弹窗层级收口（固定低调默认 + 过滤/标签差异化提醒）与移动端设置隔离 (Toast Hierarchy & Mobile Cleanup Spec)
+
+### 1. 现状问题与产品本意回归
+1. **全局默认弹窗样式过度暴露，违背「重点分层」初衷**：
+   - 当前 `SystemSettingsView.tsx:1897-2025` 将「全局默认新邮件弹窗样式」展开为 6 种配色 + 4 种卡片造型 + 实时预览卡片，占满整屏；
+   - 产品本意是：**普通默认邮件只是低关注度的默认提醒，样式固定且低调不可改；只有用户主动设置了「自动过滤规则专属样式」或「个人标签」的邮件，才以醒目差异化卡片样式弹出，让用户一眼聚焦真正重要邮件。**
+2. **Android 移动端错误暴露 Windows 专属设置**：
+   - 当前 `SystemSettingsView.tsx` 未区分 `mailService.isMobileNative()`，导致 Android App 内仍大篇幅展示「Windows 桌面右下角新邮件提醒弹窗」「发送默认样式测试弹窗」以及过滤规则内的「Windows 右下角新邮件提醒样式」和配色/测试按钮，毫无意义且造成困惑。
+
+---
+
+### 2. 重构方案（前端精简 + Rust 固定默认与标签色联动，零 SQLite 破坏）
+
+#### 一、桌面弹窗 3 级固定视觉层级（Rust `src-tauri/src/commands.rs` + 前端 `src/utils/filterToastStyles.ts`）
+定义系统固定低调默认常量（不可被用户全局修改）：
+- **`FIXED_DEFAULT_NOTIFY_COLOR = "terracotta"`**（温润陶土）
+- **`FIXED_DEFAULT_NOTIFY_STYLE = "compact"`**（极简微笺 — 轻巧紧凑低打扰，一眼区分普通邮件）
+
+新邮件到达桌面端时，按以下严格 3 级优先级决定弹窗配色与卡片造型：
+1. **优先级 1（过滤规则显式自定义样式）**：
+   - 若命中过滤规则且配置了专属 `notify_color` / `notify_style`：严格采用该规则定制的配色与卡片造型（如急件封条、朱印请柬等）；
+2. **优先级 2（带有个人标签的邮件自动联动标签色！）**：
+   - 若未配规则专属样式，但该邮件带有个人标签（`n.tag` 非空，例如过滤规则自动贴了个人标签）：
+   - 自动按该标签在 `labels` 表中配置的 `dot_class` 映射为对应醒目配色，并采用 **`letterpress`（素笺信封）** 卡片样式（与普通「极简微笺」一眼拉开层级，且弹窗头部醒目展示标签名）：
+     - `bg-light-secondary` / `bg-emerald-600` → `"jade"`（松烟青玉）
+     - `bg-amber-500` / `bg-amber-600` → `"amber"`（鎏金琥珀）
+     - `bg-light-tertiary` → `"indigo"`（靛青公函）
+     - `bg-purple-600` → `"obsidian"`（玄墨尊享）
+     - `bg-rose-600` / `bg-red-600` → `"crimson"`（朱砂急件）
+     - `bg-light-primary` / 其他 → `"terracotta"`（赤陶朱印）
+3. **优先级 3（普通未分类默认新邮件）**：
+   - 统一强制使用固定低调默认样式 **`terracotta` + `compact`（极简微笺）**，忽略历史遗留的 `systemSettings.default_notify_color` / `default_notify_style` 覆写值。
+- **数据库向后兼容红线**：`src-tauri/src/db.rs`、`models.rs`、`src/types/mail.ts` 中的 `default_notify_color` / `default_notify_style` 字段**原样保留不删列**，确保老版本 `linenmail.db` 零报错平滑兼容。
+- **通知优先级防挤出**：`incoming_notification_priority` 保持「规则自定义样式 (`3`) > 命中规则或带个人标签 (`2`) > 普通默认来信 (`1`)」。
+
+#### 二、精简系统设置页 + 精准隔离 Android 移动端（`src/views/SystemSettingsView.tsx`）
+引入 `const isMobileNative = mailService.isMobileNative();`：
+1. **桌面端「同步与通知」区块（`!isMobileNative`）**：
+   - **彻底移除**整个「全局默认新邮件弹窗样式」配置面板（删除 6 种默认配色按钮、4 种默认卡片样式按钮及默认弹窗大预览图）；
+   - 保留「Windows 桌面右下角新邮件提醒弹窗」总开关 + 夜间静默免打扰状态条；
+   - 开启开关时，仅展示一条极简紧凑的固定说明栏（单行/两行）：
+     - 文案：「普通新邮件统一采用系统默认低调样式（极简微笺，不可修改）；命中带**个人标签**或配置了**专属样式**的过滤规则时，将自动弹出高辨识度卡片提醒。」
+     - 右侧可选保留 1 个轻量按钮「测试默认样式」（弹出固定的 `terracotta` + `compact` 预览）与 1 个文字跳转「前往过滤规则定制 →」（调用 `scrollToSection('filters-section')`）。
+2. **Android 移动端「同步与通知」区块（`isMobileNative`）**：
+   - **完全隐藏**「Windows 桌面右下角新邮件提醒弹窗」字样、默认弹窗说明及测试弹窗按钮；
+   - 替换为贴合手机端的简洁开关：**「新邮件系统通知」**（复用 `systemSettings.desktopNotifications ?? true` 控制 Android 系统通知栏推送），副标题：「收到未读新邮件时通过手机系统通知栏提醒，可在账户设置开启夜间免打扰」；保留下方的夜间免打扰状态栏。
+3. **过滤规则编辑弹窗 & 规则列表的平台适配**：
+   - **桌面端（`!isMobileNative`）**：
+     - 保留「3. Windows 右下角新邮件提醒样式」三态切换，文案升级为更贴切的表述：
+       - `default` → **「默认 / 跟随标签色」**（实时预览自动反映：若本规则选了「添加个人标签」，立即预览对应标签色 + `素笺信封`；未选标签则预览固定低调的 `极简微笺`！）
+       - `custom` → **「专属醒目样式」**（6 配色 + 4 造型 + 实时预览 + 发送测试弹窗）
+       - `muted` → **「静默免打扰」**
+     - 规则创建时若用户点选了「专属醒目样式」，默认预选高辨识度配色/造型（如 `crimson` + `urgent` 或当前标签映射色 + `letterpress`），无需用户再和低调默认混淆。
+   - **Android 移动端（`isMobileNative`）**：
+     - 规则编辑弹窗中**隐藏**整套「Windows 右下角新邮件提醒样式（配色 / 卡片造型 / 示意图 / 测试弹窗）」，仅保留一个清爽的开关/两态选择：**「新邮件通知提醒」**（开启通知 / 静默免打扰，仅读写 `notifyEnabled`，不覆盖保留已有的桌面端 `notifyColor` / `notifyStyle` 字段！）；
+     - 规则列表卡片中**隐藏**桌面弹窗配色徽章与「测试弹窗」按钮，仅在关闭通知时显示「静默免打扰」标签。
+
+---
+
+### 3. QA 排雷与边缘场景清单
+1. **跨端编辑规则绝不丢失桌面配置**：在 Android 上编辑一条原本在 Windows 配置过专属弹窗样式的过滤规则（保持「开启通知」状态）并保存时，**不要把原有的 `rule.notifyColor` / `rule.notifyStyle` 清空成 `null`**，保证多端配置互不破坏。
+2. **桌面预览与开发模式不受影响**：`mailService.isMobileNative()` 仅在 `isTauriRuntime() && isMobileUserAgent()`（即真正 Android App 内）为 `true`，Windows 桌面端与开发态浏览器预览均保持完整桌面设置体验。
+3. **Rust 零 Panic & 编译跨平台安全**：`commands.rs` 中根据 `labels` 映射标签色必须使用纯 `Option` / `match` 匹配，严禁 `.unwrap()` / `.expect()`；并保持 `cargo test --lib` 全绿。
+4. **数据库向后兼容**：不删除 `system_settings` 表中任何已有列，老库直接升级零迁移风险。
+
+---
+
+### 4. 改动文件范围
+- `src-tauri/src/commands.rs`（固定默认弹窗样式为 `terracotta` + `compact`；传入 `labels` 支持带个人标签邮件自动映射标签色 + `letterpress` 醒目卡片；更新 `incoming_notification_priority`）
+- `src/utils/filterToastStyles.ts`（统一固定默认常量 `FIXED_DEFAULT_NOTIFY_COLOR` / `FIXED_DEFAULT_NOTIFY_STYLE` 与 `mapLabelDotClassToNotifyColor` 映射辅助函数，供前端预览与后端对齐）
+- `src/views/SystemSettingsView.tsx`（移除全局默认弹窗样式配置面板、桌面端改为固定低调说明+跳转过滤器、Android 端彻底隐藏 Windows 桌面弹窗配置与规则弹窗样式面板）
+
+### 5. 给施工 AI 的可直接复制指令
+> 请严格参照本规格书及仓库根目录 `GEMINI.md` 施工，完整 Prompt 见本次架构师对话输出《AI Studio 施工专用 Prompt》。
