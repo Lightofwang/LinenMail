@@ -1032,3 +1032,168 @@ LinenMail 当前存在 **Windows NSIS 安装版**、**Windows 便携版 (`portab
 
 ### 5. 给施工 AI 的可直接复制指令
 > 请严格参照本规格书及仓库根目录 `GEMINI.md` 施工，完整 Prompt 见本次架构师对话输出《AI Studio 施工专用 Prompt》。
+
+
+---
+
+## 功能规格书：移除「稍后提醒」占位 + 配置一键加密备份与恢复 (Remove Snooze & Encrypted Config Backup Spec)
+
+> **制定日期**：2026-12-11
+> **架构基线**：`2ee320e`（v1.1.3）
+> **目标**：做减法 + 做强刚需——彻底移除邮件阅读顶栏中不实用的假占位功能「稍后提醒（Snooze）」，同时新增跨平台（Windows 安装版/便携版、macOS、Android）通用、端到端密码学加密的 **「配置一键加密备份与恢复（`.linenbackup`）」** 功能，实现换机或重装客户端 10 秒安全迁移全部账户与规则。
+
+---
+
+### 1. 需求拆解与避坑边界
+
+#### 1.1 做减法：彻底删除「稍后提醒（Snooze）」假占位
+- **清理目标**：仅清理邮件阅读工具栏上的「稍后提醒」UI 与无用状态（`src/views/MainInboxView.tsx`）：
+  - 删除 `snoozeOpen` 状态定义（`L292`）；
+  - 删除移动端返回键拦截 `useMobileBackHandler(snoozeOpen, () => setSnoozeOpen(false))`（`L347`）；
+  - 删除所有 `setSnoozeOpen(false)` 重置语句（`L595`、`L663`、`L668`、`L2007`、`L2151`）；
+  - 删除桌面阅读顶栏的时钟图标按钮（`schedule` / `aria-label="稍后提醒"`）及其弹出菜单（`今天 16:00` / `明早 09:00` / `下周一 09:30`，`L2260-2298`）。
+- **严禁误伤**：
+  - **保留** `src/components/UpdateNoticeBanner.tsx` 中的更新横幅「稍后提醒」关闭按钮（该按钮用于本次会话暂不提醒软件更新，与邮件稍后提醒无关）；
+  - **保留** 阅读顶栏其余有效操作（翻译、转发、归档、标签、星标、删除）及写信中的「定时发送（`scheduled_emails`）」。
+- **顺手清理安全区假按钮**：`src/views/AccountSettingsView.tsx` 中 `#security-section` 底部两个早期原型假按钮（「退出其他设备」提示“已退出其他 2 台设备的会话授权”与「注销账户」假按钮）不符合素笺纯本地离线客户端定位，本次一并替换为务实的本地加密存储与数据目录说明，将重心让位给「配置一键加密备份与恢复」。
+
+#### 1.2 做加法：配置一键加密备份与恢复（`.linenbackup`）
+- **纳入备份的轻量配置范围（全部在 Rust 后端统一读写，典型文件大小 5 KB – 50 KB）**：
+  1. `accounts`：全部已关联邮箱账户配置（`email`、`badge_char`、`description`、`is_default`、`provider`、`imap_host`、`imap_port`、`smtp_host`、`smtp_port`），以及用旧机 `LocalCipher` 解密后的明文 `auth_code`（仅存在于加密前的内存 JSON 中，**严禁返回前端**）；
+  2. `llm_profiles`：全部 AI 模型配置（`id`、`name`、`base_url`、`model`、`temperature`、`active`、`enable_translate`、`enable_polish`）及解密后的明文 `api_key`；
+  3. `carddav_config`（`kv_store`）：CardDAV 通讯录同步配置（`server_url`、`username`、`use_default_account`）及解密后的明文 `password`；
+  4. `labels`：全部自定义个人标签及配色类名；
+  5. `filter_rules`：全部自动过滤规则（含逻辑、条件、动作及桌面弹窗 `notify_enabled` / `notify_color` / `notify_style` 配置）；
+  6. `smart_folders`：全部智能文件夹规则；
+  7. `directory_contacts`：通讯录联系人（保留 `email`、`name`、`role`、`department`、`source`、`updated_at`）；
+  8. `user_profile`（`kv_store`）：个人资料、头像首字、默认发件签名、极简阅读/快捷键/夜间免打扰偏好；
+  9. `system_settings`（`kv_store`）：系统设置（AI 默认翻译语言、自动同步频率、桌面弹窗开关、自动检查更新开关、国内镜像加速地址等）；
+  10. `starred_contacts`（`kv_store`）：星标常用联系人列表。
+- **明确不纳入备份（UI 清晰告知用户）**：
+  - 不包含历史邮件正文（`emails`）、附件二进制缓存（`attachments`）、`imap_folders` 同步游标、译文缓存、草稿与定时发送队列。恢复配置后，客户端直接按恢复的邮箱账户从 IMAP 服务器重新同步邮件，避免备份包动辄几百 MB 无法跨手机/电脑便捷传输。
+
+---
+
+### 2. 端到端架构与防踩坑详细设计
+
+#### 2.1 密码学与 `.linenbackup` 文件信封设计（`src-tauri/src/crypto.rs`）
+- **零新增依赖（Zero-New-Crate）**：严格复用 `Cargo.toml` 现有依赖 `sha2 = "0.10"`、`aes-gcm = "0.10"`、`rand = "0.8"`、`base64 = "0.22"`，**不要在 `Cargo.toml` 新增 crate**，确保 Windows/macOS/Android NDK 三端构建零回归。
+- **密钥派生与认证加密**：
+  - 在 `crypto.rs` 中基于 `sha2::Sha256` 实现标准 RFC 2104 **HMAC-SHA256** 与 RFC 2898 **PBKDF2-HMAC-SHA256**（默认迭代次数 `BACKUP_KDF_ITERATIONS = 150_000`，随机 16 字节 `salt`）；
+  - 使用派生出的 32 字节密钥，通过 `Aes256Gcm` + 随机 12 字节 `nonce` + AAD 关联认证数据（`b"linenmail-backup-v1"`）加密 UTF-8 JSON 明文载荷；
+  - 备份口令硬校验：导出时强制 `passphrase.chars().count() >= 6`（去首尾空白前/后保持明确一致，推荐不自动 trim 用户口令字符，仅检查非空且长度 >= 6，避免前后空格不一致）。
+- **`.linenbackup` 标准信封格式（UTF-8 JSON）**：
+  ```json
+  {
+    "app": "LinenMail",
+    "format": "linenmail-backup-v1",
+    "kdf": "pbkdf2-hmac-sha256",
+    "iterations": 150000,
+    "salt": "<base64-16bytes>",
+    "nonce": "<base64-12bytes>",
+    "createdAt": "2026-12-11T17:00:00+08:00",
+    "appVersion": "1.1.3",
+    "ciphertext": "<base64-aes256gcm-ciphertext-and-tag>"
+  }
+  ```
+- **防 DoS 与健壮性校验**：
+  - 限制输入备份文本最大长度 `<= 16 * 1024 * 1024`（16 MB），避免用户误选超大文件导致内存暴涨；
+  - 解密前强制校验 `app == "LinenMail"`、`format == "linenmail-backup-v1"`、`kdf == "pbkdf2-hmac-sha256"`、`iterations` 处于 `10_000..=1_000_000` 合法区间、`salt.len() == 16`、`nonce.len() == 12`；
+  - 解密失败统一返回友好中文错误：`备份口令错误或备份文件已被篡改/损坏`（严禁泄露内部解密细节）；
+  - 提供轻量的 `inspect_backup_envelope(raw: &str) -> Result<BackupEnvelopeMeta, String>`（仅解析外层明文元信息 `created_at` / `app_version`，不需口令），方便导入界面先校验文件合法性并向用户展示备份时间与来源版本。
+- **强制单元测试**：在 `crypto.rs` 中编写 `#[cfg(test)]` 单元测试，至少覆盖：
+  1. 正常口令加密 → 解密往返内容完全一致；
+  2. 错误口令解密必定报错；
+  3. 篡改 `ciphertext`、`salt`、`nonce` 任意字节必定解密失败；
+  4. 恶意超大 `iterations`（如 `50_000_000`）与过短口令被拒绝。
+
+#### 2.2 SQLite 导出构建与单事务原子恢复（`src-tauri/src/db.rs`）
+- **凭证零泄露红线**：
+  - 新增内部结构体 `ConfigBackupPayload`（包含各配置项与仅在 Rust 内存流转的明文凭证字段），**严禁作为任何 Tauri Command 的直接返回值暴露给前端**；
+  - 导出时：`db.export_config_backup_payload()` 使用当前设备 `self.cipher.decrypt(...)` 解密 `accounts.auth_code_enc`、`llm_profiles.api_key_enc`、`carddav_config.password_enc`（若某条历史损坏密文解密失败，降级为空字符串并记录告警，不中断整包导出）；
+  - 导入时：`db.import_config_backup_payload(&payload, mode)` 使用目标设备的 `self.cipher.encrypt(...)` 对每条凭证重新加密入库，实现跨 Windows/macOS/Android 不同 `.linenmail.key` 设备的无缝无缝迁移！
+- **单事务原子写入（`BEGIN IMMEDIATE` / `COMMIT` / 失败 `ROLLBACK`）**：
+  - 任何 SQL 错误立即回滚，绝不留下半截损坏配置；
+  - 支持两种明确恢复模式（默认 `merge`）：
+    1. **`merge`（智能合并，默认推荐）**：
+       - `accounts`：按 `LOWER(email)` 匹配。若本机已存在同邮箱，**保留本机既有 `id` 与 `last_uid` / `last_sync_at`**（防止本机已有 `emails.account_id` 外键断链或触发重复全量拉取！），仅更新 `badge_char`、`description`、`provider`、`imap_host`、`imap_port`、`smtp_host`、`smtp_port`，且当备份中 `auth_code` 非空时更新 `auth_code_enc`；若不存在则按备份信息插入（`last_uid = 0`、`last_sync_at = NULL`）；最终确保全局至多 1 个 `is_default = 1`；
+       - `llm_profiles`：按 `id` 或 `(name, base_url, model)` 匹配更新或插入（备份 `api_key` 非空时重加密更新）；若恢复后本机无 `active = 1` 的配置且备份中有激活项，则保留激活态；
+       - `labels`：按 `name` 冲突更新 `dot_class`；
+       - `filter_rules` / `smart_folders`：按 `id` `INSERT OR REPLACE`；
+       - `directory_contacts`：按 `LOWER(email)` 合并（严格遵循现有 `carddav/import` 优先于 `email` 来源的防降级合并逻辑）；
+       - `kv_store`：`user_profile`、`system_settings`、`carddav_config`（当备份包含有效 `server_url` 时写入并重加密密码）按备份更新，`starred_contacts` 与现有列表取并集去重。
+    2. **`replace`（清空旧配置后覆盖恢复）**：
+       - 在同一事务内清空 `accounts`、`llm_profiles`、`labels`、`filter_rules`、`smart_folders`、`directory_contacts`，再按备份全量写入（所有账户 `last_uid = 0`）；同时覆写 `user_profile`、`system_settings`、`starred_contacts`、`carddav_config`；
+       - **严禁清空 `emails`、`attachments`、`drafts` 表**，保护用户历史本地邮件不被误删。
+- **返回结构化统计摘要 `BackupCounts` / `BackupImportSummary`**：
+  - 包含：`accounts_count`、`llm_profiles_count`、`filter_rules_count`、`labels_count`、`smart_folders_count`、`contacts_count`、`has_carddav`、`restored_profile`、`restored_settings`、`mode`、`created_at`、`app_version`；
+  - 并在 `db.rs` 中编写 `#[cfg(test)]` 单元测试：模拟“设备 A（Key A）导出加密包 → 设备 B（独立目录 Key B）解密导入（分别测试 `merge` 与 `replace`）”验证授权码/API Key/CardDAV 密码均可在设备 B 正常解密且原邮件表不受损。
+
+#### 2.3 跨平台 Tauri IPC 命令与前端服务桥接（`src-tauri/src/commands.rs` + `lib.rs` + `src/services/mailService.ts`）
+- **所有加解密与文件读写必须在 `tokio::task::spawn_blocking` 中执行**（`150_000` 次 PBKDF2 在手机上约耗时 100–300ms，不能阻塞 UI/异步线程）。
+- **新增 4 个 Tauri Commands（全部注册至 `src-tauri/src/lib.rs` 的 `tauri::generate_handler!`）**：
+  1. `export_encrypted_backup_desktop(app, state, passphrase: String) -> Result<Option<BackupExportResult>, String>`
+     - `#[cfg(desktop)]`：校验口令长度 `>= 6` → 生成 `.linenbackup` 加密文本 → 弹出 `app.dialog().file().set_title("导出素笺加密配置备份").set_file_name(&default_name).add_filter("素笺加密备份", &["linenbackup", "json"]).blocking_save_file()` → 用户取消返回 `Ok(None)`；选定路径则写入磁盘，返回 `Ok(Some(BackupExportResult { file_name, saved_path: Some(path), content: None, counts, created_at }))`。
+     - `#[cfg(not(desktop))]`：直接走下方移动端逻辑，返回 `Ok(Some(...))`。
+  2. `export_encrypted_backup_text(app, state, passphrase: String) -> Result<BackupExportResult, String>`
+     - 全端可用（Android 主路径 + 桌面端“复制加密文本”备选）：生成 `.linenbackup` 加密文本；同时在 `#[cfg(not(desktop))]` 下尝试顺手写入一份到本地 `download_dir()` / `app_data_dir()/backups/<file_name>`（写入失败不报错阻断，仅将 `saved_path` 置 `None`），并在 `content` 中返回**已 AES-256-GCM 强加密后的密文 JSON 字符串**（零明文凭证！）。
+  3. `pick_encrypted_backup_desktop(app) -> Result<Option<PickedBackupFile>, String>`
+     - `#[cfg(desktop)]`：弹出系统打开文件框（过滤器 `linenbackup`, `json`, `txt`）→ 读取文件内容（校验 `<= 16 MB`）→ 调用 `inspect_backup_envelope` 校验合法性 → 返回 `Ok(Some(PickedBackupFile { file_name, content, created_at, app_version }))`（取消返回 `Ok(None)`）；
+     - `#[cfg(not(desktop))]`：返回 `Ok(None)`（移动端使用 `<input type="file">` 与粘贴文本）。
+  4. `import_encrypted_backup_text(state, content: String, passphrase: String, mode: String) -> Result<BackupImportSummary, String>`
+     - 全端统一恢复入口：`mode` 仅接受 `"merge"` 或 `"replace"`（非法值返回错误）→ 调用 `crypto::decrypt_backup_envelope` 解密 → 反序列化 `ConfigBackupPayload` → 在事务中写入 SQLite 并返回 `BackupImportSummary`。
+- **`src/services/mailService.ts` 封装**：
+  - 导出类型定义（置于 `src/types.ts`）：`BackupCounts`、`BackupExportResult`、`PickedBackupFile`、`BackupImportSummary`、`BackupImportMode = 'merge' | 'replace'`；
+  - 封装上述 4 个 IPC 方法，非 Tauri 预览环境抛出清晰中文提示：「配置加密备份与恢复仅在素笺桌面端或 Android 客户端中可用」。
+
+#### 2.4 前端 UI 交互设计（`src/views/AccountSettingsView.tsx` + `src/App.tsx`）
+- **入口落位**：在 `AccountSettingsView.tsx` 的 `#security-section`（「安全与设备管理」卡片）内：
+  - 上半部分保留运行环境与数据目录展示；
+  - 中间新增 **「配置一键加密备份与恢复」** 主操作区块（延续「素笺」暖白纸张无硬边框风格）：
+    - 简明说明：「一键打包邮箱账户与授权码、AI 模型与 API Key、自动过滤规则、标签、智能文件夹、CardDAV 通讯录、签名与系统设置，使用您设定的独立口令进行 AES-256-GCM 端到端加密（不含邮件正文与大附件缓存，跨 Windows / Android 通用）。」
+    - 操作按钮组：**「导出加密备份」**（主色胶囊）与 **「从备份恢复配置」**（次色胶囊），移动端注意使用 `linen-touch-compact` 与防挤压换行布局。
+  - 下半部分移除原本无实际功能的「退出其他设备」「注销账户」假按钮，改为一行克制的本地隐私安全提示（如：「所有账户授权码、API Key 与邮件均仅存储在您的本地设备，使用独立本地密钥加密，无任何云端中转。」）。
+- **导出弹窗（`ResponsiveFormSheet` + `useMobileBackHandler` 注册 Android 返回键）**：
+  - 两个口令输入框（**设置备份加密口令（至少 6 位）** + **确认备份加密口令**，支持密码可见性切换，关闭弹窗后立即清空 state）；
+  - 醒目安全提示（暖琥珀色调）：「备份口令仅用于本地加密，不会上传或保存；若遗忘口令，将无法解密该备份文件。」
+  - **桌面端提交**：调用 `exportEncryptedBackupDesktop(passphrase)` → 弹系统保存框 → 保存成功后在卡片/弹窗展示已导出的统计摘要（同时提供可选「改用复制加密文本」辅助入口，方便桌面直接粘给手机）；
+  - **Android 移动端提交**：调用 `exportEncryptedBackupText(passphrase)` → 成功后展示导出结果区：
+    - 展示已加密打包的各项数量与本地保存路径（若有）；
+    - 提供 **「复制加密备份文本」**（一键复制进剪贴板，带“已复制”反馈——完美绕开 Android WebView `<a download>` 静默失效的坑！）与 **「保存 .linenbackup 文件」**（Blob 尝试下载）双按钮。
+- **恢复弹窗（`ResponsiveFormSheet` + `useMobileBackHandler` 注册 Android 返回键）**：
+  - 两种载入方式清晰切换：**「选择备份文件」** 与 **「粘贴加密文本」**：
+    - 选择文件：桌面端点击调用 `pickEncryptedBackupDesktop()`；Android/移动端点击触发隐藏 `<input type="file" accept=".linenbackup,.json,application/json,text/plain">` 读取文本，前端做轻量 JSON 信封头校验（`app === 'LinenMail'` 且 `format === 'linenmail-backup-v1'`）并展示文件名、备份时间与客户端版本；
+    - 粘贴文本：`<textarea>` 粘贴 `.linenbackup` 加密文本，同样即时识别并显示备份时间与版本（彻底解决手机端文件管理器识别不到自定义后缀的痛点）。
+  - 恢复策略单选卡片：
+    - **「智能合并（推荐）」**：保留本机现有配置与本地邮件，按邮箱与名称合并新增或更新；
+    - **「覆盖旧配置」**：清空当前账户、规则、标签与 AI 配置后完全按备份重建（不删除本地历史邮件）。
+  - 输入解密口令 → 点击「验证口令并恢复配置」→ 提交过程中禁用重复点击 → 恢复成功后：
+    1. 立即清空口令与密文文本 state；
+    2. 调用 `App.tsx` 传入的 `onRefreshWorkspace()`（复用已有 `refreshFromSqlite()`），全量刷新账户、AI 配置、过滤规则、标签、智能文件夹、通讯录、个人资料与系统设置；
+    3. 弹窗展示详细恢复统计摘要，并提示「已自动载入新配置，返回收件箱点击同步即可拉取最新邮件」。
+
+---
+
+### 3. QA 排雷与边缘场景清单
+1. **Android 交叉编译零报错**：所有 `app.dialog()` 调用严格包裹在 `#[cfg(desktop)]` 下，`#[cfg(not(desktop))]` 分支不可引用 `tauri_plugin_dialog`，防止 Android Release CI 编译失败。
+2. **绝不泄露明文凭证**：禁止在前端 `console.log`、IPC 响应或错误消息中打印任何邮箱授权码、AI API Key、CardDAV 密码或用户输入的备份口令。
+3. **Android 端 WebView 下载静默失效兜底**：Android 导出必须同时提供“一键复制加密备份文本”+“本地写入备份文件”+“Blob 下载”，恢复端必须同时提供“文件选择”+“粘贴加密文本”，确保跨手机/电脑任意渠道（微信文件传输助手、局域网剪贴板、网盘）都能 100% 完成迁移。
+4. **重复合并保护本机邮件关联**：`merge` 模式下同邮箱账户必须复用本机 `accounts.id` 与 `last_uid`，严禁替换 `id` 导致历史 `emails.account_id` 变孤儿或重复拉取全部历史邮件。
+5. **Android 物理返回键支持**：导出与恢复两个 `ResponsiveFormSheet` 均需注册 `useMobileBackHandler`，按系统返回键关闭弹窗而非退出 App。
+6. **不误删软件更新「稍后提醒」**：仅移除 `MainInboxView.tsx` 中邮件阅读顶栏的 Snooze 时钟按钮，严禁修改 `UpdateNoticeBanner.tsx`。
+
+---
+
+### 4. 改动文件范围
+- `src/views/MainInboxView.tsx`（彻底移除邮件阅读顶栏「稍后提醒 / Snooze」假占位按钮、下拉菜单及相关状态）
+- `src-tauri/src/crypto.rs`（基于现有 `sha2` + `aes-gcm` 实现 PBKDF2-HMAC-SHA256 + AES-256-GCM 备份信封加解密、信封头校验与单元测试）
+- `src-tauri/src/db.rs`（新增配置备份导出载荷构建、单事务 `merge`/`replace` 跨机重加密恢复逻辑与双设备往返单元测试）
+- `src-tauri/src/commands.rs`（新增 `export_encrypted_backup_desktop`、`export_encrypted_backup_text`、`pick_encrypted_backup_desktop`、`import_encrypted_backup_text` 四个命令）
+- `src-tauri/src/lib.rs`（在 `tauri::generate_handler!` 注册上述 4 个新命令）
+- `src/types.ts`（新增配置加密备份/恢复相关 TypeScript 类型定义）
+- `src/services/mailService.ts`（封装 4 个配置备份/恢复 IPC 方法）
+- `src/views/AccountSettingsView.tsx`（在 `#security-section` 新增「配置一键加密备份与恢复」卡片与导出/恢复 `ResponsiveFormSheet`，清理无意义的假按钮）
+- `src/App.tsx`（向 `AccountSettingsView` 透传 `onRefreshWorkspace` 回调，确保恢复后立即全量刷新 SQLite 状态）
+
+### 5. 给施工 AI 的可直接复制指令
+> 请严格参照本规格书及仓库根目录 `GEMINI.md` 施工，完整 Prompt 见本次架构师对话输出《AI Studio 施工专用 Prompt》。
