@@ -1,32 +1,17 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { Avatar } from '../components/Avatar';
-import { ResponsiveFormSheet } from '../components/ResponsiveFormSheet';
-import { CARDDAV_PRESETS, mailService } from '../services/mailService';
-import {
-  CardDavConfigInput,
-  CardDavConfigState,
-  ComposePrefill,
-  ContactAttachment,
-  ContactItem,
-  ContactSyncResult,
-  DirectoryContact,
-} from '../types/mail';
-import { matchesContactQuery, parseClientContactsFile } from '../utils/pinyinSearch';
-import { useMobileBackHandler } from '../utils/mobileBackHandler';
+import { ComposePrefill, ContactAttachment, ContactItem } from '../types/mail';
+import { matchesContactQuery } from '../utils/pinyinSearch';
 import { cleanMailText } from '../utils/textClean';
 
 interface ContactsViewProps {
   contacts: ContactItem[];
   searchQuery: string;
-  defaultAccountEmail?: string;
   onToggleStarContact: (contact: ContactItem) => void;
   onComposeToContact: (prefill: ComposePrefill) => void;
   onOpenEmailInInbox: (emailId?: string) => void;
   onDownloadContactAttachment: (att: ContactAttachment) => Promise<string>;
-  onSyncCardDav: (input: CardDavConfigInput) => Promise<ContactSyncResult>;
-  onImportContactsDesktop: () => Promise<ContactSyncResult | null>;
-  onImportContactsText?: (content: string, fileName: string) => Promise<ContactSyncResult | null>;
-  onImportContactsLocalFallback: (imported: DirectoryContact[], fileName: string) => void;
+  onManageContactsInAccount?: () => void;
   mobileDetailOpen?: boolean;
   onOpenMobileDetail?: () => void;
   onCloseMobileDetail?: () => void;
@@ -37,15 +22,11 @@ type ContactGroup = 'all' | 'starred' | 'team';
 export const ContactsView: React.FC<ContactsViewProps> = ({
   contacts,
   searchQuery,
-  defaultAccountEmail,
   onToggleStarContact,
   onComposeToContact,
   onOpenEmailInInbox,
   onDownloadContactAttachment,
-  onSyncCardDav,
-  onImportContactsDesktop,
-  onImportContactsText,
-  onImportContactsLocalFallback,
+  onManageContactsInAccount,
   mobileDetailOpen = false,
   onOpenMobileDetail,
   onCloseMobileDetail,
@@ -54,42 +35,19 @@ export const ContactsView: React.FC<ContactsViewProps> = ({
   const [currentGroup, setCurrentGroup] = useState<ContactGroup>('all');
   const [currentTab, setCurrentTab] = useState<'attachments' | 'threads'>('attachments');
   const [downloadToast, setDownloadToast] = useState<string | null>(null);
-  const [syncToast, setSyncToast] = useState<string | null>(null);
-
-  // CardDAV Sync Modal state
-  const [cardDavOpen, setCardDavOpen] = useState(false);
-  useMobileBackHandler(cardDavOpen, () => setCardDavOpen(false));
-  const [selectedPresetId, setSelectedPresetId] = useState('exmail_qq');
-  const [serverUrl, setServerUrl] = useState('https://dav.exmail.qq.com');
-  const [useDefaultAccount, setUseDefaultAccount] = useState(true);
-  const [username, setUsername] = useState('');
-  const [password, setPassword] = useState('');
-  const [hasStoredPassword, setHasStoredPassword] = useState(false);
-  const [lastSyncInfo, setLastSyncInfo] = useState<string | null>(null);
-  const [syncingCardDav, setSyncingCardDav] = useState(false);
-  const [cardDavError, setCardDavError] = useState<string | null>(null);
-  const [cardDavSuccess, setCardDavSuccess] = useState<string | null>(null);
-  const [importingFile, setImportingFile] = useState(false);
-
-  const fileInputRef = useRef<HTMLInputElement>(null);
+  const downloadToastTimerRef = useRef<number | null>(null);
+  const isMountedRef = useRef(true);
 
   useEffect(() => {
-    if (!cardDavOpen) return;
-    void mailService.getCardDavConfig().then((cfg: CardDavConfigState | null) => {
-      if (!cfg) return;
-      if (cfg.serverUrl) {
-        setServerUrl(cfg.serverUrl);
-        const matched = CARDDAV_PRESETS.find((p) => p.serverUrl === cfg.serverUrl);
-        setSelectedPresetId(matched ? matched.id : 'custom');
+    isMountedRef.current = true;
+    return () => {
+      isMountedRef.current = false;
+      if (downloadToastTimerRef.current !== null) {
+        window.clearTimeout(downloadToastTimerRef.current);
+        downloadToastTimerRef.current = null;
       }
-      setUsername(cfg.username || '');
-      setUseDefaultAccount(cfg.useDefaultAccount);
-      setHasStoredPassword(cfg.hasPassword);
-      if (cfg.lastSyncAt) {
-        setLastSyncInfo(`上次同步：${cfg.lastSyncAt}（${cfg.lastSyncCount} 位联系人）`);
-      }
-    });
-  }, [cardDavOpen]);
+    };
+  }, []);
 
   const filteredContacts = useMemo(() => {
     return contacts.filter((c) => {
@@ -109,103 +67,22 @@ export const ContactsView: React.FC<ContactsViewProps> = ({
     null;
 
   const triggerDownload = async (att: ContactAttachment) => {
+    if (downloadToastTimerRef.current !== null) {
+      window.clearTimeout(downloadToastTimerRef.current);
+      downloadToastTimerRef.current = null;
+    }
     setDownloadToast(`正在准备 ${att.name}...`);
     const msg = await onDownloadContactAttachment(att);
+    if (!isMountedRef.current) return;
     setDownloadToast(msg);
-    setTimeout(() => setDownloadToast(null), 2800);
+    downloadToastTimerRef.current = window.setTimeout(() => {
+      setDownloadToast(null);
+      downloadToastTimerRef.current = null;
+    }, 2800);
   };
-
-  const showSyncToast = (msg: string) => {
-    setSyncToast(msg);
-    setTimeout(() => setSyncToast(null), 4000);
-  };
-
-  const handleCardDavSyncSubmit = async (e: React.FormEvent) => {
-    e.preventDefault();
-    if (syncingCardDav) return;
-    setCardDavError(null);
-    setCardDavSuccess(null);
-    setSyncingCardDav(true);
-    try {
-      const res = await onSyncCardDav({
-        serverUrl: serverUrl.trim(),
-        username: username.trim(),
-        password: password.trim(),
-        useDefaultAccount,
-      });
-      setCardDavSuccess(res.message);
-      setLastSyncInfo(`刚刚同步 ${res.importedCount} 位 · 通讯录共 ${res.totalDirectoryCount} 人`);
-      setPassword('');
-      showSyncToast(res.message);
-    } catch (err) {
-      setCardDavError(String(err));
-    } finally {
-      setSyncingCardDav(false);
-    }
-  };
-
-  const handleImportFileClick = async () => {
-    if (importingFile) return;
-    if (mailService.isDesktop() && !mailService.isMobileNative()) {
-      setImportingFile(true);
-      try {
-        const res = await onImportContactsDesktop();
-        if (res) {
-          showSyncToast(res.message);
-        }
-      } catch (err) {
-        showSyncToast(`导入失败：${String(err)}`);
-      } finally {
-        setImportingFile(false);
-      }
-      return;
-    }
-    fileInputRef.current?.click();
-  };
-
-  const handleBrowserFilePick = (e: React.ChangeEvent<HTMLInputElement>) => {
-    const file = e.target.files?.[0];
-    if (!file) return;
-    const reader = new FileReader();
-    reader.onload = async () => {
-      const text = typeof reader.result === 'string' ? reader.result : '';
-      if (mailService.isMobileNative() && onImportContactsText) {
-        setImportingFile(true);
-        try {
-          const res = await onImportContactsText(text, file.name);
-          if (res) showSyncToast(res.message);
-        } catch (err) {
-          showSyncToast(`导入失败：${String(err)}`);
-        } finally {
-          setImportingFile(false);
-        }
-        return;
-      }
-      const parsed = parseClientContactsFile(text, file.name);
-      if (parsed.length === 0) {
-        showSyncToast('未解析到有效联系人邮箱，请检查 VCF/CSV 格式');
-      } else {
-        onImportContactsLocalFallback(parsed, file.name);
-        showSyncToast(`已从「${file.name}」导入 ${parsed.length} 位联系人`);
-      }
-    };
-    reader.readAsText(file, 'utf-8');
-    e.target.value = '';
-  };
-
-  const activePreset =
-    CARDDAV_PRESETS.find((p) => p.id === selectedPresetId) || CARDDAV_PRESETS[0];
 
   return (
     <main className="flex-1 min-h-0 flex flex-col md:flex-row gap-4 lg:gap-5 overflow-hidden">
-      <input
-        ref={fileInputRef}
-        type="file"
-        accept=".vcf,.csv,text/vcard,text/csv"
-        className="hidden"
-        onChange={handleBrowserFilePick}
-      />
-
       {/* Left Column: Contacts Stream */}
       <section
         aria-label="联系人列表"
@@ -220,42 +97,6 @@ export const ContactsView: React.FC<ContactsViewProps> = ({
               {filteredContacts.length} 位联系人
             </span>
           </div>
-
-          {/* Enterprise Directory Sync & Import Actions */}
-          <div className="flex flex-wrap items-center gap-2">
-            <button
-              type="button"
-              onClick={() => {
-                setCardDavError(null);
-                setCardDavSuccess(null);
-                setCardDavOpen(true);
-              }}
-              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full bg-light-primary text-light-on-primary hover:bg-light-primary-container font-label text-label-md transition-colors duration-state-change cursor-pointer"
-            >
-              <span className="material-symbols-outlined text-title-sm" aria-hidden="true">
-                sync
-              </span>
-              <span>同步企业通讯录</span>
-            </button>
-
-            <button
-              type="button"
-              disabled={importingFile}
-              onClick={() => void handleImportFileClick()}
-              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full bg-light-surface-container-low text-light-on-surface hover:bg-light-surface-container font-label text-label-md transition-colors duration-state-change cursor-pointer disabled:opacity-60"
-            >
-              <span className="material-symbols-outlined text-title-sm" aria-hidden="true">
-                upload_file
-              </span>
-              <span>{importingFile ? '导入中...' : '导入 VCF / CSV'}</span>
-            </button>
-          </div>
-
-          {syncToast && (
-            <div className="px-3 py-2 rounded-lg bg-light-secondary-container/80 text-light-on-secondary-container font-label text-label-sm">
-              {syncToast}
-            </div>
-          )}
 
           <div className="flex flex-wrap items-center gap-gutter-sm" role="group" aria-label="联系人筛选">
             {(
@@ -298,8 +139,17 @@ export const ContactsView: React.FC<ContactsViewProps> = ({
               <p className="font-body text-body-md">
                 {searchQuery.trim()
                   ? `未找到与「${searchQuery}」匹配的联系人（支持拼音首字母检索）`
-                  : '暂无联系人，可点击上方同步企业通讯录或导入 VCF / CSV'}
+                  : '暂无联系人，可前往「账户与管理」同步企业通讯录或导入 VCF / CSV'}
               </p>
+              {!searchQuery.trim() && onManageContactsInAccount && (
+                <button
+                  type="button"
+                  onClick={onManageContactsInAccount}
+                  className="mt-1 font-label text-label-md text-light-primary hover:underline transition-colors cursor-pointer"
+                >
+                  前往账户页面管理通讯录 →
+                </button>
+              )}
             </li>
           ) : (
             filteredContacts.map((c) => {
@@ -660,158 +510,6 @@ export const ContactsView: React.FC<ContactsViewProps> = ({
           </div>
         )}
       </article>
-
-      {/* CardDAV Enterprise Contacts Sync — Full-Screen Subpage on Mobile APP, Centered Modal on Desktop */}
-      <ResponsiveFormSheet
-        open={cardDavOpen}
-        onClose={() => setCardDavOpen(false)}
-        title="同步企业通讯录（CardDAV）"
-        titleId="carddav-modal-title"
-        subtitle="同步完成后，在写邮件收件人/抄送栏输入中文名或拼音首字母即可即时联想。"
-        maxWidthClass="md:max-w-lg"
-        footer={
-          <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2.5">
-            <button
-              type="button"
-              onClick={() => {
-                setCardDavOpen(false);
-                void handleImportFileClick();
-              }}
-              className="w-full sm:w-auto inline-flex items-center justify-center font-label text-label-md text-light-primary hover:underline cursor-pointer"
-            >
-              改为导入本地 VCF / CSV
-            </button>
-            <div className="flex items-center gap-2">
-              <button
-                type="button"
-                onClick={() => setCardDavOpen(false)}
-                className="hidden md:inline-flex items-center justify-center px-4 py-2 rounded-full bg-light-surface-container-low text-light-on-surface hover:bg-light-surface-container font-label text-label-md cursor-pointer"
-              >
-                关闭
-              </button>
-              <button
-                type="submit"
-                form="carddav-sync-form"
-                disabled={syncingCardDav}
-                className="w-full sm:w-auto inline-flex items-center justify-center gap-1.5 px-5 py-2.5 rounded-full bg-light-primary text-light-on-primary hover:bg-light-primary-container font-label text-label-md cursor-pointer disabled:opacity-60"
-              >
-                <span
-                  className={`material-symbols-outlined text-title-sm ${
-                    syncingCardDav ? 'animate-spin' : ''
-                  }`}
-                  aria-hidden="true"
-                >
-                  sync
-                </span>
-                <span>{syncingCardDav ? '正在拉取...' : '立即同步'}</span>
-              </button>
-            </div>
-          </div>
-        }
-      >
-        {/* Provider Presets */}
-        <div className="flex flex-wrap gap-2">
-          {CARDDAV_PRESETS.map((preset) => {
-            const active = selectedPresetId === preset.id;
-            return (
-              <button
-                key={preset.id}
-                type="button"
-                onClick={() => {
-                  setSelectedPresetId(preset.id);
-                  if (preset.serverUrl) {
-                    setServerUrl(preset.serverUrl);
-                  }
-                }}
-                className={`px-3.5 py-2 sm:py-1.5 rounded-full font-label text-label-sm transition-colors duration-state-change cursor-pointer ${
-                  active
-                    ? 'bg-light-primary text-light-on-primary'
-                    : 'bg-light-surface-container-low text-light-on-surface-variant hover:bg-light-surface-container'
-                }`}
-              >
-                {preset.label}
-              </button>
-            );
-          })}
-        </div>
-
-        <form id="carddav-sync-form" onSubmit={handleCardDavSyncSubmit} className="flex flex-col gap-3.5">
-          <div className="flex flex-col gap-1">
-            <label className="font-label text-label-md text-light-on-surface">
-              CardDAV 服务器地址
-            </label>
-            <input
-              type="url"
-              required
-              value={serverUrl}
-              onChange={(e) => setServerUrl(e.target.value)}
-              placeholder="https://dav.exmail.qq.com"
-              className="w-full px-3.5 py-2.5 rounded-lg bg-light-surface-container-low border border-light-outline-variant/40 font-mono text-mono-sm text-light-on-surface focus:outline-none focus:ring-2 focus:ring-light-primary"
-            />
-            <span className="font-body text-body-sm text-light-on-surface-variant">
-              {activePreset.hint}
-            </span>
-          </div>
-
-          <label className="flex items-center gap-2.5 px-3.5 py-2.5 rounded-lg bg-light-surface-container-low/70 cursor-pointer">
-            <input
-              type="checkbox"
-              checked={useDefaultAccount}
-              onChange={(e) => setUseDefaultAccount(e.target.checked)}
-              className="rounded border-light-outline-variant text-light-primary focus:ring-light-primary shrink-0"
-            />
-            <span className="font-body text-body-sm text-light-on-surface">
-              自动复用当前邮箱账号与授权码
-              {defaultAccountEmail ? `（${defaultAccountEmail}）` : ''}
-            </span>
-          </label>
-
-          {!useDefaultAccount && (
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-              <div className="flex flex-col gap-1">
-                <label className="font-label text-label-sm text-light-on-surface">
-                  邮箱 / 登录账号
-                </label>
-                <input
-                  type="text"
-                  value={username}
-                  onChange={(e) => setUsername(e.target.value)}
-                  placeholder="name@company.com"
-                  className="px-3 py-2 rounded-lg bg-light-surface-container-low border border-light-outline-variant/40 font-body text-body-sm text-light-on-surface focus:outline-none focus:ring-2 focus:ring-light-primary"
-                />
-              </div>
-              <div className="flex flex-col gap-1">
-                <label className="font-label text-label-sm text-light-on-surface">
-                  客户端专用密码 / 授权码
-                </label>
-                <input
-                  type="password"
-                  value={password}
-                  onChange={(e) => setPassword(e.target.value)}
-                  placeholder={hasStoredPassword ? '已加密保存，留空则沿用' : '输入授权码'}
-                  className="px-3 py-2 rounded-lg bg-light-surface-container-low border border-light-outline-variant/40 font-body text-body-sm text-light-on-surface focus:outline-none focus:ring-2 focus:ring-light-primary"
-                />
-              </div>
-            </div>
-          )}
-
-          {lastSyncInfo && (
-            <p className="font-mono text-mono-sm text-light-on-surface-variant">{lastSyncInfo}</p>
-          )}
-
-          {cardDavError && (
-            <div className="px-3.5 py-2.5 rounded-lg bg-light-error-container text-light-on-error-container font-body text-body-sm">
-              {cardDavError}
-            </div>
-          )}
-
-          {cardDavSuccess && (
-            <div className="px-3.5 py-2.5 rounded-lg bg-light-secondary-container text-light-on-secondary-container font-body text-body-sm">
-              {cardDavSuccess}
-            </div>
-          )}
-        </form>
-      </ResponsiveFormSheet>
     </main>
   );
 };

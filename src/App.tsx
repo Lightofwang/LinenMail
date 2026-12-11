@@ -187,6 +187,7 @@ export default function App() {
 
   const [activeRoute, setActiveRoute] = useState<AppRoute>('inbox');
   const [settingsInitialSection, setSettingsInitialSection] = useState<string | null>(null);
+  const [accountInitialSection, setAccountInitialSection] = useState<string | null>(null);
   const [activeFolder, setActiveFolder] = useState<MailFolder>('inbox');
   const [rawSelectedAccountId, setRawSelectedAccountId] = useState<AccountScope>(() => {
     try {
@@ -1677,6 +1678,13 @@ export default function App() {
     setActiveRoute('system-settings');
   };
 
+  const handleOpenAccountSection = (section: string) => {
+    setMobileDetailOpen(false);
+    setSearchQuery('');
+    setAccountInitialSection(section);
+    setActiveRoute('account');
+  };
+
   const handleTriggerUpdateFromBanner = () => {
     if (activeRoute === 'compose') {
       setComposeUpdateConfirmOpen(true);
@@ -1807,6 +1815,7 @@ export default function App() {
     setMobileDetailOpen(false);
     setSearchQuery('');
     setSettingsInitialSection(null);
+    setAccountInitialSection(null);
     setActiveRoute(route);
   };
 
@@ -1841,6 +1850,10 @@ export default function App() {
             accounts={accounts}
             dataDir={dataDir}
             portableMode={portableMode}
+            directoryContactCount={directoryContacts.length}
+            initialSection={accountInitialSection}
+            onInitialSectionConsumed={() => setAccountInitialSection(null)}
+            hasTopBanner={Boolean(showUpdateBanner && availableUpdate)}
             onBackToInbox={() => handleNavigateRoute('inbox')}
             onUpdateProfile={handleUpdateProfile}
             onAddAccount={handleAddAccount}
@@ -1848,6 +1861,35 @@ export default function App() {
             onSetDefaultAccount={(id) => {
               setAccounts((prev) => prev.map((a) => ({ ...a, isDefault: a.id === id })));
               void mailService.setDefaultAccount(id);
+            }}
+            onSyncCardDav={async (input) => {
+              const res = await mailService.syncCardDavContacts(input);
+              if (mailService.isDesktop()) {
+                await refreshFromSqlite();
+              }
+              return res;
+            }}
+            onImportContactsDesktop={async () => {
+              const res = await mailService.importContactsFile();
+              if (res && mailService.isDesktop()) {
+                await refreshFromSqlite();
+              }
+              return res;
+            }}
+            onImportContactsText={async (content, fileName) => {
+              const res = await mailService.importContactsText(content, fileName);
+              if (res && mailService.isDesktop()) {
+                await refreshFromSqlite();
+              }
+              return res;
+            }}
+            onImportContactsLocalFallback={(imported) => {
+              setDirectoryContacts((prev) => {
+                const map = new Map<string, DirectoryContact>();
+                for (const item of prev) map.set(item.email.toLowerCase(), item);
+                for (const item of imported) map.set(item.email.toLowerCase(), item);
+                return Array.from(map.values());
+              });
             }}
             onNavigate={handleNavigateRoute}
           />
@@ -2230,7 +2272,6 @@ export default function App() {
         <ContactsView
           contacts={mergedContacts}
           searchQuery={searchQuery}
-          defaultAccountEmail={defaultAccount?.email || profile.primaryEmail}
           onToggleStarContact={(contact) => {
             if (mailService.isDesktop()) {
               void mailService.toggleContactStar(contact.email).then((list) => {
@@ -2252,35 +2293,7 @@ export default function App() {
             if (emailId) openMobileDetail();
           }}
           onDownloadContactAttachment={handleDownloadContactAttachment}
-          onSyncCardDav={async (input) => {
-            const res = await mailService.syncCardDavContacts(input);
-            if (mailService.isDesktop()) {
-              await refreshFromSqlite();
-            }
-            return res;
-          }}
-          onImportContactsDesktop={async () => {
-            const res = await mailService.importContactsFile();
-            if (res && mailService.isDesktop()) {
-              await refreshFromSqlite();
-            }
-            return res;
-          }}
-          onImportContactsText={async (content, fileName) => {
-            const res = await mailService.importContactsText(content, fileName);
-            if (res && mailService.isDesktop()) {
-              await refreshFromSqlite();
-            }
-            return res;
-          }}
-          onImportContactsLocalFallback={(imported) => {
-            setDirectoryContacts((prev) => {
-              const map = new Map<string, DirectoryContact>();
-              for (const item of prev) map.set(item.email.toLowerCase(), item);
-              for (const item of imported) map.set(item.email.toLowerCase(), item);
-              return Array.from(map.values());
-            });
-          }}
+          onManageContactsInAccount={() => handleOpenAccountSection('contacts-sync-section')}
           mobileDetailOpen={mobileDetailOpen}
           onOpenMobileDetail={openMobileDetail}
           onCloseMobileDetail={closeMobileDetail}

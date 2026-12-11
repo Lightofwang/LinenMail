@@ -1,14 +1,19 @@
-import React, { useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import { ResponsiveFormSheet } from '../components/ResponsiveFormSheet';
 import { SwitchToggle } from '../components/SwitchToggle';
-import { EMAIL_PROVIDER_PRESETS, mailService } from '../services/mailService';
+import { CARDDAV_PRESETS, EMAIL_PROVIDER_PRESETS, mailService } from '../services/mailService';
 import {
   AccountConfigInput,
   AppRoute,
+  CardDavConfigInput,
+  CardDavConfigState,
   ConnectedAccount,
+  ContactSyncResult,
+  DirectoryContact,
   TestConnectionResult,
   UserProfile,
 } from '../types/mail';
+import { parseClientContactsFile } from '../utils/pinyinSearch';
 import { useMobileBackHandler } from '../utils/mobileBackHandler';
 
 interface AccountSettingsViewProps {
@@ -16,11 +21,19 @@ interface AccountSettingsViewProps {
   accounts: ConnectedAccount[];
   dataDir?: string;
   portableMode?: boolean;
+  directoryContactCount?: number;
+  initialSection?: string | null;
+  onInitialSectionConsumed?: () => void;
+  hasTopBanner?: boolean;
   onBackToInbox: () => void;
   onUpdateProfile: (next: Partial<UserProfile>) => void;
   onAddAccount: (input: AccountConfigInput) => Promise<void>;
   onDeleteAccount: (id: string) => Promise<void>;
   onSetDefaultAccount: (id: string) => void;
+  onSyncCardDav: (input: CardDavConfigInput) => Promise<ContactSyncResult>;
+  onImportContactsDesktop: () => Promise<ContactSyncResult | null>;
+  onImportContactsText?: (content: string, fileName: string) => Promise<ContactSyncResult | null>;
+  onImportContactsLocalFallback: (imported: DirectoryContact[], fileName: string) => void;
   onNavigate: (route: AppRoute) => void;
 }
 
@@ -32,15 +45,24 @@ export const AccountSettingsView: React.FC<AccountSettingsViewProps> = ({
   accounts,
   dataDir,
   portableMode,
+  directoryContactCount = 0,
+  initialSection,
+  onInitialSectionConsumed,
+  hasTopBanner = false,
   onBackToInbox,
   onUpdateProfile,
   onAddAccount,
   onDeleteAccount,
   onSetDefaultAccount,
+  onSyncCardDav,
+  onImportContactsDesktop,
+  onImportContactsText,
+  onImportContactsLocalFallback,
   onNavigate,
 }) => {
-  const [activeNav, setActiveNav] = useState('accounts-section');
+  const [activeNav, setActiveNav] = useState(initialSection || 'accounts-section');
   const [securityNotice, setSecurityNotice] = useState<string | null>(null);
+  const [contactSyncToast, setContactSyncToast] = useState<string | null>(null);
 
   // Edit Profile Modal
   const [profileModalOpen, setProfileModalOpen] = useState(false);
@@ -50,8 +72,28 @@ export const AccountSettingsView: React.FC<AccountSettingsViewProps> = ({
   // Add Account Modal
   const [accountModalOpen, setAccountModalOpen] = useState(false);
 
+  // CardDAV Sync Modal state
+  const [cardDavOpen, setCardDavOpen] = useState(false);
+  const [selectedPresetId, setSelectedPresetId] = useState('exmail_qq');
+  const [serverUrl, setServerUrl] = useState('https://dav.exmail.qq.com');
+  const [useDefaultAccount, setUseDefaultAccount] = useState(true);
+  const [username, setUsername] = useState('');
+  const [password, setPassword] = useState('');
+  const [hasStoredPassword, setHasStoredPassword] = useState(false);
+  const [lastSyncInfo, setLastSyncInfo] = useState<string | null>(null);
+  const [syncingCardDav, setSyncingCardDav] = useState(false);
+  const [cardDavError, setCardDavError] = useState<string | null>(null);
+  const [cardDavSuccess, setCardDavSuccess] = useState<string | null>(null);
+  const [importingFile, setImportingFile] = useState(false);
+
+  const fileInputRef = useRef<HTMLInputElement>(null);
+  const contactSyncToastTimerRef = useRef<number | null>(null);
+  const isMountedRef = useRef(true);
+
   useMobileBackHandler(profileModalOpen, () => setProfileModalOpen(false));
   useMobileBackHandler(accountModalOpen, () => setAccountModalOpen(false));
+  useMobileBackHandler(cardDavOpen, () => setCardDavOpen(false));
+
   const [selectedProvider, setSelectedProvider] = useState<ProviderKey>('qq');
   const [newEmail, setNewEmail] = useState('');
   const [newLabel, setNewLabel] = useState('');
@@ -64,6 +106,183 @@ export const AccountSettingsView: React.FC<AccountSettingsViewProps> = ({
   const [testResult, setTestResult] = useState<TestConnectionResult | null>(null);
 
   const defaultAccount = accounts.find((a) => a.isDefault) || accounts[0];
+  const defaultAccountEmail = defaultAccount?.email || profile.primaryEmail;
+  const activePreset =
+    CARDDAV_PRESETS.find((p) => p.id === selectedPresetId) || CARDDAV_PRESETS[0];
+
+  useEffect(() => {
+    isMountedRef.current = true;
+    return () => {
+      isMountedRef.current = false;
+      if (contactSyncToastTimerRef.current !== null) {
+        window.clearTimeout(contactSyncToastTimerRef.current);
+        contactSyncToastTimerRef.current = null;
+      }
+    };
+  }, []);
+
+  useEffect(() => {
+    if (!initialSection) return;
+    setActiveNav(initialSection);
+    const frame = window.requestAnimationFrame(() => {
+      const el = document.getElementById(initialSection);
+      if (el) {
+        el.scrollIntoView({ behavior: 'smooth', block: 'start' });
+      }
+      onInitialSectionConsumed?.();
+    });
+    return () => window.cancelAnimationFrame(frame);
+  }, [initialSection, onInitialSectionConsumed]);
+
+  const applyCardDavConfig = (cfg: CardDavConfigState) => {
+    if (cfg.serverUrl) {
+      setServerUrl(cfg.serverUrl);
+      const matched = CARDDAV_PRESETS.find((p) => p.serverUrl === cfg.serverUrl);
+      setSelectedPresetId(matched ? matched.id : 'custom');
+    }
+    setUsername(cfg.username || '');
+    setUseDefaultAccount(cfg.useDefaultAccount);
+    setHasStoredPassword(cfg.hasPassword);
+    if (cfg.lastSyncAt) {
+      setLastSyncInfo(`上次同步：${cfg.lastSyncAt}（${cfg.lastSyncCount} 位联系人）`);
+    }
+  };
+
+  useEffect(() => {
+    let active = true;
+    void mailService
+      .getCardDavConfig()
+      .then((cfg: CardDavConfigState | null) => {
+        if (!active || !cfg) return;
+        applyCardDavConfig(cfg);
+      })
+      .catch(() => {
+        // Ignore silent CardDAV config read errors on mount
+      });
+    return () => {
+      active = false;
+    };
+  }, []);
+
+  useEffect(() => {
+    if (!cardDavOpen) return;
+    let active = true;
+    void mailService
+      .getCardDavConfig()
+      .then((cfg: CardDavConfigState | null) => {
+        if (!active || !cfg) return;
+        applyCardDavConfig(cfg);
+      })
+      .catch(() => {
+        // Ignore silent CardDAV config refresh errors
+      });
+    return () => {
+      active = false;
+    };
+  }, [cardDavOpen]);
+
+  const showContactSyncToast = (msg: string) => {
+    if (!isMountedRef.current) return;
+    if (contactSyncToastTimerRef.current !== null) {
+      window.clearTimeout(contactSyncToastTimerRef.current);
+      contactSyncToastTimerRef.current = null;
+    }
+    setContactSyncToast(msg);
+    contactSyncToastTimerRef.current = window.setTimeout(() => {
+      setContactSyncToast(null);
+      contactSyncToastTimerRef.current = null;
+    }, 4000);
+  };
+
+  const handleCardDavSyncSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (syncingCardDav) return;
+    setCardDavError(null);
+    setCardDavSuccess(null);
+    setSyncingCardDav(true);
+    const submittedPassword = password.trim();
+    try {
+      const res = await onSyncCardDav({
+        serverUrl: serverUrl.trim(),
+        username: username.trim(),
+        password: submittedPassword,
+        useDefaultAccount,
+      });
+      if (!isMountedRef.current) return;
+      setCardDavSuccess(res.message);
+      setLastSyncInfo(`刚刚同步 ${res.importedCount} 位 · 通讯录共 ${res.totalDirectoryCount} 人`);
+      if (submittedPassword) {
+        setHasStoredPassword(true);
+      }
+      setPassword('');
+      showContactSyncToast(res.message);
+    } catch (err) {
+      if (!isMountedRef.current) return;
+      setCardDavError(String(err));
+    } finally {
+      if (isMountedRef.current) {
+        setSyncingCardDav(false);
+      }
+    }
+  };
+
+  const handleImportFileClick = async () => {
+    if (importingFile) return;
+    if (mailService.isDesktop() && !mailService.isMobileNative()) {
+      setImportingFile(true);
+      try {
+        const res = await onImportContactsDesktop();
+        if (!isMountedRef.current) return;
+        if (res) {
+          showContactSyncToast(res.message);
+        }
+      } catch (err) {
+        if (!isMountedRef.current) return;
+        showContactSyncToast(`导入失败：${String(err)}`);
+      } finally {
+        if (isMountedRef.current) {
+          setImportingFile(false);
+        }
+      }
+      return;
+    }
+    fileInputRef.current?.click();
+  };
+
+  const handleBrowserFilePick = (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    const reader = new FileReader();
+    reader.onload = async () => {
+      if (!isMountedRef.current) return;
+      const text = typeof reader.result === 'string' ? reader.result : '';
+      if (mailService.isMobileNative() && onImportContactsText) {
+        setImportingFile(true);
+        try {
+          const res = await onImportContactsText(text, file.name);
+          if (!isMountedRef.current) return;
+          if (res) showContactSyncToast(res.message);
+        } catch (err) {
+          if (!isMountedRef.current) return;
+          showContactSyncToast(`导入失败：${String(err)}`);
+        } finally {
+          if (isMountedRef.current) {
+            setImportingFile(false);
+          }
+        }
+        return;
+      }
+      const parsed = parseClientContactsFile(text, file.name);
+      if (parsed.length === 0) {
+        showContactSyncToast('未解析到有效联系人邮箱，请检查 VCF/CSV 格式');
+      } else {
+        onImportContactsLocalFallback(parsed, file.name);
+        showContactSyncToast(`已从「${file.name}」导入 ${parsed.length} 位联系人`);
+      }
+    };
+    reader.readAsText(file, 'utf-8');
+    e.target.value = '';
+  };
 
   const handleSelectProvider = (key: ProviderKey) => {
     setSelectedProvider(key);
@@ -142,9 +361,21 @@ export const AccountSettingsView: React.FC<AccountSettingsViewProps> = ({
 
   return (
     <div className="h-full min-h-0 w-full overflow-hidden bg-light-surface flex flex-col">
+      <input
+        ref={fileInputRef}
+        type="file"
+        accept=".vcf,.csv,text/vcard,text/csv"
+        className="hidden"
+        onChange={handleBrowserFilePick}
+      />
+
       {/* Fixed Contextual Header Banner */}
       <div className="shrink-0 z-20 w-full bg-light-surface">
-        <div className="w-full max-w-[1720px] mx-auto px-3 pt-[calc(0.5rem+env(safe-area-inset-top,0px))] pb-2 md:px-6 md:pt-3 md:pb-3">
+        <div
+          className={`w-full max-w-[1720px] mx-auto px-3 ${
+            hasTopBanner ? 'pt-2' : 'pt-[calc(0.5rem+env(safe-area-inset-top,0px))]'
+          } pb-2 md:px-6 md:pt-3 md:pb-3`}
+        >
           <header className="w-full min-w-0 bg-light-surface-container-lowest rounded-xl px-3 py-2.5 md:px-gutter-lg md:py-gutter-md shadow-[0_8px_28px_-6px_rgba(35,25,20,0.06)] flex items-center justify-between gap-2 md:gap-gutter-lg">
         <div className="flex items-center gap-2 md:gap-gutter-md min-w-0">
           <button
@@ -231,6 +462,7 @@ export const AccountSettingsView: React.FC<AccountSettingsViewProps> = ({
           >
             {[
               { id: 'accounts-section', icon: 'alternate_email', label: '关联邮箱账户' },
+              { id: 'contacts-sync-section', icon: 'contacts', label: '通讯录同步与导入' },
               { id: 'signature-section', icon: 'draw', label: '邮件签名与发信' },
               { id: 'preferences-section', icon: 'tune', label: '阅读与快捷键偏好' },
               { id: 'security-section', icon: 'shield', label: '安全与设备管理' },
@@ -363,7 +595,83 @@ export const AccountSettingsView: React.FC<AccountSettingsViewProps> = ({
             </ul>
           </section>
 
-          {/* Section 2: Signature & Undo Send */}
+          {/* Section 2: Contacts Directory Sync & Import */}
+          <section
+            id="contacts-sync-section"
+            className="bg-light-surface-container-lowest rounded-xl p-4 sm:p-gutter-xl shadow-[0_12px_36px_-8px_rgba(35,25,20,0.07)] flex flex-col gap-gutter-md scroll-mt-3 min-w-0"
+          >
+            <div className="flex flex-col gap-gutter-xs min-w-0">
+              <h2 className="font-headline text-headline-md text-light-on-surface">
+                通讯录同步与导入
+              </h2>
+              <p className="font-body text-body-sm text-light-on-surface-variant">
+                同步企业邮箱 / 云端 CardDAV 通讯录，或导入本地 VCF / CSV 联系人文件，同步后自动展示在「联系人」标签与写信收件人补全中。
+              </p>
+            </div>
+
+            <div className="bg-light-surface-container-low rounded-lg px-3.5 py-2.5 flex flex-wrap items-center justify-between gap-2">
+              <div className="flex items-center gap-2 min-w-0">
+                <span className="material-symbols-outlined text-title-md text-light-primary shrink-0" aria-hidden="true">
+                  contacts
+                </span>
+                <span className="font-label text-label-md text-light-on-surface tabular-nums">
+                  已导入 / 同步通讯录：{directoryContactCount} 位联系人
+                </span>
+              </div>
+              <span className="font-mono text-mono-sm text-light-on-surface-variant tabular-nums">
+                {lastSyncInfo || '尚未通过 CardDAV 同步'}
+              </span>
+            </div>
+
+            <div className="flex flex-wrap items-center gap-2.5">
+              <button
+                type="button"
+                onClick={() => {
+                  setCardDavError(null);
+                  setCardDavSuccess(null);
+                  setCardDavOpen(true);
+                }}
+                className="inline-flex items-center gap-1.5 min-h-[40px] px-4 py-gutter-sm rounded-full bg-light-primary text-light-on-primary hover:bg-light-primary-container font-label text-label-md transition-colors duration-state-change whitespace-nowrap cursor-pointer"
+              >
+                <span className="material-symbols-outlined text-title-sm" aria-hidden="true">
+                  sync
+                </span>
+                <span>同步企业通讯录</span>
+              </button>
+
+              <button
+                type="button"
+                disabled={importingFile}
+                onClick={() => void handleImportFileClick()}
+                className="inline-flex items-center gap-1.5 min-h-[40px] px-4 py-gutter-sm rounded-full bg-light-surface-container-low text-light-on-surface hover:bg-light-surface-container font-label text-label-md transition-colors duration-state-change whitespace-nowrap cursor-pointer disabled:opacity-60"
+              >
+                <span className="material-symbols-outlined text-title-sm" aria-hidden="true">
+                  upload_file
+                </span>
+                <span>{importingFile ? '导入中...' : '导入 VCF / CSV'}</span>
+              </button>
+
+              <button
+                type="button"
+                onClick={() => onNavigate('contacts')}
+                className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-full font-label text-label-md text-light-primary hover:bg-light-surface-container-low transition-colors duration-state-change whitespace-nowrap cursor-pointer"
+              >
+                <span>查看联系人 →</span>
+              </button>
+            </div>
+
+            {contactSyncToast && (
+              <div
+                role="status"
+                aria-live="polite"
+                className="px-3.5 py-2 rounded-lg bg-light-secondary-container/80 text-light-on-secondary-container font-label text-label-sm"
+              >
+                {contactSyncToast}
+              </div>
+            )}
+          </section>
+
+          {/* Section 3: Signature & Undo Send */}
           <section
             id="signature-section"
             className="bg-light-surface-container-lowest rounded-xl p-4 sm:p-gutter-xl shadow-[0_12px_36px_-8px_rgba(35,25,20,0.07)] flex flex-col gap-gutter-md scroll-mt-3 min-w-0"
@@ -772,6 +1080,158 @@ export const AccountSettingsView: React.FC<AccountSettingsViewProps> = ({
             </p>
           )}
         </div>
+      </ResponsiveFormSheet>
+
+      {/* CardDAV Enterprise Contacts Sync — Full-Screen Subpage on Mobile APP, Centered Modal on Desktop */}
+      <ResponsiveFormSheet
+        open={cardDavOpen}
+        onClose={() => setCardDavOpen(false)}
+        title="同步企业通讯录（CardDAV）"
+        titleId="carddav-modal-title"
+        subtitle="同步完成后，在写邮件收件人/抄送栏输入中文名或拼音首字母即可即时联想。"
+        maxWidthClass="md:max-w-lg"
+        footer={
+          <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2.5">
+            <button
+              type="button"
+              onClick={() => {
+                setCardDavOpen(false);
+                void handleImportFileClick();
+              }}
+              className="w-full sm:w-auto inline-flex items-center justify-center font-label text-label-md text-light-primary hover:underline cursor-pointer"
+            >
+              改为导入本地 VCF / CSV
+            </button>
+            <div className="flex items-center gap-2">
+              <button
+                type="button"
+                onClick={() => setCardDavOpen(false)}
+                className="hidden md:inline-flex items-center justify-center px-4 py-2 rounded-full bg-light-surface-container-low text-light-on-surface hover:bg-light-surface-container font-label text-label-md cursor-pointer"
+              >
+                关闭
+              </button>
+              <button
+                type="submit"
+                form="carddav-sync-form"
+                disabled={syncingCardDav}
+                className="w-full sm:w-auto inline-flex items-center justify-center gap-1.5 px-5 py-2.5 rounded-full bg-light-primary text-light-on-primary hover:bg-light-primary-container font-label text-label-md cursor-pointer disabled:opacity-60"
+              >
+                <span
+                  className={`material-symbols-outlined text-title-sm ${
+                    syncingCardDav ? 'animate-spin' : ''
+                  }`}
+                  aria-hidden="true"
+                >
+                  sync
+                </span>
+                <span>{syncingCardDav ? '正在拉取...' : '立即同步'}</span>
+              </button>
+            </div>
+          </div>
+        }
+      >
+        {/* Provider Presets */}
+        <div className="flex flex-wrap gap-2">
+          {CARDDAV_PRESETS.map((preset) => {
+            const active = selectedPresetId === preset.id;
+            return (
+              <button
+                key={preset.id}
+                type="button"
+                onClick={() => {
+                  setSelectedPresetId(preset.id);
+                  if (preset.serverUrl) {
+                    setServerUrl(preset.serverUrl);
+                  }
+                }}
+                className={`px-3.5 py-2 sm:py-1.5 rounded-full font-label text-label-sm transition-colors duration-state-change cursor-pointer ${
+                  active
+                    ? 'bg-light-primary text-light-on-primary'
+                    : 'bg-light-surface-container-low text-light-on-surface-variant hover:bg-light-surface-container'
+                }`}
+              >
+                {preset.label}
+              </button>
+            );
+          })}
+        </div>
+
+        <form id="carddav-sync-form" onSubmit={handleCardDavSyncSubmit} className="flex flex-col gap-3.5">
+          <div className="flex flex-col gap-1">
+            <label className="font-label text-label-md text-light-on-surface">
+              CardDAV 服务器地址
+            </label>
+            <input
+              type="url"
+              required
+              value={serverUrl}
+              onChange={(e) => setServerUrl(e.target.value)}
+              placeholder="https://dav.exmail.qq.com"
+              className="w-full px-3.5 py-2.5 rounded-lg bg-light-surface-container-low border border-light-outline-variant/40 font-mono text-mono-sm text-light-on-surface focus:outline-none focus:ring-2 focus:ring-light-primary"
+            />
+            <span className="font-body text-body-sm text-light-on-surface-variant">
+              {activePreset.hint}
+            </span>
+          </div>
+
+          <label className="flex items-center gap-2.5 px-3.5 py-2.5 rounded-lg bg-light-surface-container-low/70 cursor-pointer">
+            <input
+              type="checkbox"
+              checked={useDefaultAccount}
+              onChange={(e) => setUseDefaultAccount(e.target.checked)}
+              className="rounded border-light-outline-variant text-light-primary focus:ring-light-primary shrink-0"
+            />
+            <span className="font-body text-body-sm text-light-on-surface">
+              自动复用当前邮箱账号与授权码
+              {defaultAccountEmail ? `（${defaultAccountEmail}）` : ''}
+            </span>
+          </label>
+
+          {!useDefaultAccount && (
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+              <div className="flex flex-col gap-1">
+                <label className="font-label text-label-sm text-light-on-surface">
+                  邮箱 / 登录账号
+                </label>
+                <input
+                  type="text"
+                  value={username}
+                  onChange={(e) => setUsername(e.target.value)}
+                  placeholder="name@company.com"
+                  className="px-3 py-2 rounded-lg bg-light-surface-container-low border border-light-outline-variant/40 font-body text-body-sm text-light-on-surface focus:outline-none focus:ring-2 focus:ring-light-primary"
+                />
+              </div>
+              <div className="flex flex-col gap-1">
+                <label className="font-label text-label-sm text-light-on-surface">
+                  客户端专用密码 / 授权码
+                </label>
+                <input
+                  type="password"
+                  value={password}
+                  onChange={(e) => setPassword(e.target.value)}
+                  placeholder={hasStoredPassword ? '已加密保存，留空则沿用' : '输入授权码'}
+                  className="px-3 py-2 rounded-lg bg-light-surface-container-low border border-light-outline-variant/40 font-body text-body-sm text-light-on-surface focus:outline-none focus:ring-2 focus:ring-light-primary"
+                />
+              </div>
+            </div>
+          )}
+
+          {lastSyncInfo && (
+            <p className="font-mono text-mono-sm text-light-on-surface-variant">{lastSyncInfo}</p>
+          )}
+
+          {cardDavError && (
+            <div className="px-3.5 py-2.5 rounded-lg bg-light-error-container text-light-on-error-container font-body text-body-sm">
+              {cardDavError}
+            </div>
+          )}
+
+          {cardDavSuccess && (
+            <div className="px-3.5 py-2.5 rounded-lg bg-light-secondary-container text-light-on-secondary-container font-body text-body-sm">
+              {cardDavSuccess}
+            </div>
+          )}
+        </form>
       </ResponsiveFormSheet>
     </div>
   );
