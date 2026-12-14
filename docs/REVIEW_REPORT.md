@@ -4,9 +4,11 @@
 
 - **验收模式**：模式 B（架构师 + Bug 猎人双视角验收）
 - **审查日期**：2026-12-14
-- **审查对象**：`f8a3bfc` — `feat(mobile): adapt UI and shortcuts for mobile native platform`（4 files changed, +111 / -78）
-- **改动文件**：`src/views/AccountSettingsView.tsx`、`src/views/SystemSettingsView.tsx`、`src/views/MainInboxView.tsx`、`src/views/ComposeView.tsx`
-- **验收结论**：`**[PASS]**`（一次通过！前后端编译与 TypeScript 类型检查全绿；全仓库 10 处 Android 移动端桌面冗余项已 100% 精准清理，桌面端零回归，底层偏好字段与 `.linenbackup` 跨端迁移完整无损）
+- **审查对象**：`9b26095` + `5ba6fe0`（8 files changed, +1,015 / -62）
+  - `9b26095` — `feat: enhance mobile navigation and inbox view layout`
+  - `5ba6fe0` — `feat: improve mobile layout and navigation for views`
+- **改动文件**：`src/App.tsx`、`src/components/AccountSwitcher.tsx`、`src/components/MailFolderStrip.tsx`、`src/views/MainInboxView.tsx`、`src/views/ContactsView.tsx`、`src/views/DraftsView.tsx`、`src/views/SystemSettingsView.tsx`、`src/views/AccountSettingsView.tsx`
+- **验收结论**：`**[REJECT]**`（整体质量极高、前后端编译全绿、四 Tab 44px 顶栏高度与视觉大一统非常惊艳，但发现 **1 处 Android 全面屏状态栏安全区丢失 Bug**，需 1 行快速修复后复验）
 
 ---
 
@@ -15,31 +17,30 @@
 | 检查项 | 执行环境 / 命令 | 结果 | 实测数据 |
 | --- | --- | --- | --- |
 | 前端 TypeScript 类型检查 | Node `v22.21.1` / `npx tsc --noEmit` | **PASS** | 退出码 `0`，0 错误 |
-| 前端生产构建 | Node `v22.21.1` / `npm run build` | **PASS** | 退出码 `0`，Vite built in `341ms`（`index-TCZQRjxt.js` `1,047.05 kB`） |
-| Rust 后端编译检查 | `cargo check --manifest-path src-tauri/Cargo.toml` | **PASS** | 退出码 `0`，耗时 `1.36s`（纯前端改动，Rust 零变动） |
+| 前端生产构建 | Node `v22.21.1` / `npm run build` | **PASS** | 退出码 `0`，Vite built in `797ms`（`index-Cgl59cQE.js` `1,072.09 kB`） |
+| Rust 后端编译检查 | `cargo check --manifest-path src-tauri/Cargo.toml` | **PASS** | 退出码 `0`，耗时 `11.61s`（纯前端改动，Rust 零变动） |
 
 ---
 
-## 二、架构红线与 10 项清查逐条核验
+## 二、问题分级清单（按严重度排序）
 
-### 1. 架构红线（Architect 视角）
-- **红线 1（凭证与跨端配置无损）**：**PASS** — 纯 UI 条件渲染与事件守卫，未修改任何 SQLite 表结构或后端存储逻辑；`profile.enableShortcuts`、`systemSettings.minimizeToTray`、`systemSettings.syncFrequency`（保持 `'实时推送'` 底层枚举值）在 Android 端修改同页其他设置时原值完整保留，`.linenbackup` Windows ↔ Android 双向迁移零丢失。
-- **红线 2（桌面端与浏览器预览零回归）**：**PASS** — 全部 10 处均统一基于 `mailService.isMobileNative()`（`isTauriRuntime() && isMobileUserAgent()`），桌面客户端与桌面浏览器预览态 100% 保持原貌。
+### 1. `[严重/闪退级]`
+- 无。
 
-### 2. 10 处 Android 移动端精简核验（QA 排雷视角）
-1. **`AccountSettingsView.tsx` — 单键快捷键与分组名**：**PASS** — `isMobileNative` 下连同对应分割线一并隐藏「启用单键快捷键」（无双分割线），左侧锚点与卡片标题同步改为「阅读与免打扰偏好」。
-2. **`AccountSettingsView.tsx` — 安全区运行环境文案**：**PASS** — Android 端精简为「运行环境：素笺 Android 客户端（本地 SQLite 加密存储）」，不再暴露便携模式与冗长沙盒路径。
-3. **`SystemSettingsView.tsx` — 最小化到系统托盘开关**：**PASS** — `isMobileNative` 下连同配套分割线一并隐藏（无双分割线）。
-4. **`SystemSettingsView.tsx` — 收件同步频率**：**PASS** — Android 端副标题改为移动端专属说明，`'实时推送'` 按钮文案映射为「切回前台自动」，底层枚举值保持兼容。
-5. **`SystemSettingsView.tsx` — 个人标签区**：**PASS** — Android 端隐藏 `键 1`–`键 9` 徽章，副标题去掉右键菜单与数字键描述。
-6. **`SystemSettingsView.tsx` — 软件更新与关于**：**PASS** — Android 端去掉 `portable.flag` 便携版说明，改为 APK SHA-256 校验与一键覆盖安装描述。
-7. **`MainInboxView.tsx` — 全局单键键盘监听**：**PASS** — `useEffect` 首行已加入 `|| isMobileNative` 并同步更新依赖数组，Android 端彻底跳过监听。
-8. **`MainInboxView.tsx` — 快速回复框 placeholder**：**PASS** — Android 端显示「输入回复内容...」，去掉 `Ctrl/⌘ + Enter` 快捷键提示。
-9. **`MainInboxView.tsx` — 横屏/平板底栏图例与标签弹层角标**：**PASS** — 隐藏 `J/K · E · R` 键盘图例（右侧同步按钮以 `ml-auto` 保留右对齐）及标签弹层的「快捷键 1–9」与数字角标。
-10. **`ComposeView.tsx` — 桌面 OS 拖拽监听与提示**：**PASS** — `useEffect` 跳过移动端挂载 `subscribeDragDrop`，并隐藏「支持从外部直接拖入文件」文案，保留「添加附件」按钮。
+### 2. `[逻辑/体验级]`（需修复）
+- **`src/App.tsx:1913-1928` — 有新版本提示时，「系统设置」页在 Android 全面屏上会丢失顶部安全区，导致顶栏与手机系统状态栏重叠**
+  - **根因**：对比 `account` 路由（`App.tsx:1837-1846` 顶部渲染了带 `env(safe-area-inset-top)` 的 `<UpdateNoticeBanner>`，因此传 `hasTopBanner={Boolean(showUpdateBanner && availableUpdate)}` 正确），而 `system-settings` 路由（`App.tsx:1913-1929`）顶部**并未渲染 `<UpdateNoticeBanner>`**（因为设置页自身已有软件更新区块），此时却传入了 `hasTopBanner={Boolean(showUpdateBanner && availableUpdate)}`！
+  - **后果**：一旦检测到新版本（`showUpdateBanner === true`），`SystemSettingsView.tsx:1239` 会走 `pt-1` 跳过 `env(safe-area-inset-top)`，导致 Android 刘海/挖孔屏下「系统设置」顶栏直接贴进系统状态栏区域，同时与其余 3 个 Tab 顶部基线错位。
+  - **修复方案**：在 `src/App.tsx:1928` 将 `hasTopBanner` 改为 `hasTopBanner={false}`（或移除该 prop 传参，让 `SystemSettingsView` 默认保留顶部安全区）；若希望在系统设置页也展示横幅则应渲染横幅（但系统设置页本身就有更新卡片，不展示横幅、`hasTopBanner={false}` 才是最佳实践）。
+
+### 3. `[架构建议]`（可选顺手优化）
+- **`src/views/MainInboxView.tsx:3891` & `src/views/DraftsView.tsx:665`**：移动端右下角悬浮写信按钮（FAB）的显示条件建议顺手增加 `&& !mobileSearchOpen`，避免用户点开搜索栏弹出手机软键盘时，悬浮按钮被键盘顶起或遮挡搜索结果列表。
 
 ---
 
-## 三、轻微优化备注（非阻断）
+## 三、已通过的架构红线与核心验收项
 
-- 无阻断项，本次迭代的 4 个核心需求（移除稍后提醒 + 配置一键加密备份与恢复 + AI 模型编辑删除 + Android 全量去桌面冗余）均已全部验收 `[PASS]`，可直接准备发版！
+- **四 Tab 视觉与高度大一统**：**PASS** — 邮件、联系人、草稿箱、设置、账户五大视图移动端（`< md`）已全部统一为 `h-11 px-0.5` 无厚白浮卡暖白通栏、`20px` 主色图标 + `font-headline text-title-lg` 标题；老式厚白 `AppHeader` 在 `< md` 已全面退场。
+- **收件箱五层变两层 + 统一抽屉**：**PASS** — 合并原账户条、文件夹条与重复大标题，顶部压缩至 ~86px，`AccountSwitcher` 新增 `variant="inline"` 无裁剪融入 `MailFolderStrip` 底部抽屉，单账户自动不渲染冗余账户区。
+- **Android 物理返回键优先级**：**PASS** — `MainInboxView`、`ContactsView`、`DraftsView` 的原地搜索均精准限定 `!mobileDetailOpen && (mobileSearchOpen || isSearching)`，不与详情页返回冲突。
+- **桌面端（`>= md`）零回归**：**PASS** — 桌面端 `<AppHeader>`、左侧文件夹边栏、独立 `<AccountSwitcher>`、`<h1>` 大标题与卡片间距均完整保留。
