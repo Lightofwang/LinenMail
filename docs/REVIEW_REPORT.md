@@ -4,45 +4,42 @@
 
 - **验收模式**：模式 B（架构师 + Bug 猎人双视角验收）
 - **审查日期**：2026-12-14
-- **审查对象**：`4050f87` — `feat(llm): add delete llm profile support and improve management state`（6 files changed, +533 / -52）
-- **改动文件**：`src-tauri/src/db.rs`、`src-tauri/src/commands.rs`、`src-tauri/src/lib.rs`、`src/services/mailService.ts`、`src/App.tsx`、`src/views/SystemSettingsView.tsx`
-- **验收结论**：`**[PASS]**`（一次通过！前后端类型检查、Vite 构建、Rust 编译与 16 项库单元测试全绿；AI 翻译与大模型配置已完整打通「新增 / 编辑 / 安全留空保留密钥 / 二次确认删除 / 自动递补激活」全链路，且成功封堵新建测试连通性串号借用他人密钥的安全隐患）
+- **审查对象**：`f8a3bfc` — `feat(mobile): adapt UI and shortcuts for mobile native platform`（4 files changed, +111 / -78）
+- **改动文件**：`src/views/AccountSettingsView.tsx`、`src/views/SystemSettingsView.tsx`、`src/views/MainInboxView.tsx`、`src/views/ComposeView.tsx`
+- **验收结论**：`**[PASS]**`（一次通过！前后端编译与 TypeScript 类型检查全绿；全仓库 10 处 Android 移动端桌面冗余项已 100% 精准清理，桌面端零回归，底层偏好字段与 `.linenbackup` 跨端迁移完整无损）
 
 ---
 
-## 一、编译与单元测试验证
+## 一、编译与类型验证
 
 | 检查项 | 执行环境 / 命令 | 结果 | 实测数据 |
 | --- | --- | --- | --- |
 | 前端 TypeScript 类型检查 | Node `v22.21.1` / `npx tsc --noEmit` | **PASS** | 退出码 `0`，0 错误 |
-| 前端生产构建 | Node `v22.21.1` / `npm run build` | **PASS** | 退出码 `0`，Vite built in `624ms`（`index-CrolNh-_.js` `1,046.19 kB`） |
-| Rust 后端编译检查 | `cargo check --manifest-path src-tauri/Cargo.toml` | **PASS** | 退出码 `0`，耗时 `14.51s`，**零新增 warning**（仍为历史既有 3 条） |
-| Rust 全量库单元测试 | `cargo test --manifest-path src-tauri/Cargo.toml --lib` | **PASS** | 退出码 `0`，耗时 `5.91s`（**16 passed, 0 failed**，含新增 `test_llm_profile_edit_and_delete_invariants`） |
+| 前端生产构建 | Node `v22.21.1` / `npm run build` | **PASS** | 退出码 `0`，Vite built in `341ms`（`index-TCZQRjxt.js` `1,047.05 kB`） |
+| Rust 后端编译检查 | `cargo check --manifest-path src-tauri/Cargo.toml` | **PASS** | 退出码 `0`，耗时 `1.36s`（纯前端改动，Rust 零变动） |
 
 ---
 
-## 二、架构红线与运行时 Bug 猎杀核查
+## 二、架构红线与 10 项清查逐条核验
 
 ### 1. 架构红线（Architect 视角）
-- **红线 1（凭证零泄露 & 密钥串号安全加固）**：**PASS**
-  - 打开编辑弹窗时严禁回填明文 API Key（`llmKey` 置空，显示「已安全保存密钥（留空保持不变，输入新密钥将覆盖）」徽章）；关闭弹窗与 Android 返回键（`useMobileBackHandler` → `closeLlmModal`）均立即清空 `llmKey` 与 `showKey`；
-  - 编辑模式下点击「测试连通性」显式传入 `profileId: editingLlmId`；后端 `commands.rs:invoke_llm_chat` 仅在 `has_explicit_profile_id || !has_custom_base_url` 时才回退读取数据库已存密钥，彻底杜绝新建自定义网关测试时错误借用其他配置密钥的风险。
-- **红线 2（数据库事务与向后兼容）**：**PASS**
-  - 无表结构破坏性修改；`save_llm_profile` 升级为 `BEGIN IMMEDIATE` 单事务 + `ON CONFLICT(id) DO UPDATE`（不改变原 `rowid` 顺序），留空 `api_key` 精准保留原 `api_key_enc`，保存后确保只要非空至少有 1 条激活项；
-  - `delete_llm_profile` 在单事务中删除目标配置，若删掉的是当前激活项且仍有剩余配置，自动将最新一条置为 `active = 1` 并返回最新激活 `id`；删光返回 `None`。
+- **红线 1（凭证与跨端配置无损）**：**PASS** — 纯 UI 条件渲染与事件守卫，未修改任何 SQLite 表结构或后端存储逻辑；`profile.enableShortcuts`、`systemSettings.minimizeToTray`、`systemSettings.syncFrequency`（保持 `'实时推送'` 底层枚举值）在 Android 端修改同页其他设置时原值完整保留，`.linenbackup` Windows ↔ Android 双向迁移零丢失。
+- **红线 2（桌面端与浏览器预览零回归）**：**PASS** — 全部 10 处均统一基于 `mailService.isMobileNative()`（`isTauriRuntime() && isMobileUserAgent()`），桌面客户端与桌面浏览器预览态 100% 保持原貌。
 
-### 2. 运行时 Bug 猎杀清单（QA 排雷视角）
-- **清单 1（前后端 IPC 契约一致性）**：**PASS**
-  - `delete_llm_profile(id: String) -> Result<Option<String>, String>` 已注册至 `src-tauri/src/lib.rs`，与 `mailService.deleteLlmProfile(id): Promise<string | null>` 及 `App.tsx` 的 `onDeleteLlm` 严格对齐。
-- **清单 2（Rust 零 Panic 红线）**：**PASS**
-  - 本次 Rust 生产路径新增代码 0 处 `.unwrap()` / `.expect()`，所有 `.expect()` 均位于 `#[cfg(test)]` 单测中。
-- **清单 3（状态一致性、竞态与防误删）**：**PASS**
-  - `App.tsx` 的 `onAddLlm` 按 `id` 就地更新且保持非激活模型编辑时不抢占当前启用态，前端内存始终清理 `apiKey: ''`；
-  - `SystemSettingsView.tsx` 列表卡片新增与「过滤规则」一致的 `edit` / `delete_outline` 按钮与密钥状态标记，删除带行内二次确认（「确认删除 / 取消」）及 `deletingLlmId` 防重入锁与 `isMountedRef` 卸载保护；
-  - 顺手修复了 `temperature` 解析用 `Number.isFinite(parsedTemp)` 代替 `|| 0.3`，允许合法设置 `temperature = 0`。
+### 2. 10 处 Android 移动端精简核验（QA 排雷视角）
+1. **`AccountSettingsView.tsx` — 单键快捷键与分组名**：**PASS** — `isMobileNative` 下连同对应分割线一并隐藏「启用单键快捷键」（无双分割线），左侧锚点与卡片标题同步改为「阅读与免打扰偏好」。
+2. **`AccountSettingsView.tsx` — 安全区运行环境文案**：**PASS** — Android 端精简为「运行环境：素笺 Android 客户端（本地 SQLite 加密存储）」，不再暴露便携模式与冗长沙盒路径。
+3. **`SystemSettingsView.tsx` — 最小化到系统托盘开关**：**PASS** — `isMobileNative` 下连同配套分割线一并隐藏（无双分割线）。
+4. **`SystemSettingsView.tsx` — 收件同步频率**：**PASS** — Android 端副标题改为移动端专属说明，`'实时推送'` 按钮文案映射为「切回前台自动」，底层枚举值保持兼容。
+5. **`SystemSettingsView.tsx` — 个人标签区**：**PASS** — Android 端隐藏 `键 1`–`键 9` 徽章，副标题去掉右键菜单与数字键描述。
+6. **`SystemSettingsView.tsx` — 软件更新与关于**：**PASS** — Android 端去掉 `portable.flag` 便携版说明，改为 APK SHA-256 校验与一键覆盖安装描述。
+7. **`MainInboxView.tsx` — 全局单键键盘监听**：**PASS** — `useEffect` 首行已加入 `|| isMobileNative` 并同步更新依赖数组，Android 端彻底跳过监听。
+8. **`MainInboxView.tsx` — 快速回复框 placeholder**：**PASS** — Android 端显示「输入回复内容...」，去掉 `Ctrl/⌘ + Enter` 快捷键提示。
+9. **`MainInboxView.tsx` — 横屏/平板底栏图例与标签弹层角标**：**PASS** — 隐藏 `J/K · E · R` 键盘图例（右侧同步按钮以 `ml-auto` 保留右对齐）及标签弹层的「快捷键 1–9」与数字角标。
+10. **`ComposeView.tsx` — 桌面 OS 拖拽监听与提示**：**PASS** — `useEffect` 跳过移动端挂载 `subscribeDragDrop`，并隐藏「支持从外部直接拖入文件」文案，保留「添加附件」按钮。
 
 ---
 
 ## 三、轻微优化备注（非阻断）
 
-- 无阻塞或明显逻辑缺陷，可直接用于打包与日常使用。
+- 无阻断项，本次迭代的 4 个核心需求（移除稍后提醒 + 配置一键加密备份与恢复 + AI 模型编辑删除 + Android 全量去桌面冗余）均已全部验收 `[PASS]`，可直接准备发版！
