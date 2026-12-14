@@ -1683,3 +1683,140 @@ LinenMail 当前存在 **Windows NSIS 安装版**、**Windows 便携版 (`portab
 
 ### 5. 给施工 AI 的可直接复制指令
 > 请严格参照本规格书及仓库根目录 `GEMINI.md` 施工，完整 Prompt 见本次架构师对话输出《AI Studio 施工专用 Prompt》。
+
+
+---
+
+## 功能规格书：写信支持 Ctrl+V 粘贴截图（内联 `cid:` 图片）与极简所见即所得排版 (Compose Inline CID Images & Minimal Rich Editor Spec)
+
+> **制定日期**：2026-12-14
+> **架构基线**：`55f8687`（v1.1.4+）
+> **目标**：将写信页从「纯 `<textarea>` + 原始 Markdown 符号发纯文本」全面升级为 **零重型第三方依赖的轻量所见即所得（WYSIWYG）极简编辑器**：
+> 1. 支持 **PC 端 `Ctrl+V` / `Cmd+V` 直接粘贴截图**（含微信/QQ/Snipaste/Win+Shift+S 等剪贴板图片）与 **全端（PC + Android）点击工具栏「插入图片」**，自动压缩防超限并以标准 RFC 2387/2392 **内联 `cid:` 图片**（`multipart/related` + `Content-Disposition: inline` + `Content-ID`）发出，在 QQ、163、企业微信、Gmail、Outlook、Apple Mail 中直接内联呈现、不污染附件栏；
+> 2. 支持 **极简所见即所得排版**（加粗 `Ctrl+B`、斜体 `Ctrl+I`、无序列表、引用块、插入安全链接、插入图片、清除格式），发信自动生成「纯文本 + 内联样式 HTML」双轨 `multipart/alternative` 邮件；
+> 3. 全链路打通 **草稿箱保存/续编、定时发送、已发送本地图文回显、AI 一键美化不吞截图**，且数据库升级 100% 向后兼容。
+
+---
+
+### 1. 数据模型与 SQLite 幂等迁移（全链路向后兼容）
+
+#### 1.1 前后端统一数据模型（`src-tauri/src/models.rs` + `src/types/mail.ts`）
+- 新增内联图片结构体 `InlineImageAttachment`（Rust `#[serde(rename_all = "camelCase")]`）：
+  - `cid: String`（唯一 Content-ID，**不含尖括号**，格式如 `img-1734160000000-ab12@linenmail.local`）
+  - `name: String`（如 `screenshot-1.png`）
+  - `mime_type: String`（仅允许 `image/png`、`image/jpeg`、`image/webp`、`image/gif`）
+  - `size_bytes: i64`
+  - `content_base64: String`（纯 Base64 载荷，不含 `data:...;base64,` 前缀）
+- 在以下 3 个既有结构中追加可选/默认字段（老客户端、快速回复纯文本场景零破坏）：
+  1. `SendEmailPayload`：`body_html: Option<String>`、`#[serde(default)] inline_images: Vec<InlineImageAttachment>`
+  2. `DraftItem`：`body_html: Option<String>`、`#[serde(default)] inline_images: Vec<InlineImageAttachment>`
+  3. `ScheduledEmailItem`：`body_html: Option<String>`、`#[serde(default)] inline_images: Vec<InlineImageAttachment>`
+  4. 前端 `ComposePrefill`（`src/types/mail.ts`）：补充 `bodyHtml?: string | null`、`inlineImages?: InlineImageAttachment[]`。
+
+#### 1.2 SQLite 幂等迁移（`src-tauri/src/db.rs`）
+- 在 `run_migrations()` 末尾追加 4 条幂等 `ALTER TABLE`（绝不破坏已有 `linenmail.db` 数据）：
+  ```sql
+  ALTER TABLE drafts ADD COLUMN body_html TEXT;
+  ALTER TABLE drafts ADD COLUMN inline_images_json TEXT NOT NULL DEFAULT '[]';
+  ALTER TABLE scheduled_emails ADD COLUMN body_html TEXT;
+  ALTER TABLE scheduled_emails ADD COLUMN inline_images_json TEXT NOT NULL DEFAULT '[]';
+  ```
+- 同步更新 `save_draft`、`list_drafts`、`save_scheduled_email`、`list_scheduled_emails`（查询时用 `COALESCE(inline_images_json, '[]')`），以及 `src-tauri/src/lib.rs:415` 后台定时发送调度器构造 `SendEmailPayload` 时透传 `body_html` 与 `inline_images`。
+
+---
+
+### 2. Rust SMTP MIME 标准构造与「已发送」本地回显（`src-tauri/src/mail_protocol.rs`）
+
+#### 2.1 标准 3 层嵌套 MIME 树（零新增 Cargo crate，直接复用 `lettre 0.11`）
+在 `send_email_blocking` 中抽取纯函数 `build_outgoing_mime_message(...)` 便于单元测试，严格按场景构造：
+1. **安全与体量校验**：
+   - 校验每张内联图片 `mime_type` 仅允许 `image/png` / `image/jpeg` / `image/webp` / `image/gif`；
+   - 校验 `cid` 仅含安全字符（`[A-Za-z0-9._@-]`，不含 `< > \r \n` 防邮件头注入）；
+   - 单张内联图解码后上限 `2 MB`，整封邮件所有内联图总上限 `6 MB`（超限返回清晰中文提示，不崩溃、零 `.unwrap()`）；
+   - 仅打包在 `body_html` 中实际被引用的 `cid:` 图片（忽略已被用户删掉的孤儿项）。
+2. **4 种 MIME 组合分支**：
+   - **纯文本（无 `body_html` 且无有效 `inline_images`）**：完全保持原逻辑（无普通附件发 `SinglePart::plain`，有普通附件发 `MultiPart::mixed`）。
+   - **有 `body_html`、无内联图、无普通附件**：
+     `MultiPart::alternative().singlepart(SinglePart::plain(plain)).singlepart(SinglePart::html(html_doc))`
+   - **有 `body_html`、无内联图、有普通附件**：
+     `MultiPart::mixed().multipart(alt).singlepart(Attachment::new(name).body(bytes, ct))...`
+   - **有 `body_html` + 有内联图**（核心标准 RFC 2387）：
+     - 先构造 `alt = MultiPart::alternative().singlepart(SinglePart::plain(plain)).singlepart(SinglePart::html(html_doc))`；
+     - 再构造 `related = MultiPart::related().multipart(alt)`，遍历有效内联图使用 `lettre::message::Attachment::new_inline(cid.clone()).body(bytes, content_type)` 挂载为内联分部（注意传入 `new_inline` 的 `cid` 不含尖括号，`lettre` 自动生成 `Content-ID: <cid>` 与 `Content-Disposition: inline`）；
+     - 若无普通附件 → 直接 `.multipart(related)`；
+     - 若同时有普通附件 → 最外层套 `MultiPart::mixed().multipart(related).singlepart(Attachment::new(name).body(bytes, ct))...`！
+3. **强制 Rust 单元测试（`mail_protocol.rs` `#[cfg(test)]`）**：
+   - 验证「纯文本+内联图+普通附件」生成的原始 MIME 字节流（`msg.formatted()`）同时包含：`multipart/mixed`、`multipart/related`、`multipart/alternative`、`Content-Disposition: inline`、`Content-ID: <img-...>`、`src="cid:img-..."` 以及普通附件的 `Content-Disposition: attachment`；
+   - 验证非法 MIME / 超限体积 / 头注入字符被优雅拒绝（零 panic）。
+
+#### 2.2 「已发送」本地图文回显（`mail_protocol.rs`）
+- 发信入库 `emails` 表时，若 `payload.body_html` 非空，将 HTML 中匹配的 `src="cid:<cid>"` 替换为安全的 `data:<mime>;base64,<b64>` 存入 `mail.body_html = Some(local_render_html)`（替代原来写死的 `body_html: None`），确保在「已发送」文件夹点开刚发出的邮件立刻完美看到截图与排版！
+
+---
+
+### 3. 前端极简所见即所得编辑器与防踩坑工具（零新增 npm 依赖）
+
+#### 3.1 新建纯工具模块 `src/utils/composeRichText.ts`
+统一封装以下纯函数（绝不依赖外部富文本库）：
+1. **图片压缩与规范化 `compressInlineImageFile(file: File, currentTotalBytes: number)`**：
+   - 仅接受 `image/png`、`image/jpeg`、`image/webp`、`image/gif`；
+   - 动图 `image/gif` 若 `<= 2 MB` 保留原二进制不破帧；
+   - 静态截图/大图（尤其是 4K 屏幕 PNG 截图）：通过离屏 `<canvas>` 等比限制最大宽/高 `1600px`；若原图大于 `800 KB` 或导出 PNG 仍大于 `1.2 MB`，自动转为高质量 JPEG（`quality = 0.86` 渐进回退至 `0.72`，白底填充防透明变黑）；
+   - 严格守卫单图 `<= 2 MB`、整封内联图总计 `<= 6 MB`，超限时抛出友好中文提示（例如「图片总大小超过 6 MB，建议改用附件发送」）；
+   - 生成 RFC 合规 `cid`（`img-${Date.now()}-${rand}@linenmail.local`）并返回 `InlineImageAttachment`。
+2. **严格白名单 HTML 清洗与序列化**：
+   - **编辑态 HTML ↔ 发送态 HTML 互转**：
+     - 编辑态 `<img data-cid="..." src="data:image/...;base64,...">`（立即可见、可拖动光标定位、可按 Backspace/Delete 删除）；
+     - 发送态自动提取当前 DOM 中仍存活的 `data-cid` 列表（**自动剔除用户已在正文中删除的孤儿截图，绝不误发！**），将 `<img data-cid="xxx" src="data:...">` 转为 `<img src="cid:xxx" alt="图片" style="max-width:100%;height:auto;border-radius:8px;margin:8px 0;display:block;">`；
+     - 仅放行安全语义标签白名单：`p`、`div`、`br`、`strong`/`b`、`em`/`i`、`u`、`ul`、`ol`、`li`、`blockquote`、`a`（强制 `href` 仅允许 `https://`、`http://`、`mailto:`，加 `target="_blank" rel="noopener noreferrer"`）、`img`（仅允许受控 `cid:` 或受控 `data:image/`）；
+     - 彻底剥离 `<script>`、`<style>`、`<iframe>`、所有 `on*` 事件属性与网页复制带来的脏 class/背景色；
+     - 为发出邮件的 `blockquote`、`a`、`ul/ol`、`p` 附加克制的素笺风格**内联 `style`**（不依赖任何 Tailwind class，确保对方在 QQ/Outlook/Gmail 打开美观一致！），并在发信时若开启落款签名，同步将签名 HTML 区块以虚线优雅拼接到邮件 HTML 底部。
+3. **纯文本精确提取 `extractPlainTextFromEditorHtml(html: string)`**：
+   - 供 `text/plain` 备用分部、字数统计 `charCount`、以及摘要生成使用（保留换行、`- ` 列表、`> ` 引用，图片记为 `[图片]`）。
+4. **AI 一键美化护图协议 `serializeHtmlForAiPolish` / `restoreInlineImagesAfterAiPolish`**：
+   - 正文含内联截图时，发给 AI 润色前将每张 `<img data-cid="X">` 替换为独立锚点 `[[IMG:X]]`；
+   - AI 返回润色正文后，将文本转干净段落并将 `[[IMG:X]]` 精准还原回原内联图片；若 AI 遗漏了某张锚点，自动将该图安全追加到正文末尾，**100% 杜绝 AI 润色吞图**；点击「还原原文」同时完整恢复润色前的 `bodyHtml` 与 `inlineImages`！
+
+#### 3.2 升级写信画布与工具栏（`src/views/ComposeView.tsx`）
+1. **极简排版工具栏**（所有按钮必须加 `onMouseDown={(e) => e.preventDefault()}` 保住编辑区选区焦点！）：
+   - 保留并升级原有按钮为真所见即所得排版：**加粗**（`Ctrl/Cmd+B`）、**斜体**（`Ctrl/Cmd+I`）、**无序列表**、**引用块**、**插入链接**（点击展开轻量内联输入条填链接地址与文字，不弹丑陋原生 `window.prompt`！）、新增 **插入图片按钮（`image` 图标，PC/Android 通用，触发 `<input type="file" accept="image/*" multiple>`）**、新增 **清除格式按钮（`format_clear`）**；
+   - 移动端（`< md`）工具栏支持单行平滑横向滚动（`overflow-x-auto linen-scroll-x`）不折行撑占高度，触摸按钮加 `linen-touch-compact`。
+2. **所见即所得正文画布（`<div contentEditable>`）**：
+   - 监听 `onPaste`：
+     - 若剪贴板包含图片项（`clipboardData.items` 中有 `type.startsWith('image/')`，或 `clipboardData.files` 含图片）：`e.preventDefault()` → 压缩并插入内联截图，顶部状态条即时反馈（如「已粘贴内联截图（248 KB）」）；
+     - 若剪贴板仅为富文本/文字：`e.preventDefault()` → 以干净纯文本（保留换行）插入光标位置，彻底杜绝网页脏样式污染；
+   - 监听 `onKeyDown`：支持 `Ctrl/Cmd + B` 加粗、`Ctrl/Cmd + I` 斜体、`Ctrl/Cmd + Enter` 快捷发送；
+   - 支持点击编辑器内图片显示轻微选中高亮框 + 悬浮/快捷键删除提示（直接按 `Backspace` / `Delete` 或点小删除角标移除）；
+   - 回复邮件预填（含 `\n\n---------- ` 原文引用）时，自动将纯文本转为干净段落并把光标定位在引用上方顶部；
+   - 草稿续编（`prefill.bodyHtml` + `prefill.inlineImages`）时，自动把 `cid:` 还原为编辑态预览 `data:` URL 完整呈现！
+   - 若用户编辑时仅输入纯文本、未做任何富文本排版且未插内联图：发送时可仍按纯文本（或干净极简 HTML），快速回复（`MainInboxView.tsx`）保持轻量纯文本完全零回归！
+3. **草稿箱预览与续编（`src/views/DraftsView.tsx` + `src/App.tsx`）**：
+   - `App.tsx` 透传 `bodyHtml`、`inlineImages` 到 `onSendEmail`、`onSaveDraft`、`onScheduleEmail`、`openCompose`；
+   - Web 预览态写入 `localStorage` 时，对 `drafts` 中的 `inlineImages` 做安全 `try/catch`（或跳过超大 base64 持久化），防止浏览器报 `QuotaExceededError`；
+   - `DraftsView.tsx` 展示草稿正文时若含 `bodyHtml` 则内联还原 `cid:` 后通过 `EmailBodyRenderer`（或安全渲染）展示图文效果，点击「继续编辑」完整带回 `bodyHtml` 与 `inlineImages`。
+
+---
+
+### 4. QA 排雷与验收清单
+1. **PC `Ctrl+V` 粘贴截图**：用系统截图工具（`Win+Shift+S` / 微信 / QQ / Snipaste）截一张图，在写信正文直接 `Ctrl+V` → 正文光标处立刻看到圆角截图，状态提示压缩后大小；连续粘贴多张图正常换行排列。
+2. **删除正文截图不发孤儿图**：贴 2 张图后删掉第 1 张再发送 → 发出的 MIME 中仅含第 2 张 `cid:` 图片，绝不附带已删掉的第 1 张。
+3. **普通附件 + 内联截图混发**：同时贴 1 张截图 + 添加 1 个 PDF 附件 → MIME 为 `multipart/mixed` → `multipart/related`（含 `alternative` + `inline` 图）+ `attachment` PDF；收件端正文直接显示截图，附件栏只显示 PDF！
+4. **AI 一键美化不吞截图**：正文含文字 + 截图 → 点「AI 一键美化」→ 文字润色完成且截图 100% 保留；点「还原原文」图文一并还原。
+5. **草稿 & 定时发送 & 已发送回显**：含截图存草稿重开完整恢复；发信后在「已发送」点开直接可见排版与截图；老库升级零数据丢失。
+6. **安全与跨端**：网页粘贴脏 HTML 自动洗净防 XSS；链接仅允许 `http/https/mailto`；Android 端点击「插入图片」可从相册选图内联插入；Rust 生产路径零 `.unwrap()` / `.expect()`，`cargo test --lib`、`npx tsc --noEmit`、`npm run build` 全部通过。
+
+---
+
+### 5. 改动文件范围
+- `src-tauri/src/models.rs`（新增 `InlineImageAttachment`，扩展 `SendEmailPayload` / `DraftItem` / `ScheduledEmailItem`）
+- `src-tauri/src/db.rs`（`drafts` 与 `scheduled_emails` 幂等 `ALTER TABLE` 迁移及读写同步）
+- `src-tauri/src/mail_protocol.rs`（标准 RFC `multipart/mixed` + `multipart/related` + `multipart/alternative` + `Attachment::new_inline` MIME 构造、「已发送」本地图文 `body_html` 回显、以及 MIME 构造单元测试）
+- `src-tauri/src/lib.rs`（定时发送后台任务构造 `SendEmailPayload` 透传 `body_html` 与 `inline_images`）
+- `src/types/mail.ts`（同步新增 `InlineImageAttachment` 与可选字段）
+- `src/utils/composeRichText.ts`（新建：零依赖截图压缩、白名单 HTML 清洗与内联样式转换、`cid:` 双向替换、纯文本提取、AI 润色护图协议）
+- `src/views/ComposeView.tsx`（升级为所见即所得极简编辑器 + `Ctrl+V` 截图粘贴 + 插入图片/内联链接输入条 + AI 护图）
+- `src/views/DraftsView.tsx`（草稿详情支持内联图文预览与完整续编）
+- `src/App.tsx`（透传 `bodyHtml` / `inlineImages` 及 Web 预览 `localStorage` 溢出兜底）
+
+### 6. 给施工 AI 的可直接复制指令
+> 请严格参照本规格书及仓库根目录 `GEMINI.md` 施工，完整 Prompt 见本次架构师对话输出《AI Studio 施工专用 Prompt》。
