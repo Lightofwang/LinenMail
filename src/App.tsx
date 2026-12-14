@@ -1925,7 +1925,7 @@ export default function App() {
           quietNightMode={profile.quietNightMode}
           initialSection={settingsInitialSection}
           onInitialSectionConsumed={() => setSettingsInitialSection(null)}
-          hasTopBanner={Boolean(showUpdateBanner && availableUpdate)}
+          hasTopBanner={false}
           initialUpdateResult={availableUpdate}
           lastUpdateCheckAt={lastUpdateCheckAt}
           onUpdateResultChange={(res, checkedAt) => {

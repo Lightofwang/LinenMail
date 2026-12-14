@@ -662,7 +662,7 @@ export const DraftsView: React.FC<DraftsViewProps> = ({
       </article>
 
       {/* Mobile Floating Compose FAB (< md list view only) */}
-      {!mobileDetailOpen && !mobileNavOpen && (
+      {!mobileDetailOpen && !mobileNavOpen && !mobileSearchOpen && !isSearching && (
         <button
           type="button"
           onClick={onNewCompose}

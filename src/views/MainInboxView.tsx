@@ -3891,6 +3891,8 @@ export const MainInboxView: React.FC<MainInboxViewProps> = ({
       {onCompose &&
         !mobileDetailOpen &&
         !mobileNavOpen &&
+        !mobileSearchOpen &&
+        !isSearching &&
         mobileSheetId === null &&
         !emptyTrashConfirmOpen &&
         !mobileQuickReplyOpen &&
