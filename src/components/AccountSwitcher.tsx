@@ -9,6 +9,8 @@ interface AccountSwitcherProps {
   unreadByAccountId: Record<string, number>;
   onSelectAccount: (accountId: AccountScope) => void;
   onManageAccounts?: () => void;
+  variant?: 'dropdown' | 'inline';
+  onAfterSelect?: () => void;
 }
 
 export const AccountSwitcher: React.FC<AccountSwitcherProps> = ({
@@ -18,12 +20,14 @@ export const AccountSwitcher: React.FC<AccountSwitcherProps> = ({
   unreadByAccountId,
   onSelectAccount,
   onManageAccounts,
+  variant = 'dropdown',
+  onAfterSelect,
 }) => {
   const [open, setOpen] = useState(false);
   const containerRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
-    if (!open) return;
+    if (variant !== 'dropdown' || !open) return;
     const handleClickOutside = (e: MouseEvent) => {
       if (containerRef.current && !containerRef.current.contains(e.target as Node)) {
         setOpen(false);
@@ -40,7 +44,7 @@ export const AccountSwitcher: React.FC<AccountSwitcherProps> = ({
       window.removeEventListener('mousedown', handleClickOutside);
       window.removeEventListener('keydown', handleKeyDown);
     };
-  }, [open]);
+  }, [open, variant]);
 
   if (accounts.length <= 1) {
     return null;
@@ -60,7 +64,118 @@ export const AccountSwitcher: React.FC<AccountSwitcherProps> = ({
     if (nextId !== selectedAccountId) {
       onSelectAccount(nextId);
     }
+    onAfterSelect?.();
   };
+
+  if (variant === 'inline') {
+    return (
+      <div className="shrink-0 flex flex-col gap-1" role="listbox" aria-label="选择邮箱账户">
+        <div className="flex items-center justify-between px-1">
+          <span className="font-label text-label-sm font-medium text-light-on-surface-variant tracking-wide">
+            邮箱账户
+          </span>
+          {onManageAccounts && (
+            <button
+              type="button"
+              onClick={() => {
+                onAfterSelect?.();
+                onManageAccounts();
+              }}
+              className="linen-touch-compact inline-flex items-center gap-0.5 px-2 py-0.5 rounded-full text-light-primary active:bg-light-surface-container-low font-label text-label-sm cursor-pointer"
+            >
+              <span className="material-symbols-outlined text-[14px]" aria-hidden="true">
+                manage_accounts
+              </span>
+              <span>管理</span>
+            </button>
+          )}
+        </div>
+
+        <div className="flex flex-col gap-0.5 rounded-xl bg-light-surface-container-low/70 p-1 border border-light-outline-variant/20">
+          <button
+            type="button"
+            role="option"
+            aria-selected={selectedAccountId === 'all'}
+            onClick={() => handleChoose('all')}
+            className={`linen-touch-compact w-full min-h-[40px] flex items-center justify-between gap-2 px-2.5 py-1.5 rounded-lg text-left transition-colors cursor-pointer ${
+              selectedAccountId === 'all'
+                ? 'bg-light-surface-container-lowest text-light-primary shadow-[0_2px_8px_-2px_rgba(35,25,20,0.08)] ring-1 ring-light-primary/20'
+                : 'text-light-on-surface active:bg-light-surface-container'
+            }`}
+          >
+            <div className="flex items-center gap-2 min-w-0">
+              <span
+                className="inline-flex items-center justify-center w-6 h-6 rounded-md bg-light-surface-container-highest text-light-on-surface shrink-0"
+                aria-hidden="true"
+              >
+                <span className="material-symbols-outlined text-[16px]">all_inbox</span>
+              </span>
+              <span className="font-label text-label-md truncate">
+                全部邮箱 · {accounts.length} 个
+              </span>
+            </div>
+            <div className="flex items-center gap-1.5 shrink-0">
+              {totalUnreadCount > 0 && (
+                <span className="font-mono text-label-sm tabular-nums text-light-secondary">
+                  {totalUnreadCount}
+                </span>
+              )}
+              {selectedAccountId === 'all' && (
+                <span className="material-symbols-outlined text-[18px] text-light-primary" aria-hidden="true">
+                  check
+                </span>
+              )}
+            </div>
+          </button>
+
+          {accounts.map((acc) => {
+            const selected = selectedAccountId === acc.id;
+            const unread = unreadByAccountId[acc.id] || 0;
+            return (
+              <button
+                key={acc.id}
+                type="button"
+                role="option"
+                aria-selected={selected}
+                onClick={() => handleChoose(acc.id)}
+                className={`linen-touch-compact w-full min-h-[40px] flex items-center justify-between gap-2 px-2.5 py-1.5 rounded-lg text-left transition-colors cursor-pointer ${
+                  selected
+                    ? 'bg-light-surface-container-lowest text-light-primary shadow-[0_2px_8px_-2px_rgba(35,25,20,0.08)] ring-1 ring-light-primary/20'
+                    : 'text-light-on-surface active:bg-light-surface-container'
+                }`}
+              >
+                <div className="flex items-center gap-2 min-w-0">
+                  <span
+                    className={`inline-flex items-center justify-center w-6 h-6 rounded-md shrink-0 font-label text-label-sm ${
+                      selected
+                        ? 'bg-light-primary text-light-on-primary'
+                        : 'bg-light-surface-container text-light-on-surface'
+                    }`}
+                    aria-hidden="true"
+                  >
+                    {acc.badgeChar || acc.email.charAt(0).toUpperCase()}
+                  </span>
+                  <span className="font-label text-label-md truncate">{acc.email}</span>
+                </div>
+                <div className="flex items-center gap-1.5 shrink-0">
+                  {unread > 0 && (
+                    <span className="font-mono text-label-sm tabular-nums text-light-secondary">
+                      {unread}
+                    </span>
+                  )}
+                  {selected && (
+                    <span className="material-symbols-outlined text-[18px] text-light-primary" aria-hidden="true">
+                      check
+                    </span>
+                  )}
+                </div>
+              </button>
+            );
+          })}
+        </div>
+      </div>
+    );
+  }
 
   return (
     <div ref={containerRef} className="relative shrink-0">

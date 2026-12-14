@@ -2128,13 +2128,17 @@ export default function App() {
             ? `flex-1 min-h-0 w-full flex flex-col ${
                 mobileDetailOpen
                   ? `p-0 md:px-6 ${showDesktopTitleBar ? 'md:pt-1 md:pb-4' : 'md:py-4'} gap-0 md:gap-3`
-                  : `px-3 pt-[calc(0.625rem+env(safe-area-inset-top,0px))] pb-0 md:px-6 ${
+                  : activeRoute === 'inbox'
+                  ? `px-2.5 pt-[calc(0.25rem+env(safe-area-inset-top,0px))] pb-0 md:px-6 ${
                       showDesktopTitleBar ? 'md:pt-1 md:pb-4' : 'md:py-4'
-                    } gap-2.5 md:gap-3`
+                    } gap-1.5 md:gap-3`
+                  : `px-3 pt-[calc(0.5rem+env(safe-area-inset-top,0px))] pb-0 md:px-6 ${
+                      showDesktopTitleBar ? 'md:pt-1 md:pb-4' : 'md:py-4'
+                    } gap-2 md:gap-3`
               }`
             : `flex-1 w-full flex flex-col px-3 pt-[calc(0.75rem+env(safe-area-inset-top,0px))] pb-3 md:px-6 ${
                 showDesktopTitleBar ? 'md:pt-1 md:pb-4' : 'md:py-4'
-              } gap-4 md:gap-5`
+              } gap-2.5 md:gap-5`
         }
       >
       {showUpdateBanner && availableUpdate && (
@@ -2147,7 +2151,7 @@ export default function App() {
           />
         </div>
       )}
-      <div className={mobileDetailOpen ? 'hidden md:block shrink-0' : 'shrink-0'}>
+      <div className={mobileDetailOpen || activeRoute === 'inbox' ? 'hidden md:block shrink-0' : 'shrink-0'}>
         <AppHeader
           activeRoute={activeRoute}
           unreadCount={inboxUnreadCount}
@@ -2185,7 +2189,9 @@ export default function App() {
           canSyncActiveFolder={activeSystemImapFolders.length > 0}
           activeEmailId={activeEmailId}
           searchQuery={searchQuery}
+          onSearchChange={setSearchQuery}
           onClearSearch={() => setSearchQuery('')}
+          onCompose={() => openCompose(null)}
           tagFilter={tagFilter}
           activeLlm={activeLlm}
           translationTargetLang={systemSettings.translationTargetLang || 'auto'}

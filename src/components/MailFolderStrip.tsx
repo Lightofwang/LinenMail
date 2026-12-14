@@ -22,6 +22,10 @@ interface MailFolderStripProps {
   onSelectImapFolder: (folder: ImapFolderItem) => void;
   onRefreshFolders?: () => void;
   onCreateFolder?: (folderName: string) => Promise<void>;
+  mobileOpenControlled?: boolean;
+  onMobileOpenChange?: (open: boolean) => void;
+  hideMobileTriggerBar?: boolean;
+  mobileDrawerHeader?: React.ReactNode;
 }
 
 interface CoreFolderEntry {
@@ -47,6 +51,10 @@ export const MailFolderStrip: React.FC<MailFolderStripProps> = ({
   onSelectImapFolder,
   onRefreshFolders,
   onCreateFolder,
+  mobileOpenControlled,
+  onMobileOpenChange,
+  hideMobileTriggerBar = false,
+  mobileDrawerHeader,
 }) => {
   const navRef = useRef<HTMLElement>(null);
   const inputRef = useRef<HTMLInputElement>(null);
@@ -58,7 +66,7 @@ export const MailFolderStrip: React.FC<MailFolderStripProps> = ({
       return false;
     }
   });
-  const [mobileOpen, setMobileOpen] = useState(false);
+  const [mobileOpenInternal, setMobileOpenInternal] = useState(false);
   const [folderFilter, setFolderFilter] = useState('');
 
   const [createOpen, setCreateOpen] = useState(false);
@@ -66,8 +74,18 @@ export const MailFolderStrip: React.FC<MailFolderStripProps> = ({
   const [creating, setCreating] = useState(false);
   const [createError, setCreateError] = useState<string | null>(null);
 
-  useMobileBackHandler(layout === 'mobile-inline' && mobileOpen, () => {
-    setMobileOpen(false);
+  const isMobileOpen =
+    mobileOpenControlled !== undefined ? mobileOpenControlled : mobileOpenInternal;
+  const setMobileOpenState = (next: boolean | ((prev: boolean) => boolean)) => {
+    const resolved = typeof next === 'function' ? next(isMobileOpen) : next;
+    if (mobileOpenControlled === undefined) {
+      setMobileOpenInternal(resolved);
+    }
+    onMobileOpenChange?.(resolved);
+  };
+
+  useMobileBackHandler(layout === 'mobile-inline' && isMobileOpen, () => {
+    setMobileOpenState(false);
     setCreateOpen(false);
   });
 
@@ -177,7 +195,7 @@ export const MailFolderStrip: React.FC<MailFolderStripProps> = ({
     if (activeEl) {
       activeEl.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
     }
-  }, [activeFolder, isDraftsActive, mobileOpen]);
+  }, [activeFolder, isDraftsActive, isMobileOpen]);
 
   useEffect(() => {
     if (!createOpen) return;
@@ -219,8 +237,8 @@ export const MailFolderStrip: React.FC<MailFolderStripProps> = ({
         // ignore
       }
     }
-    if (layout === 'mobile-inline' && !mobileOpen) {
-      setMobileOpen(true);
+    if (layout === 'mobile-inline' && !isMobileOpen) {
+      setMobileOpenState(true);
     }
     setNewFolderName('');
     setCreateError(null);
@@ -258,7 +276,7 @@ export const MailFolderStrip: React.FC<MailFolderStripProps> = ({
       onSelectFolder(key);
     }
     if (layout === 'mobile-inline') {
-      setMobileOpen(false);
+      setMobileOpenState(false);
       setFolderFilter('');
     }
   };
@@ -266,7 +284,7 @@ export const MailFolderStrip: React.FC<MailFolderStripProps> = ({
   const handlePickCustom = (folder: ImapFolderItem) => {
     onSelectImapFolder(folder);
     if (layout === 'mobile-inline') {
-      setMobileOpen(false);
+      setMobileOpenState(false);
       setFolderFilter('');
     }
   };
@@ -534,14 +552,125 @@ export const MailFolderStrip: React.FC<MailFolderStripProps> = ({
   };
 
   if (layout === 'mobile-inline') {
+    if (hideMobileTriggerBar) {
+      if (!isMobileOpen) {
+        return null;
+      }
+      return (
+        <div
+          role="dialog"
+          aria-modal="true"
+          aria-label={mobileDrawerHeader ? '切换邮箱账户与文件夹' : '切换邮箱文件夹'}
+          onClick={() => {
+            setMobileOpenState(false);
+            setCreateOpen(false);
+          }}
+          className="md:hidden fixed inset-0 z-50 bg-light-scrim/35 flex items-end"
+        >
+          <div
+            onClick={(e) => e.stopPropagation()}
+            className="w-full max-h-[82dvh] rounded-t-2xl bg-light-surface-container-lowest border-t border-light-outline-variant/25 px-3 pt-2 pb-[calc(1rem+env(safe-area-inset-bottom,0px))] flex flex-col gap-2.5 shadow-[0_-16px_44px_-12px_rgba(35,25,20,0.22)]"
+          >
+            <div className="w-9 h-1 rounded-full bg-light-outline-variant/45 mx-auto shrink-0" aria-hidden="true" />
+
+            <div className="shrink-0 flex items-center justify-between gap-2 px-0.5">
+              <span className="font-title text-title-md font-semibold text-light-on-surface">
+                {mobileDrawerHeader ? '邮箱与文件夹' : '邮箱文件夹'}
+              </span>
+              <div className="flex items-center gap-0.5 shrink-0">
+                {onCreateFolder && (
+                  <button
+                    type="button"
+                    onClick={openInlineCreate}
+                    aria-label="新建邮箱文件夹"
+                    className="linen-touch-compact inline-flex items-center justify-center w-9 h-9 rounded-full text-light-on-surface-variant active:bg-light-surface-container cursor-pointer"
+                  >
+                    <span className="material-symbols-outlined text-[20px]" aria-hidden="true">
+                      create_new_folder
+                    </span>
+                  </button>
+                )}
+                {onRefreshFolders && (
+                  <button
+                    type="button"
+                    disabled={refreshingFolders}
+                    onClick={onRefreshFolders}
+                    aria-label="刷新邮箱服务器文件夹"
+                    className="linen-touch-compact inline-flex items-center justify-center w-9 h-9 rounded-full text-light-on-surface-variant active:bg-light-surface-container cursor-pointer disabled:opacity-50"
+                  >
+                    <span
+                      className={`material-symbols-outlined text-[20px] ${
+                        refreshingFolders ? 'animate-spin' : ''
+                      }`}
+                      aria-hidden="true"
+                    >
+                      refresh
+                    </span>
+                  </button>
+                )}
+                <button
+                  type="button"
+                  onClick={() => {
+                    setMobileOpenState(false);
+                    setCreateOpen(false);
+                  }}
+                  aria-label="关闭抽屉"
+                  className="linen-touch-compact inline-flex items-center justify-center w-9 h-9 rounded-full text-light-on-surface-variant active:bg-light-surface-container cursor-pointer"
+                >
+                  <span className="material-symbols-outlined text-[20px]" aria-hidden="true">
+                    close
+                  </span>
+                </button>
+              </div>
+            </div>
+
+            {mobileDrawerHeader && (
+              <div className="shrink-0 max-h-[30dvh] overflow-y-auto linen-scroll">
+                {mobileDrawerHeader}
+              </div>
+            )}
+
+            {showFilterInput && (
+              <div className="relative shrink-0">
+                <span
+                  className="material-symbols-outlined text-body-md text-light-on-surface-variant absolute left-2.5 top-1/2 -translate-y-1/2 pointer-events-none"
+                  aria-hidden="true"
+                >
+                  search
+                </span>
+                <input
+                  type="search"
+                  value={folderFilter}
+                  onChange={(e) => setFolderFilter(e.target.value)}
+                  placeholder="快速筛选文件夹..."
+                  className="w-full min-h-[38px] pl-8 pr-3 py-1 rounded-lg bg-light-surface-container-low border border-light-outline-variant/30 font-body text-body-sm text-light-on-surface placeholder:text-light-on-surface-variant focus:ring-1 focus:ring-light-primary focus:outline-none"
+                />
+              </div>
+            )}
+
+            {renderInlineCreateForm()}
+
+            <div className="flex-1 min-h-0 flex flex-col gap-1">
+              {mobileDrawerHeader && (
+                <span className="px-1 font-label text-label-sm font-medium text-light-on-surface-variant tracking-wide shrink-0">
+                  文件夹
+                </span>
+              )}
+              {renderVerticalFolderList(false, true)}
+            </div>
+          </div>
+        </div>
+      );
+    }
+
     return (
       <div className="md:hidden shrink-0 flex flex-col gap-1.5">
         <div className="flex items-center gap-1 rounded-xl bg-light-surface-container-low/80 border border-light-outline-variant/25 px-2 py-1">
           <button
             type="button"
-            aria-expanded={mobileOpen}
+            aria-expanded={isMobileOpen}
             aria-label="切换邮箱文件夹"
-            onClick={() => setMobileOpen((prev) => !prev)}
+            onClick={() => setMobileOpenState((prev) => !prev)}
             className="flex-1 min-w-0 min-h-[44px] flex items-center justify-between gap-2 px-1.5 rounded-lg active:bg-light-surface-container cursor-pointer"
           >
             <div className="flex items-center gap-2 min-w-0">
@@ -566,7 +695,7 @@ export const MailFolderStrip: React.FC<MailFolderStripProps> = ({
                 全部 {totalFolderCount} 个
               </span>
               <span className="material-symbols-outlined text-title-md" aria-hidden="true">
-                {mobileOpen ? 'expand_less' : 'expand_more'}
+                {isMobileOpen ? 'expand_less' : 'expand_more'}
               </span>
             </div>
           </button>
@@ -604,7 +733,7 @@ export const MailFolderStrip: React.FC<MailFolderStripProps> = ({
           )}
         </div>
 
-        {mobileOpen && (
+        {isMobileOpen && (
           <div className="rounded-xl bg-light-surface-container-low/90 border border-light-outline-variant/30 p-2 flex flex-col gap-1.5 max-h-[50dvh] shadow-[0_8px_24px_-8px_rgba(35,25,20,0.1)]">
             {showFilterInput && (
               <div className="relative shrink-0">
