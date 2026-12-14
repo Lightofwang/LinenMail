@@ -1410,7 +1410,7 @@ export const MainInboxView: React.FC<MainInboxViewProps> = ({
                 aria-expanded={mobileNavOpen}
                 aria-label="切换邮箱账户或文件夹"
                 onClick={() => setMobileNavOpen(true)}
-                className="linen-touch-compact flex-1 min-w-0 h-10 -ml-1 px-1.5 rounded-xl flex items-center gap-1.5 text-left active:bg-light-surface-container-low transition-colors cursor-pointer"
+                className="linen-touch-compact flex-1 min-w-0 h-10 -ml-1.5 px-1.5 rounded-xl flex items-center gap-2 text-left active:bg-light-surface-container-low transition-colors cursor-pointer"
               >
                 <span
                   className="material-symbols-outlined text-[20px] text-light-primary material-symbols-filled shrink-0"
@@ -1418,11 +1418,11 @@ export const MainInboxView: React.FC<MainInboxViewProps> = ({
                 >
                   {currentFolderIcon}
                 </span>
-                <span className="font-headline text-title-lg font-semibold text-light-on-surface truncate leading-tight">
+                <span className="font-headline text-title-lg text-light-on-surface truncate">
                   {currentFolderTitle}
                 </span>
                 <span
-                  className="material-symbols-outlined text-[18px] text-light-on-surface-variant shrink-0"
+                  className="material-symbols-outlined text-[18px] text-light-on-surface-variant -ml-1 shrink-0"
                   aria-hidden="true"
                 >
                   expand_more

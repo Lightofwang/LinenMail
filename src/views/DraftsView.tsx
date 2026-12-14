@@ -1,8 +1,9 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { AccountSwitcher } from '../components/AccountSwitcher';
 import { MailFolderStrip } from '../components/MailFolderStrip';
 import { ConnectedAccount, DraftItem, ImapFolderItem, MailFolder } from '../types/mail';
-import { AccountScope } from '../utils/accountScope';
+import { AccountScope, getAccountCompactLabel } from '../utils/accountScope';
+import { useMobileBackHandler } from '../utils/mobileBackHandler';
 
 interface DraftsViewProps {
   drafts: DraftItem[];
@@ -11,6 +12,8 @@ interface DraftsViewProps {
   totalUnreadCount: number;
   unreadByAccountId: Record<string, number>;
   searchQuery: string;
+  onSearchChange?: (query: string) => void;
+  onClearSearch?: () => void;
   activeFolder: MailFolder;
   inboxUnreadCount: number;
   trashCount?: number;
@@ -42,6 +45,8 @@ export const DraftsView: React.FC<DraftsViewProps> = ({
   totalUnreadCount,
   unreadByAccountId,
   searchQuery,
+  onSearchChange,
+  onClearSearch,
   activeFolder,
   inboxUnreadCount,
   trashCount = 0,
@@ -66,6 +71,33 @@ export const DraftsView: React.FC<DraftsViewProps> = ({
   onCloseMobileDetail,
 }) => {
   const [activeDraftId, setActiveDraftId] = useState<string>(drafts[0]?.id || '');
+  const [mobileNavOpen, setMobileNavOpen] = useState(false);
+  const [mobileSearchOpen, setMobileSearchOpen] = useState(false);
+  const mobileSearchInputRef = useRef<HTMLInputElement>(null);
+
+  const isSearching = searchQuery.trim().length > 0;
+
+  useEffect(() => {
+    if (!mobileSearchOpen) return;
+    const timer = window.setTimeout(() => {
+      mobileSearchInputRef.current?.focus();
+    }, 30);
+    return () => window.clearTimeout(timer);
+  }, [mobileSearchOpen]);
+
+  useMobileBackHandler(!mobileDetailOpen && (mobileSearchOpen || isSearching), () => {
+    setMobileSearchOpen(false);
+    onSearchChange?.('');
+    onClearSearch?.();
+  });
+
+  const activeAccount = useMemo(
+    () =>
+      selectedAccountId === 'all'
+        ? null
+        : accounts.find((acc) => acc.id === selectedAccountId) || null,
+    [accounts, selectedAccountId]
+  );
 
   const filteredDrafts = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
@@ -112,16 +144,18 @@ export const DraftsView: React.FC<DraftsViewProps> = ({
         aria-label="草稿列表"
         className={`${
           mobileDetailOpen ? 'hidden md:flex' : 'flex'
-        } w-full md:w-[290px] lg:w-[320px] xl:w-[370px] 2xl:w-[410px] shrink-0 flex-col gap-2.5 md:gap-3 min-h-0 h-full`}
+        } w-full md:w-[290px] lg:w-[320px] xl:w-[370px] 2xl:w-[410px] shrink-0 flex-col gap-1.5 md:gap-3 min-h-0 h-full`}
       >
-        <AccountSwitcher
-          accounts={accounts}
-          selectedAccountId={selectedAccountId}
-          totalUnreadCount={totalUnreadCount}
-          unreadByAccountId={unreadByAccountId}
-          onSelectAccount={onSelectAccount}
-          onManageAccounts={onManageAccounts}
-        />
+        <div className="hidden md:block shrink-0">
+          <AccountSwitcher
+            accounts={accounts}
+            selectedAccountId={selectedAccountId}
+            totalUnreadCount={totalUnreadCount}
+            unreadByAccountId={unreadByAccountId}
+            onSelectAccount={onSelectAccount}
+            onManageAccounts={onManageAccounts}
+          />
+        </div>
 
         <MailFolderStrip
           layout="mobile-inline"
@@ -138,9 +172,153 @@ export const DraftsView: React.FC<DraftsViewProps> = ({
           onSelectImapFolder={onSelectImapFolder}
           onRefreshFolders={onRefreshFolders}
           onCreateFolder={onCreateFolder}
+          mobileOpenControlled={mobileNavOpen}
+          onMobileOpenChange={setMobileNavOpen}
+          hideMobileTriggerBar
+          mobileDrawerHeader={
+            accounts.length > 1 ? (
+              <AccountSwitcher
+                variant="inline"
+                accounts={accounts}
+                selectedAccountId={selectedAccountId}
+                totalUnreadCount={totalUnreadCount}
+                unreadByAccountId={unreadByAccountId}
+                onSelectAccount={onSelectAccount}
+                onManageAccounts={onManageAccounts}
+                onAfterSelect={() => setMobileNavOpen(false)}
+              />
+            ) : undefined
+          }
         />
 
-        <div className="shrink-0 flex items-center justify-between gap-gutter-sm px-1">
+        {/* Mobile Unified 44px Header (< md only) */}
+        <div className="md:hidden shrink-0 flex flex-col gap-1.5 px-0.5">
+          {mobileSearchOpen || isSearching ? (
+            <div className="h-11 flex items-center gap-1.5">
+              <div className="flex-1 min-w-0 h-10 bg-light-surface-container-low rounded-full px-3 flex items-center gap-1.5 focus-within:ring-1 focus-within:ring-light-primary/60">
+                <span
+                  className="material-symbols-outlined text-[19px] text-light-on-surface-variant shrink-0"
+                  aria-hidden="true"
+                >
+                  search
+                </span>
+                <input
+                  ref={mobileSearchInputRef}
+                  type="search"
+                  value={searchQuery}
+                  onChange={(e) => onSearchChange?.(e.target.value)}
+                  onKeyDown={(e) => {
+                    if (e.key === 'Escape') {
+                      setMobileSearchOpen(false);
+                      onSearchChange?.('');
+                      onClearSearch?.();
+                    }
+                  }}
+                  placeholder="搜索草稿收件人、主题或正文..."
+                  aria-label="搜索草稿"
+                  className="w-full min-w-0 bg-transparent border-0 text-light-on-surface placeholder:text-light-on-surface-variant font-body text-body-md focus:outline-none"
+                />
+                {searchQuery.length > 0 && (
+                  <button
+                    type="button"
+                    aria-label="清空搜索"
+                    onClick={() => {
+                      onSearchChange?.('');
+                      onClearSearch?.();
+                      mobileSearchInputRef.current?.focus();
+                    }}
+                    className="linen-touch-compact inline-flex items-center justify-center w-6 h-6 rounded-full text-light-on-surface-variant active:bg-light-surface-container shrink-0 cursor-pointer"
+                  >
+                    <span className="material-symbols-outlined text-[16px]" aria-hidden="true">
+                      close
+                    </span>
+                  </button>
+                )}
+              </div>
+              <button
+                type="button"
+                onClick={() => {
+                  setMobileSearchOpen(false);
+                  onSearchChange?.('');
+                  onClearSearch?.();
+                }}
+                className="linen-touch-compact h-9 px-2 rounded-full font-label text-label-md text-light-primary active:bg-light-surface-container-low shrink-0 cursor-pointer"
+              >
+                取消
+              </button>
+            </div>
+          ) : (
+            <div className="h-11 flex items-center justify-between gap-2">
+              <button
+                type="button"
+                aria-expanded={mobileNavOpen}
+                aria-label="切换邮箱账户或文件夹"
+                onClick={() => setMobileNavOpen(true)}
+                className="linen-touch-compact flex-1 min-w-0 h-10 -ml-1.5 px-1.5 rounded-xl flex items-center gap-2 text-left active:bg-light-surface-container-low transition-colors cursor-pointer"
+              >
+                <span
+                  className="material-symbols-outlined text-[20px] text-light-primary material-symbols-filled shrink-0"
+                  aria-hidden="true"
+                >
+                  drafts
+                </span>
+                <span className="font-headline text-title-lg text-light-on-surface truncate">
+                  草稿箱
+                </span>
+                <span
+                  className="material-symbols-outlined text-[18px] text-light-on-surface-variant -ml-1 shrink-0"
+                  aria-hidden="true"
+                >
+                  expand_more
+                </span>
+                {drafts.length > 0 && (
+                  <span className="shrink-0 font-mono text-label-sm tabular-nums text-light-on-surface-variant">
+                    {drafts.length}
+                  </span>
+                )}
+                {accounts.length > 1 && activeAccount && (
+                  <span className="shrink-0 max-w-[78px] truncate px-1.5 py-0.5 rounded bg-light-surface-container-high text-light-on-surface-variant font-label text-[10px] leading-none">
+                    {getAccountCompactLabel(activeAccount)}
+                  </span>
+                )}
+              </button>
+
+              <div className="flex items-center gap-0.5 shrink-0">
+                <button
+                  type="button"
+                  aria-label="搜索草稿"
+                  onClick={() => setMobileSearchOpen(true)}
+                  className="linen-touch-compact inline-flex items-center justify-center w-9 h-9 rounded-full text-light-on-surface-variant active:bg-light-surface-container-low cursor-pointer"
+                >
+                  <span className="material-symbols-outlined text-[21px]" aria-hidden="true">
+                    search
+                  </span>
+                </button>
+                {canSyncDrafts && onSyncDrafts && (
+                  <button
+                    type="button"
+                    aria-label={syncingDrafts ? '正在同步云端草稿' : '同步云端草稿'}
+                    disabled={syncingDrafts}
+                    onClick={onSyncDrafts}
+                    className="linen-touch-compact inline-flex items-center justify-center w-9 h-9 rounded-full text-light-on-surface-variant active:bg-light-surface-container-low cursor-pointer disabled:opacity-50"
+                  >
+                    <span
+                      className={`material-symbols-outlined text-[21px] ${
+                        syncingDrafts ? 'animate-spin text-light-primary' : ''
+                      }`}
+                      aria-hidden="true"
+                    >
+                      sync
+                    </span>
+                  </button>
+                )}
+              </div>
+            </div>
+          )}
+        </div>
+
+        {/* Desktop Title Bar (>= md untouched) */}
+        <div className="hidden md:flex shrink-0 items-center justify-between gap-gutter-sm px-1">
           <h1 className="font-headline text-headline-lg text-light-on-surface">草稿箱</h1>
           <div className="flex items-center gap-gutter-sm">
             {canSyncDrafts && onSyncDrafts && (
@@ -169,7 +347,7 @@ export const DraftsView: React.FC<DraftsViewProps> = ({
         </div>
 
         <ul
-          className="flex-1 min-h-0 overflow-y-auto pr-0.5 md:pr-1.5 pb-16 md:pb-0 linen-scroll flex flex-col gap-1.5"
+          className="flex-1 min-h-0 overflow-y-auto pr-0.5 md:pr-1.5 pb-24 md:pb-0 linen-scroll flex flex-col gap-1 md:gap-1.5"
           role="listbox"
           aria-label="草稿列表"
         >
@@ -221,10 +399,10 @@ export const DraftsView: React.FC<DraftsViewProps> = ({
                     onOpenMobileDetail?.();
                   }}
                   onDoubleClick={() => onEditDraft(draft)}
-                  className={`group relative flex items-start gap-gutter-md p-gutter-md rounded-lg cursor-pointer transition-colors duration-state-change ${
+                  className={`group relative flex items-start gap-2.5 md:gap-gutter-md px-2.5 py-2 md:p-gutter-md rounded-lg cursor-pointer transition-colors duration-state-change ${
                     isActive
                       ? 'bg-light-surface-container-lowest shadow-[0_4px_16px_-4px_rgba(35,25,20,0.06)]'
-                      : 'hover:bg-light-surface-container-low'
+                      : 'hover:bg-light-surface-container-low active:bg-light-surface-container-low'
                   }`}
                 >
                   <span className="inline-flex items-center justify-center w-10 h-10 rounded-full bg-light-surface-container-low text-light-primary shrink-0">
@@ -482,6 +660,21 @@ export const DraftsView: React.FC<DraftsViewProps> = ({
           </>
         )}
       </article>
+
+      {/* Mobile Floating Compose FAB (< md list view only) */}
+      {!mobileDetailOpen && !mobileNavOpen && (
+        <button
+          type="button"
+          onClick={onNewCompose}
+          aria-label="写信"
+          title="写信"
+          className="md:hidden fixed right-4 bottom-[calc(4.5rem+env(safe-area-inset-bottom,0px))] z-30 w-13 h-13 rounded-full bg-light-primary text-light-on-primary shadow-[0_8px_24px_-4px_rgba(144,63,0,0.42)] flex items-center justify-center active:scale-95 transition-transform cursor-pointer"
+        >
+          <span className="material-symbols-outlined text-[24px]" aria-hidden="true">
+            edit_square
+          </span>
+        </button>
+      )}
     </main>
   );
 };

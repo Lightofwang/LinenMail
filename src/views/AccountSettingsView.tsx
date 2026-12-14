@@ -760,10 +760,10 @@ export const AccountSettingsView: React.FC<AccountSettingsViewProps> = ({
       <div className="shrink-0 z-20 w-full bg-light-surface">
         <div
           className={`w-full max-w-[1720px] mx-auto px-3 ${
-            hasTopBanner ? 'pt-2' : 'pt-[calc(0.5rem+env(safe-area-inset-top,0px))]'
-          } pb-2 md:px-6 md:pt-3 md:pb-3`}
+            hasTopBanner ? 'pt-1' : 'pt-[calc(0.25rem+env(safe-area-inset-top,0px))]'
+          } pb-1 md:px-6 md:pt-3 md:pb-3`}
         >
-          <header className="w-full min-w-0 bg-light-surface-container-lowest rounded-xl px-3 py-2.5 md:px-gutter-lg md:py-gutter-md shadow-[0_8px_28px_-6px_rgba(35,25,20,0.06)] flex items-center justify-between gap-2 md:gap-gutter-lg">
+          <header className="w-full min-w-0 h-11 md:h-auto px-0.5 md:bg-light-surface-container-lowest md:rounded-xl md:px-gutter-lg md:py-gutter-md md:shadow-[0_8px_28px_-6px_rgba(35,25,20,0.06)] flex items-center justify-between gap-2 md:gap-gutter-lg">
         <div className="flex items-center gap-2 md:gap-gutter-md min-w-0">
           <button
             type="button"
@@ -778,7 +778,14 @@ export const AccountSettingsView: React.FC<AccountSettingsViewProps> = ({
 
           <span className="hidden md:block h-5 w-px bg-light-outline-variant/50 shrink-0" aria-hidden="true" />
 
-          <h1 className="font-headline text-title-lg text-light-on-surface truncate pl-1 md:pl-0">
+          <span
+            className="md:hidden material-symbols-outlined text-[20px] text-light-primary material-symbols-filled shrink-0"
+            aria-hidden="true"
+          >
+            manage_accounts
+          </span>
+
+          <h1 className="font-headline text-title-lg text-light-on-surface truncate">
             账户与管理
           </h1>
         </div>

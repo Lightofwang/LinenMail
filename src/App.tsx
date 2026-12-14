@@ -1835,7 +1835,7 @@ export default function App() {
       <div className={`h-[100dvh] w-full flex flex-col overflow-hidden bg-light-surface ${MOBILE_TOUCH_LAYOUT_CLASS}`}>
         {showDesktopTitleBar && <DesktopTitleBar subtitle="账户与外观" />}
         {showUpdateBanner && availableUpdate && (
-          <div className="shrink-0 px-3 pt-[calc(0.5rem+env(safe-area-inset-top,0px))] md:px-6 md:pt-2">
+          <div className="shrink-0 px-3 pt-[calc(0.25rem+env(safe-area-inset-top,0px))] md:px-6 md:pt-2">
             <UpdateNoticeBanner
               latestVersion={availableUpdate.latestVersion}
               onUpdate={handleTriggerUpdateFromBanner}
@@ -1925,6 +1925,7 @@ export default function App() {
           quietNightMode={profile.quietNightMode}
           initialSection={settingsInitialSection}
           onInitialSectionConsumed={() => setSettingsInitialSection(null)}
+          hasTopBanner={Boolean(showUpdateBanner && availableUpdate)}
           initialUpdateResult={availableUpdate}
           lastUpdateCheckAt={lastUpdateCheckAt}
           onUpdateResultChange={(res, checkedAt) => {
@@ -2128,15 +2129,11 @@ export default function App() {
             ? `flex-1 min-h-0 w-full flex flex-col ${
                 mobileDetailOpen
                   ? `p-0 md:px-6 ${showDesktopTitleBar ? 'md:pt-1 md:pb-4' : 'md:py-4'} gap-0 md:gap-3`
-                  : activeRoute === 'inbox'
-                  ? `px-2.5 pt-[calc(0.25rem+env(safe-area-inset-top,0px))] pb-0 md:px-6 ${
+                  : `px-3 pt-[calc(0.25rem+env(safe-area-inset-top,0px))] pb-0 md:px-6 ${
                       showDesktopTitleBar ? 'md:pt-1 md:pb-4' : 'md:py-4'
                     } gap-1.5 md:gap-3`
-                  : `px-3 pt-[calc(0.5rem+env(safe-area-inset-top,0px))] pb-0 md:px-6 ${
-                      showDesktopTitleBar ? 'md:pt-1 md:pb-4' : 'md:py-4'
-                    } gap-2 md:gap-3`
               }`
-            : `flex-1 w-full flex flex-col px-3 pt-[calc(0.75rem+env(safe-area-inset-top,0px))] pb-3 md:px-6 ${
+            : `flex-1 w-full flex flex-col px-3 pt-[calc(0.25rem+env(safe-area-inset-top,0px))] pb-3 md:px-6 ${
                 showDesktopTitleBar ? 'md:pt-1 md:pb-4' : 'md:py-4'
               } gap-2.5 md:gap-5`
         }
@@ -2151,7 +2148,7 @@ export default function App() {
           />
         </div>
       )}
-      <div className={mobileDetailOpen || activeRoute === 'inbox' ? 'hidden md:block shrink-0' : 'shrink-0'}>
+      <div className="hidden md:block shrink-0">
         <AppHeader
           activeRoute={activeRoute}
           unreadCount={inboxUnreadCount}
@@ -2274,6 +2271,8 @@ export default function App() {
           totalUnreadCount={totalInboxUnreadCount}
           unreadByAccountId={unreadByAccountId}
           searchQuery={searchQuery}
+          onSearchChange={setSearchQuery}
+          onClearSearch={() => setSearchQuery('')}
           activeFolder={activeFolder}
           inboxUnreadCount={inboxUnreadCount}
           trashCount={trashCount}
@@ -2315,6 +2314,8 @@ export default function App() {
         <ContactsView
           contacts={mergedContacts}
           searchQuery={searchQuery}
+          onSearchChange={setSearchQuery}
+          onClearSearch={() => setSearchQuery('')}
           onToggleStarContact={(contact) => {
             if (mailService.isDesktop()) {
               void mailService.toggleContactStar(contact.email).then((list) => {
