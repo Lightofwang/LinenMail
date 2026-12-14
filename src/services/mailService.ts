@@ -917,6 +917,11 @@ export const mailService = {
     await invoke('activate_llm_profile', { id });
   },
 
+  async deleteLlmProfile(id: string): Promise<string | null> {
+    if (!isTauriRuntime()) return null;
+    return invoke<string | null>('delete_llm_profile', { id });
+  },
+
   async invokeLlmChat(req: {
     profileId?: string;
     baseUrl?: string;

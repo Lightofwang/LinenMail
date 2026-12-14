@@ -542,6 +542,7 @@ pub fn run() {
             commands::delete_label,
             commands::save_llm_profile,
             commands::activate_llm_profile,
+            commands::delete_llm_profile,
             commands::invoke_llm_chat,
             commands::get_email_translation,
             commands::save_email_translation,

@@ -2018,17 +2018,49 @@ export default function App() {
             setLlmProfiles((prev) => prev.map((p) => ({ ...p, active: p.id === id })));
             void mailService.activateLlmProfile(id);
           }}
-          onAddLlm={(newProfile) => {
+          onAddLlm={(savedProfile) => {
             const sanitizedProfile: LlmProfile = {
-              ...newProfile,
+              ...savedProfile,
               apiKey: '',
-              hasApiKey: Boolean(newProfile.apiKey.trim()) || newProfile.hasApiKey,
+              hasApiKey: Boolean(savedProfile.apiKey.trim()) || savedProfile.hasApiKey,
             };
-            setLlmProfiles((prev) => [
-              sanitizedProfile,
-              ...prev.map((p) => ({ ...p, active: false })),
-            ]);
-            void mailService.saveLlmProfile(newProfile);
+            setLlmProfiles((prev) => {
+              const exists = prev.some((p) => p.id === sanitizedProfile.id);
+              let next: LlmProfile[];
+              if (exists) {
+                next = prev.map((p) => {
+                  if (p.id === sanitizedProfile.id) {
+                    return sanitizedProfile;
+                  }
+                  return sanitizedProfile.active ? { ...p, active: false } : p;
+                });
+              } else {
+                next = [
+                  sanitizedProfile,
+                  ...prev.map((p) => (sanitizedProfile.active ? { ...p, active: false } : p)),
+                ];
+              }
+              if (next.length > 0 && !next.some((p) => p.active)) {
+                next = next.map((p) => ({ ...p, active: p.id === sanitizedProfile.id }));
+              }
+              return next;
+            });
+            void mailService.saveLlmProfile(savedProfile);
+          }}
+          onDeleteLlm={async (id) => {
+            const nextActiveId = await mailService.deleteLlmProfile(id);
+            setLlmProfiles((prev) => {
+              const remaining = prev.filter((p) => p.id !== id);
+              if (remaining.length === 0) return [];
+              const resolvedActiveId =
+                nextActiveId && remaining.some((p) => p.id === nextActiveId)
+                  ? nextActiveId
+                  : remaining.find((p) => p.active)?.id || remaining[0].id;
+              return remaining.map((p) => ({
+                ...p,
+                active: p.id === resolvedActiveId,
+              }));
+            });
           }}
           onUpdateSystemSettings={handleUpdateSystemSettings}
           onClearCache={handleClearCache}

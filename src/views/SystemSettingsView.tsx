@@ -61,7 +61,8 @@ interface SystemSettingsViewProps {
   onViewTagInInbox: (tag: string) => void;
   onViewFolderInInbox: (folderKey: string) => void;
   onActivateLlm: (id: string) => void;
-  onAddLlm: (profile: LlmProfile) => void;
+  onAddLlm: (profile: LlmProfile) => Promise<void> | void;
+  onDeleteLlm: (id: string) => Promise<void> | void;
   onUpdateSystemSettings: (next: Partial<SystemSettingsState>) => void;
   onClearCache: () => Promise<void>;
   initialUpdateResult?: UpdateCheckResult | null;
@@ -161,6 +162,7 @@ export const SystemSettingsView: React.FC<SystemSettingsViewProps> = ({
   onViewFolderInInbox,
   onActivateLlm,
   onAddLlm,
+  onDeleteLlm,
   onUpdateSystemSettings,
   onClearCache,
   initialUpdateResult = null,
@@ -350,13 +352,18 @@ export const SystemSettingsView: React.FC<SystemSettingsViewProps> = ({
     };
   }, []);
 
-  // Add Custom LLM Modal State
+  // Add / Edit Custom LLM Modal State
   const [llmModalOpen, setLlmModalOpen] = useState(false);
-
-  useMobileBackHandler(ruleModalOpen, () => setRuleModalOpen(false));
-  useMobileBackHandler(labelModalOpen, () => setLabelModalOpen(false));
-  useMobileBackHandler(llmModalOpen, () => setLlmModalOpen(false));
-  const [activePreset, setActivePreset] = useState<keyof typeof LLM_PRESETS>('claude');
+  const [editingLlmId, setEditingLlmId] = useState<string | null>(null);
+  const [editingLlmMeta, setEditingLlmMeta] = useState<{
+    active: boolean;
+    hasApiKey: boolean;
+    enableTranslate?: boolean;
+    enablePolish?: boolean;
+  } | null>(null);
+  const [confirmDeleteLlmId, setConfirmDeleteLlmId] = useState<string | null>(null);
+  const [deletingLlmId, setDeletingLlmId] = useState<string | null>(null);
+  const [activePreset, setActivePreset] = useState<keyof typeof LLM_PRESETS | null>('claude');
   const [llmApiFormat, setLlmApiFormat] = useState<LlmApiFormat>('anthropic');
   const [llmName, setLlmName] = useState('Claude Sonnet · Anthropic');
   const [llmUrl, setLlmUrl] = useState('https://api.anthropic.com/v1');
@@ -368,6 +375,19 @@ export const SystemSettingsView: React.FC<SystemSettingsViewProps> = ({
   const [enablePolish, setEnablePolish] = useState(true);
   const [llmConnStatus, setLlmConnStatus] = useState('待验证');
   const [testingLlm, setTestingLlm] = useState(false);
+
+  const closeLlmModal = () => {
+    setLlmModalOpen(false);
+    setEditingLlmId(null);
+    setEditingLlmMeta(null);
+    setLlmKey('');
+    setShowKey(false);
+    setLlmConnStatus('待验证');
+  };
+
+  useMobileBackHandler(ruleModalOpen, () => setRuleModalOpen(false));
+  useMobileBackHandler(labelModalOpen, () => setLabelModalOpen(false));
+  useMobileBackHandler(llmModalOpen, closeLlmModal);
 
   const isMobileNative = mailService.isMobileNative();
 
@@ -1034,6 +1054,67 @@ export const SystemSettingsView: React.FC<SystemSettingsViewProps> = ({
     }
   };
 
+  const openCreateLlmModal = () => {
+    const preset = LLM_PRESETS.claude;
+    setEditingLlmId(null);
+    setEditingLlmMeta(null);
+    setActivePreset('claude');
+    setLlmApiFormat(preset.apiFormat);
+    setLlmName(preset.name);
+    setLlmUrl(preset.url);
+    setLlmModel(preset.model);
+    setLlmTemp(String(preset.temp));
+    setLlmKey('');
+    setShowKey(false);
+    setEnableTranslate(true);
+    setEnablePolish(true);
+    setLlmConnStatus('待验证');
+    setConfirmDeleteLlmId(null);
+    setLlmModalOpen(true);
+  };
+
+  const openEditLlmModal = (profile: LlmProfile) => {
+    const normalizedFormat: LlmApiFormat =
+      profile.apiFormat === 'anthropic' ||
+      (!profile.apiFormat && profile.baseUrl.toLowerCase().includes('anthropic'))
+        ? 'anthropic'
+        : 'openai';
+    setEditingLlmId(profile.id);
+    setEditingLlmMeta({
+      active: profile.active,
+      hasApiKey: Boolean(profile.hasApiKey),
+      enableTranslate: profile.enableTranslate,
+      enablePolish: profile.enablePolish,
+    });
+    setActivePreset(null);
+    setLlmApiFormat(normalizedFormat);
+    setLlmName(profile.name);
+    setLlmUrl(profile.baseUrl);
+    setLlmModel(profile.model);
+    setLlmTemp(String(profile.temperature));
+    // Never backfill plaintext API key in edit mode
+    setLlmKey('');
+    setShowKey(false);
+    setEnableTranslate(profile.enableTranslate ?? true);
+    setEnablePolish(profile.enablePolish ?? true);
+    setLlmConnStatus('待验证');
+    setConfirmDeleteLlmId(null);
+    setLlmModalOpen(true);
+  };
+
+  const handleConfirmDeleteLlm = async (id: string) => {
+    if (deletingLlmId) return;
+    setDeletingLlmId(id);
+    try {
+      await onDeleteLlm(id);
+    } finally {
+      if (isMountedRef.current) {
+        setDeletingLlmId(null);
+        setConfirmDeleteLlmId((curr) => (curr === id ? null : curr));
+      }
+    }
+  };
+
   const handlePresetClick = (key: keyof typeof LLM_PRESETS) => {
     setActivePreset(key);
     const p = LLM_PRESETS[key];
@@ -1046,27 +1127,58 @@ export const SystemSettingsView: React.FC<SystemSettingsViewProps> = ({
   };
 
   const handleTestLlm = async () => {
+    const trimmedUrl = llmUrl.trim();
+    const trimmedKey = llmKey.trim();
+    if (!trimmedUrl) {
+      setLlmConnStatus('连接失败：请先填写 API Base URL');
+      return;
+    }
+
+    let isLocalEndpoint = false;
+    try {
+      const parsed = new URL(trimmedUrl);
+      const host = parsed.hostname.toLowerCase();
+      isLocalEndpoint = host === 'localhost' || host === '127.0.0.1' || host === '::1';
+    } catch {
+      isLocalEndpoint = false;
+    }
+
+    if (!editingLlmId && !trimmedKey && !isLocalEndpoint) {
+      setLlmConnStatus('连接失败：请先填写 API Key 再测试连接');
+      return;
+    }
+    if (editingLlmId && !trimmedKey && !editingLlmMeta?.hasApiKey && !isLocalEndpoint) {
+      setLlmConnStatus('连接失败：请先填写 API Key 再测试连接');
+      return;
+    }
+
     setTestingLlm(true);
     setLlmConnStatus('正在测试连通性...');
     const start = performance.now();
     try {
       const defaultModel =
         llmApiFormat === 'anthropic' ? 'claude-sonnet-4-20250514' : 'gpt-4o-mini';
+      const parsedTemp = Number.parseFloat(llmTemp);
       await mailService.invokeLlmChat({
-        baseUrl: llmUrl.trim(),
-        apiKey: llmKey.trim(),
+        ...(editingLlmId ? { profileId: editingLlmId } : {}),
+        baseUrl: trimmedUrl,
+        apiKey: trimmedKey,
         model: llmModel.trim() || defaultModel,
-        temperature: parseFloat(llmTemp) || 0.3,
+        temperature: Number.isFinite(parsedTemp) ? parsedTemp : 0.3,
         apiFormat: llmApiFormat,
         messages: [{ role: 'user', content: 'ping' }],
       });
+      if (!isMountedRef.current) return;
       const ms = Math.round(performance.now() - start);
       setLlmConnStatus(`连接正常 · ${llmModel.trim() || defaultModel} (${ms}ms)`);
     } catch (e) {
+      if (!isMountedRef.current) return;
       const cleanErr = String(e).replace(/^Error:\s*/i, '').trim();
       setLlmConnStatus(`连接失败：${cleanErr.slice(0, 120)}`);
     } finally {
-      setTestingLlm(false);
+      if (isMountedRef.current) {
+        setTestingLlm(false);
+      }
     }
   };
 
@@ -1077,23 +1189,28 @@ export const SystemSettingsView: React.FC<SystemSettingsViewProps> = ({
         : 'https://api.openai.com/v1';
     const defaultModel =
       llmApiFormat === 'anthropic' ? 'claude-sonnet-4-20250514' : 'gpt-4o-mini';
-    onAddLlm({
-      id: `llm-${Date.now()}`,
+    const parsedTemp = Number.parseFloat(llmTemp);
+    const trimmedKey = llmKey.trim();
+    const isEditing = Boolean(editingLlmId);
+
+    void onAddLlm({
+      id: editingLlmId || `llm-${Date.now()}`,
       name:
         llmName.trim() ||
         (llmApiFormat === 'anthropic' ? '自定义 Claude 模型' : '自定义 OpenAI 模型'),
       baseUrl: llmUrl.trim() || defaultUrl,
-      apiKey: llmKey.trim(),
-      hasApiKey: Boolean(llmKey.trim()),
+      apiKey: trimmedKey,
+      hasApiKey: isEditing
+        ? Boolean(trimmedKey) || Boolean(editingLlmMeta?.hasApiKey)
+        : Boolean(trimmedKey),
       model: llmModel.trim() || defaultModel,
-      temperature: parseFloat(llmTemp) || 0.3,
-      active: true,
+      temperature: Number.isFinite(parsedTemp) ? parsedTemp : 0.3,
+      active: isEditing ? Boolean(editingLlmMeta?.active) : true,
       apiFormat: llmApiFormat,
       enableTranslate,
       enablePolish,
     });
-    setLlmKey('');
-    setLlmModalOpen(false);
+    closeLlmModal();
   };
 
   const basePreview = (
@@ -1597,7 +1714,7 @@ export const SystemSettingsView: React.FC<SystemSettingsViewProps> = ({
 
               <button
                 type="button"
-                onClick={() => setLlmModalOpen(true)}
+                onClick={openCreateLlmModal}
                 className="inline-flex items-center justify-center gap-gutter-xs px-gutter-md py-gutter-sm rounded-full bg-light-primary text-light-on-primary hover:bg-light-primary-container transition-colors duration-state-change shrink-0 whitespace-nowrap self-start cursor-pointer"
               >
                 <span className="material-symbols-outlined text-title-md" aria-hidden="true">
@@ -1673,13 +1790,15 @@ export const SystemSettingsView: React.FC<SystemSettingsViewProps> = ({
                   const isClaudeFmt =
                     p.apiFormat === 'anthropic' ||
                     p.baseUrl.toLowerCase().includes('anthropic');
+                  const isConfirmingDelete = confirmDeleteLlmId === p.id;
+                  const isDeleting = deletingLlmId === p.id;
                   return (
                     <li
                       key={p.id}
                       className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2.5 p-3.5 sm:p-gutter-md rounded-lg bg-light-surface-container-low/70 min-w-0"
                     >
                       <div className="flex flex-col gap-gutter-xs min-w-0 flex-1">
-                        <div className="flex flex-wrap items-center gap-gutter-sm">
+                        <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
                           <span className="font-title text-title-md text-light-on-surface">
                             {p.name}
                           </span>
@@ -1689,8 +1808,17 @@ export const SystemSettingsView: React.FC<SystemSettingsViewProps> = ({
                           <span className="font-mono text-label-sm text-light-on-surface-variant whitespace-nowrap">
                             · {isClaudeFmt ? 'Claude 协议' : 'OpenAI 协议'}
                           </span>
+                          <span
+                            className={`font-label text-label-sm whitespace-nowrap ${
+                              p.hasApiKey
+                                ? 'text-light-secondary'
+                                : 'text-light-on-surface-variant/80'
+                            }`}
+                          >
+                            · {p.hasApiKey ? '已配置密钥' : '未配置密钥'}
+                          </span>
                           {p.active && (
-                            <span className="font-label text-label-sm text-light-secondary whitespace-nowrap">
+                            <span className="font-label text-label-sm text-light-primary font-medium whitespace-nowrap">
                               · 当前启用
                             </span>
                           )}
@@ -1699,15 +1827,66 @@ export const SystemSettingsView: React.FC<SystemSettingsViewProps> = ({
                           {p.baseUrl} · Temperature {p.temperature}
                         </p>
                       </div>
-                      <div className="flex items-center gap-gutter-xs shrink-0 self-end sm:self-auto">
-                        {!p.active && (
-                          <button
-                            type="button"
-                            onClick={() => onActivateLlm(p.id)}
-                            className="px-gutter-md py-gutter-xs rounded-full bg-light-surface-container-lowest text-light-on-surface hover:bg-light-surface-container font-label text-label-md transition-colors duration-state-change whitespace-nowrap cursor-pointer"
-                          >
-                            启用此模型
-                          </button>
+                      <div className="flex flex-wrap items-center justify-end gap-1.5 shrink-0 self-end sm:self-auto">
+                        {isConfirmingDelete ? (
+                          <>
+                            <button
+                              type="button"
+                              disabled={isDeleting}
+                              onClick={() => void handleConfirmDeleteLlm(p.id)}
+                              className="px-3 py-1 rounded-full bg-light-error-container text-light-on-error-container hover:opacity-90 font-label text-label-md transition-opacity whitespace-nowrap cursor-pointer disabled:opacity-60 linen-touch-compact"
+                            >
+                              {isDeleting ? '删除中...' : '确认删除'}
+                            </button>
+                            <button
+                              type="button"
+                              disabled={isDeleting}
+                              onClick={() => setConfirmDeleteLlmId(null)}
+                              className="px-3 py-1 rounded-full bg-light-surface-container-lowest text-light-on-surface hover:bg-light-surface-container font-label text-label-md transition-colors whitespace-nowrap cursor-pointer disabled:opacity-60 linen-touch-compact"
+                            >
+                              取消
+                            </button>
+                          </>
+                        ) : (
+                          <>
+                            {!p.active && (
+                              <button
+                                type="button"
+                                onClick={() => onActivateLlm(p.id)}
+                                className="px-gutter-md py-gutter-xs rounded-full bg-light-surface-container-lowest text-light-on-surface hover:bg-light-surface-container font-label text-label-md transition-colors duration-state-change whitespace-nowrap cursor-pointer linen-touch-compact"
+                              >
+                                启用此模型
+                              </button>
+                            )}
+                            <button
+                              type="button"
+                              aria-label={`编辑模型 ${p.name}`}
+                              title="编辑模型"
+                              onClick={() => openEditLlmModal(p)}
+                              className="inline-flex items-center justify-center w-8 h-8 rounded-full text-light-on-surface-variant hover:bg-light-surface-container hover:text-light-on-surface transition-colors cursor-pointer linen-touch-compact"
+                            >
+                              <span
+                                className="material-symbols-outlined text-title-md"
+                                aria-hidden="true"
+                              >
+                                edit
+                              </span>
+                            </button>
+                            <button
+                              type="button"
+                              aria-label={`删除模型 ${p.name}`}
+                              title="删除模型"
+                              onClick={() => setConfirmDeleteLlmId(p.id)}
+                              className="inline-flex items-center justify-center w-8 h-8 rounded-full text-light-on-surface-variant hover:bg-light-error-container hover:text-light-on-error-container transition-colors cursor-pointer linen-touch-compact"
+                            >
+                              <span
+                                className="material-symbols-outlined text-title-md"
+                                aria-hidden="true"
+                              >
+                                delete_outline
+                              </span>
+                            </button>
+                          </>
                         )}
                       </div>
                     </li>
@@ -3134,8 +3313,8 @@ export const SystemSettingsView: React.FC<SystemSettingsViewProps> = ({
       {/* Custom LLM Setup — Full-Screen Subpage on Mobile APP, Centered Modal on Desktop */}
       <ResponsiveFormSheet
         open={llmModalOpen}
-        onClose={() => setLlmModalOpen(false)}
-        title="添加自定义大模型"
+        onClose={closeLlmModal}
+        title={editingLlmId ? '编辑 AI 大模型配置' : '添加自定义大模型'}
         titleId="llm-modal-title"
         badge={
           <span className="font-mono text-mono-sm text-light-secondary">
@@ -3174,7 +3353,7 @@ export const SystemSettingsView: React.FC<SystemSettingsViewProps> = ({
               <div className="flex items-center gap-gutter-sm shrink-0">
                 <button
                   type="button"
-                  onClick={() => setLlmModalOpen(false)}
+                  onClick={closeLlmModal}
                   className="hidden md:inline-flex items-center justify-center px-gutter-md py-gutter-sm rounded-full bg-light-surface-container-low text-light-on-surface hover:bg-light-surface-container font-label text-label-lg transition-colors duration-state-change cursor-pointer"
                 >
                   取消
@@ -3187,7 +3366,9 @@ export const SystemSettingsView: React.FC<SystemSettingsViewProps> = ({
                   <span className="material-symbols-outlined text-title-md shrink-0" aria-hidden="true">
                     check
                   </span>
-                  <span className="font-label text-label-lg">保存并启用模型</span>
+                  <span className="font-label text-label-lg">
+                    {editingLlmId ? '保存修改' : '保存并启用模型'}
+                  </span>
                 </button>
               </div>
             </div>
@@ -3300,16 +3481,31 @@ export const SystemSettingsView: React.FC<SystemSettingsViewProps> = ({
           </label>
 
           <label className="flex flex-col gap-gutter-xs">
-            <span className="font-label text-label-md text-light-on-surface-variant">
-              API Key
-            </span>
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <span className="font-label text-label-md text-light-on-surface-variant">
+                API Key
+              </span>
+              {editingLlmId && editingLlmMeta?.hasApiKey && (
+                <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-light-secondary-container/60 text-light-on-secondary-container font-label text-label-sm">
+                  <span className="material-symbols-outlined text-[14px]" aria-hidden="true">
+                    verified_user
+                  </span>
+                  <span>已安全保存密钥（留空保持不变，输入新密钥将覆盖）</span>
+                </span>
+              )}
+            </div>
             <div className="relative flex items-center">
               <input
                 type={showKey ? 'text' : 'password'}
                 value={llmKey}
                 onChange={(e) => setLlmKey(e.target.value)}
+                autoComplete="off"
                 placeholder={
-                  llmApiFormat === 'anthropic' ? '输入 sk-ant-... 密钥' : '输入 sk-... 密钥'
+                  editingLlmId && editingLlmMeta?.hasApiKey
+                    ? '已加密保存，留空保持原密钥，输入新值将覆盖'
+                    : llmApiFormat === 'anthropic'
+                      ? '输入 sk-ant-... 密钥'
+                      : '输入 sk-... 密钥'
                 }
                 className="w-full pl-gutter-md pr-12 py-gutter-sm rounded-lg bg-light-surface-container-low border-0 font-mono text-mono-sm text-light-on-surface focus:ring-1 focus:ring-light-primary focus:outline-none"
               />

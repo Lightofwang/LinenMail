@@ -1122,13 +1122,42 @@ pub fn activate_llm_profile(state: State<'_, AppState>, id: String) -> Result<()
 }
 
 #[tauri::command]
+pub fn delete_llm_profile(
+    state: State<'_, AppState>,
+    id: String,
+) -> Result<Option<String>, String> {
+    let db = state.db.lock().map_err(|_| "数据库锁异常".to_string())?;
+    db.delete_llm_profile(&id)
+}
+
+#[tauri::command]
 pub async fn invoke_llm_chat(
     state: State<'_, AppState>,
     req: LlmChatRequest,
 ) -> Result<String, String> {
+    let explicit_profile_id = req
+        .profile_id
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+    let has_explicit_profile_id = explicit_profile_id.is_some();
+    let has_custom_base_url = req
+        .base_url
+        .as_deref()
+        .map(|s| !s.trim().is_empty())
+        .unwrap_or(false);
+
     let (base_url, api_key, model, temperature, api_format) = {
         let db = state.db.lock().map_err(|_| "数据库锁异常".to_string())?;
-        let stored = db.get_llm_profile_secret(req.profile_id.as_deref())?;
+        // Only fall back to a stored profile secret when either:
+        // (1) caller explicitly targeted a profile_id (e.g. editing an existing profile with empty key), OR
+        // (2) caller did not provide a custom base_url (normal runtime chat using the active profile).
+        // When testing a brand-new custom base_url without profile_id, NEVER borrow another profile's key.
+        let stored = if has_explicit_profile_id || !has_custom_base_url {
+            db.get_llm_profile_secret(explicit_profile_id)?
+        } else {
+            None
+        };
         let (s_url, s_key, s_model, s_temp, s_fmt) = match stored {
             Some((p, k)) => (p.base_url, k, p.model, p.temperature, p.api_format),
             None => (

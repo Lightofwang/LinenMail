@@ -2242,8 +2242,29 @@ impl Database {
     }
 
     pub fn save_llm_profile(&self, profile: &LlmProfile) -> Result<(), String> {
+        self.conn
+            .execute_batch("BEGIN IMMEDIATE;")
+            .map_err(|e| format!("开启保存 AI 模型事务失败: {}", e))?;
+
+        match self.save_llm_profile_tx(profile) {
+            Ok(()) => {
+                self.conn
+                    .execute_batch("COMMIT;")
+                    .map_err(|e| format!("提交 AI 模型配置事务失败: {}", e))?;
+                Ok(())
+            }
+            Err(err) => {
+                let _ = self.conn.execute_batch("ROLLBACK;");
+                Err(err)
+            }
+        }
+    }
+
+    fn save_llm_profile_tx(&self, profile: &LlmProfile) -> Result<(), String> {
         if profile.active {
-            let _ = self.conn.execute("UPDATE llm_profiles SET active = 0", []);
+            self.conn
+                .execute("UPDATE llm_profiles SET active = 0", [])
+                .map_err(|e| format!("重置激活模型失败: {}", e))?;
         }
         let enc_key = if !profile.api_key.trim().is_empty() {
             self.cipher.encrypt(profile.api_key.trim())?
@@ -2254,6 +2275,8 @@ impl Database {
                     params![profile.id],
                     |r| r.get::<_, String>(0),
                 )
+                .optional()
+                .map_err(|e| format!("读取原 AI 密钥失败: {}", e))?
                 .unwrap_or_default()
         };
         let api_format = profile
@@ -2265,9 +2288,19 @@ impl Database {
 
         self.conn
             .execute(
-                "INSERT OR REPLACE INTO llm_profiles
+                "INSERT INTO llm_profiles
                  (id, name, base_url, api_key_enc, model, temperature, active, enable_translate, enable_polish, api_format)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)
+                 ON CONFLICT(id) DO UPDATE SET
+                   name = excluded.name,
+                   base_url = excluded.base_url,
+                   api_key_enc = excluded.api_key_enc,
+                   model = excluded.model,
+                   temperature = excluded.temperature,
+                   active = excluded.active,
+                   enable_translate = excluded.enable_translate,
+                   enable_polish = excluded.enable_polish,
+                   api_format = excluded.api_format",
                 params![
                     profile.id,
                     profile.name,
@@ -2282,6 +2315,22 @@ impl Database {
                 ],
             )
             .map_err(|e| format!("保存 AI 模型配置失败: {}", e))?;
+
+        let has_active: bool = self
+            .conn
+            .query_row("SELECT 1 FROM llm_profiles WHERE active = 1 LIMIT 1", [], |_| Ok(()))
+            .optional()
+            .map_err(|e| format!("校验激活 AI 模型失败: {}", e))?
+            .is_some();
+
+        if !has_active {
+            self.conn
+                .execute(
+                    "UPDATE llm_profiles SET active = 1 WHERE id = ?1",
+                    params![profile.id],
+                )
+                .map_err(|e| format!("兜底激活 AI 模型失败: {}", e))?;
+        }
         Ok(())
     }
 
@@ -2293,6 +2342,66 @@ impl Database {
             .execute("UPDATE llm_profiles SET active = 1 WHERE id = ?1", params![id])
             .map_err(|e| format!("激活模型失败: {}", e))?;
         Ok(())
+    }
+
+    pub fn delete_llm_profile(&self, id: &str) -> Result<Option<String>, String> {
+        self.conn
+            .execute_batch("BEGIN IMMEDIATE;")
+            .map_err(|e| format!("开启删除 AI 模型事务失败: {}", e))?;
+
+        match self.delete_llm_profile_tx(id) {
+            Ok(next_active) => {
+                self.conn
+                    .execute_batch("COMMIT;")
+                    .map_err(|e| format!("提交删除 AI 模型事务失败: {}", e))?;
+                Ok(next_active)
+            }
+            Err(err) => {
+                let _ = self.conn.execute_batch("ROLLBACK;");
+                Err(err)
+            }
+        }
+    }
+
+    fn delete_llm_profile_tx(&self, id: &str) -> Result<Option<String>, String> {
+        self.conn
+            .execute("DELETE FROM llm_profiles WHERE id = ?1", params![id])
+            .map_err(|e| format!("删除 AI 模型配置失败: {}", e))?;
+
+        let current_active: Option<String> = self
+            .conn
+            .query_row(
+                "SELECT id FROM llm_profiles WHERE active = 1 ORDER BY rowid DESC LIMIT 1",
+                [],
+                |row| row.get(0),
+            )
+            .optional()
+            .map_err(|e| format!("查询剩余激活模型失败: {}", e))?;
+
+        if let Some(active_id) = current_active {
+            return Ok(Some(active_id));
+        }
+
+        let fallback_id: Option<String> = self
+            .conn
+            .query_row(
+                "SELECT id FROM llm_profiles ORDER BY rowid DESC LIMIT 1",
+                [],
+                |row| row.get(0),
+            )
+            .optional()
+            .map_err(|e| format!("查找递补激活模型失败: {}", e))?;
+
+        if let Some(ref next_id) = fallback_id {
+            self.conn
+                .execute(
+                    "UPDATE llm_profiles SET active = 1 WHERE id = ?1",
+                    params![next_id],
+                )
+                .map_err(|e| format!("递补激活 AI 模型失败: {}", e))?;
+        }
+
+        Ok(fallback_id)
     }
 
     pub fn save_draft(&self, draft: &DraftItem) -> Result<(), String> {
@@ -4477,5 +4586,114 @@ mod tests {
         let _ = fs::remove_dir_all(&dir_a);
         let _ = fs::remove_dir_all(&dir_b);
     }
-}
 
+    #[test]
+    fn test_llm_profile_edit_and_delete_invariants() {
+        let dir = make_temp_test_dir("llm-edit-delete");
+        let db = Database::open_in_test_dir(dir.clone()).expect("open db");
+
+        // 1. Create profile A (active) and profile B (active -> A becomes inactive)
+        db.save_llm_profile(&LlmProfile {
+            id: "llm-a".into(),
+            name: "Model A".into(),
+            base_url: "https://api.example-a.com/v1".into(),
+            api_key: "sk-secret-a-orig".into(),
+            has_api_key: true,
+            model: "model-a-v1".into(),
+            temperature: 0.3,
+            active: true,
+            api_format: Some("openai".into()),
+            enable_translate: Some(true),
+            enable_polish: Some(true),
+        })
+        .expect("save A");
+
+        db.save_llm_profile(&LlmProfile {
+            id: "llm-b".into(),
+            name: "Model B".into(),
+            base_url: "https://api.anthropic.com/v1".into(),
+            api_key: "sk-ant-secret-b-orig".into(),
+            has_api_key: true,
+            model: "claude-sonnet-4-20250514".into(),
+            temperature: 0.4,
+            active: true,
+            api_format: Some("anthropic".into()),
+            enable_translate: Some(true),
+            enable_polish: Some(false),
+        })
+        .expect("save B");
+
+        // 2. Edit inactive profile A with empty api_key: must preserve secret & NOT steal active from B
+        db.save_llm_profile(&LlmProfile {
+            id: "llm-a".into(),
+            name: "Model A Renamed".into(),
+            base_url: "https://api.example-a.com/v2".into(),
+            api_key: "".into(),
+            has_api_key: true,
+            model: "model-a-v2".into(),
+            temperature: 0.5,
+            active: false,
+            api_format: Some("openai".into()),
+            enable_translate: Some(true),
+            enable_polish: Some(true),
+        })
+        .expect("edit A keeping secret");
+
+        let (prof_a, key_a) = db
+            .get_llm_profile_secret(Some("llm-a"))
+            .expect("get A")
+            .expect("A exists");
+        assert_eq!(prof_a.name, "Model A Renamed");
+        assert_eq!(prof_a.base_url, "https://api.example-a.com/v2");
+        assert_eq!(prof_a.model, "model-a-v2");
+        assert!(!prof_a.active);
+        assert_eq!(key_a, "sk-secret-a-orig");
+
+        let (prof_b, _) = db
+            .get_llm_profile_secret(Some("llm-b"))
+            .expect("get B")
+            .expect("B exists");
+        assert!(prof_b.active);
+
+        // 3. Edit profile A with a brand-new api_key: must overwrite stored secret
+        db.save_llm_profile(&LlmProfile {
+            id: "llm-a".into(),
+            name: "Model A Renamed".into(),
+            base_url: "https://api.example-a.com/v2".into(),
+            api_key: "sk-secret-a-rotated".into(),
+            has_api_key: true,
+            model: "model-a-v2".into(),
+            temperature: 0.5,
+            active: false,
+            api_format: Some("openai".into()),
+            enable_translate: Some(true),
+            enable_polish: Some(true),
+        })
+        .expect("rotate A key");
+
+        let (_, key_a_rotated) = db
+            .get_llm_profile_secret(Some("llm-a"))
+            .expect("get A rotated")
+            .expect("A exists");
+        assert_eq!(key_a_rotated, "sk-secret-a-rotated");
+
+        // 4. Delete active profile B -> A must be automatically promoted to active = 1
+        let next_active = db.delete_llm_profile("llm-b").expect("delete active B");
+        assert_eq!(next_active.as_deref(), Some("llm-a"));
+
+        let list_after_del_b = db.list_llm_profiles().expect("list after del B");
+        assert_eq!(list_after_del_b.len(), 1);
+        assert_eq!(list_after_del_b[0].id, "llm-a");
+        assert!(list_after_del_b[0].active);
+        assert!(list_after_del_b[0].has_api_key);
+        assert!(list_after_del_b[0].api_key.is_empty());
+
+        // 5. Delete last remaining profile A -> returns None and leaves table empty
+        let after_all_deleted = db.delete_llm_profile("llm-a").expect("delete last A");
+        assert_eq!(after_all_deleted, None);
+        assert!(db.list_llm_profiles().expect("list empty").is_empty());
+
+        drop(db);
+        let _ = fs::remove_dir_all(&dir);
+    }
+}
