@@ -378,6 +378,20 @@ impl Database {
         let _ = self
             .conn
             .execute("ALTER TABLE filter_rules ADD COLUMN notify_style TEXT", []);
+        let _ = self
+            .conn
+            .execute("ALTER TABLE drafts ADD COLUMN body_html TEXT", []);
+        let _ = self.conn.execute(
+            "ALTER TABLE drafts ADD COLUMN inline_images_json TEXT NOT NULL DEFAULT '[]'",
+            [],
+        );
+        let _ = self
+            .conn
+            .execute("ALTER TABLE scheduled_emails ADD COLUMN body_html TEXT", []);
+        let _ = self.conn.execute(
+            "ALTER TABLE scheduled_emails ADD COLUMN inline_images_json TEXT NOT NULL DEFAULT '[]'",
+            [],
+        );
         Ok(())
     }
 
@@ -2407,11 +2421,23 @@ impl Database {
     pub fn save_draft(&self, draft: &DraftItem) -> Result<(), String> {
         let r_json = serde_json::to_string(&draft.recipients).unwrap_or_else(|_| "[]".into());
         let a_json = serde_json::to_string(&draft.attachments).unwrap_or_else(|_| "[]".into());
+        let i_json = serde_json::to_string(&draft.inline_images).unwrap_or_else(|_| "[]".into());
         self.conn
             .execute(
-                "INSERT OR REPLACE INTO drafts (id, recipients_json, cc, subject, body, attachments_json, updated_at)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
-                params![draft.id, r_json, draft.cc, draft.subject, draft.body, a_json, draft.updated_at],
+                "INSERT OR REPLACE INTO drafts
+                 (id, recipients_json, cc, subject, body, body_html, attachments_json, inline_images_json, updated_at)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
+                params![
+                    draft.id,
+                    r_json,
+                    draft.cc,
+                    draft.subject,
+                    draft.body,
+                    draft.body_html,
+                    a_json,
+                    i_json,
+                    draft.updated_at
+                ],
             )
             .map_err(|e| format!("保存草稿失败: {}", e))?;
         Ok(())
@@ -2427,20 +2453,26 @@ impl Database {
     pub fn list_drafts(&self) -> Result<Vec<DraftItem>, String> {
         let mut stmt = self
             .conn
-            .prepare("SELECT id, recipients_json, cc, subject, body, attachments_json, updated_at FROM drafts ORDER BY rowid DESC")
+            .prepare(
+                "SELECT id, recipients_json, cc, subject, body, body_html, attachments_json, COALESCE(inline_images_json, '[]'), updated_at
+                 FROM drafts ORDER BY rowid DESC",
+            )
             .map_err(|e| format!("读取草稿箱失败: {}", e))?;
         let rows = stmt
             .query_map([], |row| {
                 let r_json: String = row.get(1)?;
-                let a_json: String = row.get(5)?;
+                let a_json: String = row.get(6)?;
+                let i_json: String = row.get(7)?;
                 Ok(DraftItem {
                     id: row.get(0)?,
                     recipients: serde_json::from_str(&r_json).unwrap_or_default(),
                     cc: row.get(2)?,
                     subject: row.get(3)?,
                     body: row.get(4)?,
+                    body_html: row.get(5)?,
                     attachments: serde_json::from_str(&a_json).unwrap_or_default(),
-                    updated_at: row.get(6)?,
+                    inline_images: serde_json::from_str(&i_json).unwrap_or_default(),
+                    updated_at: row.get(8)?,
                 })
             })
             .map_err(|e| format!("解析草稿箱失败: {}", e))?;
@@ -2450,11 +2482,12 @@ impl Database {
     pub fn add_scheduled_email(&self, item: &ScheduledEmailItem) -> Result<(), String> {
         let r_json = serde_json::to_string(&item.recipients).unwrap_or_else(|_| "[]".into());
         let a_json = serde_json::to_string(&item.attachments).unwrap_or_else(|_| "[]".into());
+        let i_json = serde_json::to_string(&item.inline_images).unwrap_or_else(|_| "[]".into());
         self.conn
             .execute(
                 "INSERT OR REPLACE INTO scheduled_emails
-                 (id, account_id, recipients_json, cc, subject, body, attachments_json, scheduled_at_ms, scheduled_label, status)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
+                 (id, account_id, recipients_json, cc, subject, body, body_html, attachments_json, inline_images_json, scheduled_at_ms, scheduled_label, status)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)",
                 params![
                     item.id,
                     item.account_id,
@@ -2462,7 +2495,9 @@ impl Database {
                     item.cc,
                     item.subject,
                     item.body,
+                    item.body_html,
                     a_json,
+                    i_json,
                     item.scheduled_at_ms,
                     item.scheduled_label,
                     item.status
@@ -2476,14 +2511,15 @@ impl Database {
         let mut stmt = self
             .conn
             .prepare(
-                "SELECT id, account_id, recipients_json, cc, subject, body, attachments_json, scheduled_at_ms, scheduled_label, status
+                "SELECT id, account_id, recipients_json, cc, subject, body, body_html, attachments_json, COALESCE(inline_images_json, '[]'), scheduled_at_ms, scheduled_label, status
                  FROM scheduled_emails WHERE status = 'pending' ORDER BY scheduled_at_ms ASC",
             )
             .map_err(|e| format!("查询定时发送队列失败: {}", e))?;
         let rows = stmt
             .query_map([], |row| {
                 let r_json: String = row.get(2)?;
-                let a_json: String = row.get(6)?;
+                let a_json: String = row.get(7)?;
+                let i_json: String = row.get(8)?;
                 Ok(ScheduledEmailItem {
                     id: row.get(0)?,
                     account_id: row.get(1)?,
@@ -2491,10 +2527,12 @@ impl Database {
                     cc: row.get(3)?,
                     subject: row.get(4)?,
                     body: row.get(5)?,
+                    body_html: row.get(6)?,
                     attachments: serde_json::from_str(&a_json).unwrap_or_default(),
-                    scheduled_at_ms: row.get(7)?,
-                    scheduled_label: row.get(8)?,
-                    status: row.get(9)?,
+                    inline_images: serde_json::from_str(&i_json).unwrap_or_default(),
+                    scheduled_at_ms: row.get(9)?,
+                    scheduled_label: row.get(10)?,
+                    status: row.get(11)?,
                 })
             })
             .map_err(|e| format!("解析定时队列失败: {}", e))?;

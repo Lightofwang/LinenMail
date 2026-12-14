@@ -1356,6 +1356,222 @@ pub fn fetch_email_html_blocking(
     Ok(html)
 }
 
+const MAX_SINGLE_INLINE_IMAGE_BYTES: usize = 2 * 1024 * 1024;
+const MAX_TOTAL_INLINE_IMAGE_BYTES: usize = 6 * 1024 * 1024;
+
+#[derive(Debug, Clone)]
+struct ValidatedInlineImage {
+    cid: String,
+    mime_type: String,
+    content_type: ContentType,
+    bytes: Vec<u8>,
+    content_base64: String,
+}
+
+fn is_allowed_inline_image_mime(mime: &str) -> bool {
+    matches!(
+        mime.trim().to_ascii_lowercase().as_str(),
+        "image/png" | "image/jpeg" | "image/webp" | "image/gif"
+    )
+}
+
+fn is_valid_inline_cid(cid: &str) -> bool {
+    !cid.is_empty()
+        && cid.len() <= 200
+        && cid
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'@' | b'-'))
+}
+
+fn wrap_outgoing_html_document(fragment: &str) -> String {
+    let trimmed = fragment.trim();
+    let lower = trimmed.to_ascii_lowercase();
+    if lower.starts_with("<!doctype") || lower.starts_with("<html") {
+        return trimmed.to_string();
+    }
+    format!(
+        "<!DOCTYPE html><html><head><meta charset=\"utf-8\"></head><body style=\"margin:0;padding:0;font-family:-apple-system,BlinkMacSystemFont,'Segoe UI','PingFang SC','Microsoft YaHei',sans-serif;font-size:15px;line-height:1.65;color:#231914;\">{}</body></html>",
+        trimmed
+    )
+}
+
+fn prepare_validated_inline_images(
+    body_html: Option<&str>,
+    inline_images: &[InlineImageAttachment],
+) -> Result<Vec<ValidatedInlineImage>, String> {
+    let html = match body_html.map(str::trim).filter(|s| !s.is_empty()) {
+        Some(h) => h,
+        None => return Ok(Vec::new()),
+    };
+    let html_lower = html.to_ascii_lowercase();
+
+    let mut validated: Vec<ValidatedInlineImage> = Vec::new();
+    let mut seen_cids: std::collections::HashSet<String> = std::collections::HashSet::new();
+    let mut total_bytes: usize = 0;
+
+    for img in inline_images {
+        let cid = img.cid.trim();
+        if !is_valid_inline_cid(cid) {
+            return Err(format!("内联图片标识格式无效: {}", cid));
+        }
+        let cid_lower = cid.to_ascii_lowercase();
+        let needle = format!("cid:{}", cid_lower);
+        if !html_lower.contains(&needle) {
+            // Skip orphan inline images that were deleted from the editor body
+            continue;
+        }
+        if !seen_cids.insert(cid_lower) {
+            continue;
+        }
+
+        let mime_norm = img.mime_type.trim().to_ascii_lowercase();
+        if !is_allowed_inline_image_mime(&mime_norm) {
+            return Err(format!("不支持的内联图片格式: {}", img.mime_type));
+        }
+        let content_type = mime_norm
+            .parse::<ContentType>()
+            .map_err(|_| format!("内联图片 MIME 类型解析失败: {}", mime_norm))?;
+
+        let compact_b64: String = img
+            .content_base64
+            .chars()
+            .filter(|c| !c.is_whitespace())
+            .collect();
+        let bytes = B64
+            .decode(&compact_b64)
+            .map_err(|e| format!("内联图片解码失败 ({}): {}", img.name, e))?;
+
+        if bytes.is_empty() {
+            return Err(format!("内联图片内容为空: {}", img.name));
+        }
+        if bytes.len() > MAX_SINGLE_INLINE_IMAGE_BYTES {
+            return Err(format!("内联图片 {} 超过 2 MB 上限", img.name));
+        }
+        total_bytes = total_bytes.saturating_add(bytes.len());
+        if total_bytes > MAX_TOTAL_INLINE_IMAGE_BYTES {
+            return Err("内联图片总大小超过 6 MB 上限，请适当删减或转为常规附件".into());
+        }
+
+        let canonical_b64 = B64.encode(&bytes);
+        validated.push(ValidatedInlineImage {
+            cid: cid.to_string(),
+            mime_type: mime_norm,
+            content_type,
+            bytes,
+            content_base64: canonical_b64,
+        });
+    }
+
+    Ok(validated)
+}
+
+fn build_outgoing_mime_message(
+    from_mailbox: Mailbox,
+    payload: &SendEmailPayload,
+    prepared_attachments: &[(EmailAttachment, Vec<u8>)],
+    validated_inline_images: &[ValidatedInlineImage],
+) -> Result<Message, String> {
+    let mut builder = Message::builder()
+        .from(from_mailbox)
+        .subject(&payload.subject);
+
+    for rcpt in &payload.recipients {
+        let cleaned = rcpt.trim();
+        if cleaned.is_empty() {
+            continue;
+        }
+        let mb: Mailbox = cleaned
+            .parse()
+            .map_err(|e| format!("收件人地址 {} 格式无效: {}", cleaned, e))?;
+        builder = builder.to(mb);
+    }
+
+    if !payload.cc.trim().is_empty() {
+        for cc_addr in payload.cc.split(|c| c == ',' || c == ';') {
+            let cleaned = cc_addr.trim();
+            if cleaned.is_empty() {
+                continue;
+            }
+            let mb: Mailbox = cleaned
+                .parse()
+                .map_err(|e| format!("抄送地址 {} 格式无效: {}", cleaned, e))?;
+            builder = builder.cc(mb);
+        }
+    }
+
+    let has_normal_attachments = prepared_attachments.iter().any(|(_, b)| !b.is_empty());
+    let trimmed_html = payload
+        .body_html
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+
+    let append_normal_attachments = |mut mixed: MultiPart| -> MultiPart {
+        let fallback_ct =
+            ContentType::parse("application/octet-stream").unwrap_or(ContentType::TEXT_PLAIN);
+        for (att, bytes) in prepared_attachments {
+            if bytes.is_empty() {
+                continue;
+            }
+            let content_type = att
+                .mime_type
+                .parse::<ContentType>()
+                .unwrap_or_else(|_| fallback_ct.clone());
+            mixed = mixed.singlepart(
+                Attachment::new(sanitize_filename(&att.name)).body(bytes.clone(), content_type),
+            );
+        }
+        mixed
+    };
+
+    if let Some(html_frag) = trimmed_html {
+        let html_doc = wrap_outgoing_html_document(html_frag);
+        let alt = MultiPart::alternative()
+            .singlepart(SinglePart::plain(payload.body.clone()))
+            .singlepart(SinglePart::html(html_doc));
+
+        if !validated_inline_images.is_empty() {
+            let mut related = MultiPart::related().multipart(alt);
+            for img in validated_inline_images {
+                related = related.singlepart(
+                    Attachment::new_inline(img.cid.clone())
+                        .body(img.bytes.clone(), img.content_type.clone()),
+                );
+            }
+            if has_normal_attachments {
+                let mixed = append_normal_attachments(MultiPart::mixed().multipart(related));
+                builder
+                    .multipart(mixed)
+                    .map_err(|e| format!("构建图文附件邮件失败: {}", e))
+            } else {
+                builder
+                    .multipart(related)
+                    .map_err(|e| format!("构建内联图文邮件失败: {}", e))
+            }
+        } else if has_normal_attachments {
+            let mixed = append_normal_attachments(MultiPart::mixed().multipart(alt));
+            builder
+                .multipart(mixed)
+                .map_err(|e| format!("构建富文本附件邮件失败: {}", e))
+        } else {
+            builder
+                .multipart(alt)
+                .map_err(|e| format!("构建富文本邮件失败: {}", e))
+        }
+    } else if has_normal_attachments {
+        let mixed = append_normal_attachments(
+            MultiPart::mixed().singlepart(SinglePart::plain(payload.body.clone())),
+        );
+        builder
+            .multipart(mixed)
+            .map_err(|e| format!("构建带附件邮件失败: {}", e))
+    } else {
+        builder
+            .body(payload.body.clone())
+            .map_err(|e| format!("构建邮件正文失败: {}", e))
+    }
+}
+
 pub fn send_email_blocking(
     db_mutex: &Mutex<Database>,
     payload: &SendEmailPayload,
@@ -1363,6 +1579,9 @@ pub fn send_email_blocking(
     if payload.recipients.is_empty() {
         return Err("请至少填写一位收件人".into());
     }
+
+    let validated_inline_images =
+        prepare_validated_inline_images(payload.body_html.as_deref(), &payload.inline_images)?;
 
     let (secret_rec_opt, profile) = {
         let db = db_mutex.lock().map_err(|_| "数据库锁异常".to_string())?;
@@ -1416,56 +1635,12 @@ pub fn send_email_blocking(
                 .or_else(|_| rec.account.email.parse())
                 .map_err(|e| format!("发件人邮箱格式无效: {}", e))?;
 
-            let mut builder = Message::builder()
-                .from(from_mailbox)
-                .subject(&payload.subject);
-
-            for rcpt in &payload.recipients {
-                let cleaned = rcpt.trim();
-                if cleaned.is_empty() {
-                    continue;
-                }
-                let mb: Mailbox = cleaned
-                    .parse()
-                    .map_err(|e| format!("收件人地址 {} 格式无效: {}", cleaned, e))?;
-                builder = builder.to(mb);
-            }
-
-            if !payload.cc.trim().is_empty() {
-                for cc_addr in payload.cc.split(|c| c == ',' || c == ';') {
-                    let cleaned = cc_addr.trim();
-                    if cleaned.is_empty() {
-                        continue;
-                    }
-                    let mb: Mailbox = cleaned
-                        .parse()
-                        .map_err(|e| format!("抄送地址 {} 格式无效: {}", cleaned, e))?;
-                    builder = builder.cc(mb);
-                }
-            }
-
-            let email_msg = if prepared_attachments.iter().any(|(_, b)| !b.is_empty()) {
-                let mut multipart = MultiPart::mixed().singlepart(SinglePart::plain(payload.body.clone()));
-                for (att, bytes) in &prepared_attachments {
-                    if bytes.is_empty() {
-                        continue;
-                    }
-                    let content_type = att
-                        .mime_type
-                        .parse::<ContentType>()
-                        .unwrap_or(ContentType::parse("application/octet-stream").unwrap());
-                    multipart = multipart.singlepart(
-                        Attachment::new(sanitize_filename(&att.name)).body(bytes.clone(), content_type),
-                    );
-                }
-                builder
-                    .multipart(multipart)
-                    .map_err(|e| format!("构建带附件邮件失败: {}", e))?
-            } else {
-                builder
-                    .body(payload.body.clone())
-                    .map_err(|e| format!("构建邮件正文失败: {}", e))?
-            };
+            let email_msg = build_outgoing_mime_message(
+                from_mailbox,
+                payload,
+                &prepared_attachments,
+                &validated_inline_images,
+            )?;
 
             let mailer = build_smtp_transport(smtp_host, smtp_port, &rec.account.email, &rec.auth_code)?;
             mailer
@@ -1491,6 +1666,26 @@ pub fn send_email_blocking(
         stored_atts.push(att);
     }
 
+    let local_body_html = payload
+        .body_html
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(|html| {
+            if validated_inline_images.is_empty() {
+                html.to_string()
+            } else {
+                let mut cid_map = std::collections::HashMap::new();
+                for img in &validated_inline_images {
+                    cid_map.insert(
+                        img.cid.to_ascii_lowercase(),
+                        format!("data:{};base64,{}", img.mime_type, img.content_base64),
+                    );
+                }
+                resolve_cid_references(html, &cid_map)
+            }
+        });
+
     let lines: Vec<String> = payload
         .body
         .lines()
@@ -1501,10 +1696,19 @@ pub fn send_email_blocking(
     let preview = lines
         .first()
         .cloned()
-        .unwrap_or_else(|| "（无正文）".into())
+        .unwrap_or_else(|| {
+            if !validated_inline_images.is_empty() {
+                "[图片]".into()
+            } else {
+                "（无正文）".into()
+            }
+        })
         .chars()
         .take(72)
         .collect();
+
+    let has_explicit_signoff =
+        local_body_html.is_some() || payload.body.contains("\n--\n") || payload.body.contains("\r\n--\r\n");
 
     let first_rcpt = payload.recipients[0].clone();
     let mail = EmailItem {
@@ -1534,12 +1738,20 @@ pub fn send_email_blocking(
         attachment: stored_atts.first().cloned(),
         attachments: stored_atts,
         paragraphs: if lines.is_empty() {
-            vec!["（无正文）".into()]
+            vec![if !validated_inline_images.is_empty() {
+                "[图片]".into()
+            } else {
+                "（无正文）".into()
+            }]
         } else {
             lines
         },
-        body_html: None,
-        signoff: format!("祝好，{}", profile.name),
+        body_html: local_body_html,
+        signoff: if has_explicit_signoff {
+            String::new()
+        } else {
+            format!("祝好，{}", profile.name)
+        },
     };
 
     db.insert_email(&mail, None)?;
@@ -3459,4 +3671,121 @@ pub fn run_account_imap_idle_loop<F>(
 
     idle_active.store(false, Ordering::SeqCst);
 }
+
+#[cfg(test)]
+mod compose_mime_tests {
+    use super::*;
+
+    fn sample_png_b64() -> String {
+        // Minimal valid 1x1 PNG bytes
+        B64.encode([
+            0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A, 0x00, 0x00, 0x00, 0x0D, 0x49, 0x48,
+            0x44, 0x52, 0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x01, 0x08, 0x06, 0x00, 0x00,
+            0x00, 0x1F, 0x15, 0xC4, 0x89,
+        ])
+    }
+
+    #[test]
+    fn builds_mixed_related_alternative_mime_with_inline_cid_and_attachment() {
+        let cid = "img-1734160000000-ab12@linenmail.local";
+        let orphan_cid = "img-orphan-9999@linenmail.local";
+        let payload = SendEmailPayload {
+            account_id: None,
+            recipients: vec!["bob@example.com".into()],
+            cc: String::new(),
+            subject: "带截图与附件测试".into(),
+            body: "请查收截图 [图片]".into(),
+            body_html: Some(format!(
+                "<p>请查收截图</p><p><img src=\"cid:{}\" alt=\"图片\"></p>",
+                cid
+            )),
+            attachments: vec![],
+            inline_images: vec![
+                InlineImageAttachment {
+                    cid: cid.into(),
+                    name: "shot.png".into(),
+                    mime_type: "image/png".into(),
+                    size_bytes: 33,
+                    content_base64: sample_png_b64(),
+                },
+                InlineImageAttachment {
+                    cid: orphan_cid.into(),
+                    name: "deleted.png".into(),
+                    mime_type: "image/png".into(),
+                    size_bytes: 33,
+                    content_base64: sample_png_b64(),
+                },
+            ],
+        };
+
+        let validated =
+            prepare_validated_inline_images(payload.body_html.as_deref(), &payload.inline_images)
+                .expect("valid inline image");
+        assert_eq!(validated.len(), 1);
+        assert_eq!(validated[0].cid, cid);
+
+        let att = EmailAttachment {
+            id: "att-1".into(),
+            name: "report.pdf".into(),
+            size: "4 B".into(),
+            mime_type: "application/pdf".into(),
+            size_bytes: 4,
+            local_path: None,
+            cached: false,
+            content_base64: None,
+        };
+        let from_mb: Mailbox = "Alice <alice@example.com>".parse().expect("valid from");
+        let msg = build_outgoing_mime_message(
+            from_mb,
+            &payload,
+            &[(att, b"%PDF".to_vec())],
+            &validated,
+        )
+        .expect("mime build ok");
+
+        let raw = String::from_utf8_lossy(&msg.formatted()).to_string();
+        assert!(raw.contains("multipart/mixed"));
+        assert!(raw.contains("multipart/related"));
+        assert!(raw.contains("multipart/alternative"));
+        assert!(raw.contains("Content-Disposition: inline"));
+        assert!(raw.contains(&format!("Content-ID: <{}>", cid)));
+        assert!(raw.contains(&format!("cid:{}", cid)));
+        assert!(!raw.contains(orphan_cid));
+        assert!(raw.contains("Content-Disposition: attachment"));
+        assert!(raw.contains("report.pdf"));
+    }
+
+    #[test]
+    fn rejects_invalid_mime_cid_injection_and_oversized_inline_images() {
+        let html = Some("<p><img src=\"cid:img-1@linenmail.local\"></p>");
+
+        let svg = vec![InlineImageAttachment {
+            cid: "img-1@linenmail.local".into(),
+            name: "evil.svg".into(),
+            mime_type: "image/svg+xml".into(),
+            size_bytes: 10,
+            content_base64: B64.encode(b"<svg/>"),
+        }];
+        assert!(prepare_validated_inline_images(html, &svg).is_err());
+
+        let injected = vec![InlineImageAttachment {
+            cid: "img-1>\r\nBcc:evil@example.com".into(),
+            name: "shot.png".into(),
+            mime_type: "image/png".into(),
+            size_bytes: 10,
+            content_base64: sample_png_b64(),
+        }];
+        assert!(prepare_validated_inline_images(html, &injected).is_err());
+
+        let huge = vec![InlineImageAttachment {
+            cid: "img-1@linenmail.local".into(),
+            name: "huge.png".into(),
+            mime_type: "image/png".into(),
+            size_bytes: (MAX_SINGLE_INLINE_IMAGE_BYTES + 1) as i64,
+            content_base64: B64.encode(vec![0u8; MAX_SINGLE_INLINE_IMAGE_BYTES + 1]),
+        }];
+        assert!(prepare_validated_inline_images(html, &huge).is_err());
+    }
+}
+
 

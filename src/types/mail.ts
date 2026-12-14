@@ -304,13 +304,23 @@ export interface SystemSettingsState {
   defaultNotifyStyle?: FilterNotifyStyle;
 }
 
+export interface InlineImageAttachment {
+  cid: string;
+  name: string;
+  mimeType: string;
+  sizeBytes: number;
+  contentBase64: string;
+}
+
 export interface SendEmailPayload {
   accountId?: string | null;
   recipients: string[];
   cc: string;
   subject: string;
   body: string;
+  bodyHtml?: string | null;
   attachments: EmailAttachment[];
+  inlineImages?: InlineImageAttachment[];
 }
 
 export interface ScheduledEmailItem {
@@ -320,7 +330,9 @@ export interface ScheduledEmailItem {
   cc: string;
   subject: string;
   body: string;
+  bodyHtml?: string | null;
   attachments: EmailAttachment[];
+  inlineImages?: InlineImageAttachment[];
   scheduledAtMs: number;
   scheduledLabel: string;
   status: string;
@@ -332,7 +344,9 @@ export interface DraftItem {
   cc: string;
   subject: string;
   body: string;
+  bodyHtml?: string | null;
   attachments: EmailAttachment[];
+  inlineImages?: InlineImageAttachment[];
   updatedAt: string;
   source?: 'local' | 'remote';
   remoteEmailId?: string;
@@ -402,8 +416,10 @@ export interface ComposePrefill {
   cc?: string;
   subject?: string;
   body?: string;
+  bodyHtml?: string | null;
   attachment?: EmailAttachment | null;
   attachments?: EmailAttachment[];
+  inlineImages?: InlineImageAttachment[];
 }
 
 export type SearchMatchField = 'sender' | 'subject' | 'body' | 'attachment';

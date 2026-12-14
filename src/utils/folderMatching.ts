@@ -139,6 +139,7 @@ export function buildUnifiedDrafts(
         cc: m.cc || '',
         subject: m.subject === '（无主题）' ? '' : m.subject,
         body: bodyText,
+        bodyHtml: m.bodyHtml ?? null,
         attachments: m.attachments && m.attachments.length > 0 ? m.attachments : m.attachment ? [m.attachment] : [],
         updatedAt: m.time || m.fullTime,
         source: 'remote' as const,

@@ -338,6 +338,16 @@ fn default_notify_style() -> String {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
+pub struct InlineImageAttachment {
+    pub cid: String,
+    pub name: String,
+    pub mime_type: String,
+    pub size_bytes: i64,
+    pub content_base64: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct SendEmailPayload {
     pub account_id: Option<String>,
     pub recipients: Vec<String>,
@@ -346,7 +356,11 @@ pub struct SendEmailPayload {
     pub subject: String,
     pub body: String,
     #[serde(default)]
+    pub body_html: Option<String>,
+    #[serde(default)]
     pub attachments: Vec<EmailAttachment>,
+    #[serde(default)]
+    pub inline_images: Vec<InlineImageAttachment>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -358,7 +372,11 @@ pub struct ScheduledEmailItem {
     pub cc: String,
     pub subject: String,
     pub body: String,
+    #[serde(default)]
+    pub body_html: Option<String>,
     pub attachments: Vec<EmailAttachment>,
+    #[serde(default)]
+    pub inline_images: Vec<InlineImageAttachment>,
     pub scheduled_at_ms: i64,
     pub scheduled_label: String,
     pub status: String,
@@ -372,7 +390,11 @@ pub struct DraftItem {
     pub cc: String,
     pub subject: String,
     pub body: String,
+    #[serde(default)]
+    pub body_html: Option<String>,
     pub attachments: Vec<EmailAttachment>,
+    #[serde(default)]
+    pub inline_images: Vec<InlineImageAttachment>,
     pub updated_at: String,
 }
 

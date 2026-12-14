@@ -402,7 +402,9 @@ pub fn run() {
                             cc: item.cc.clone(),
                             subject: item.subject.clone(),
                             body: item.body.clone(),
+                            body_html: item.body_html.clone(),
                             attachments: item.attachments.clone(),
+                            inline_images: item.inline_images.clone(),
                         };
                         let send_res = tokio::task::spawn_blocking(move || {
                             send_email_blocking(&db_send, &payload)

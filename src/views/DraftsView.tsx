@@ -1,8 +1,10 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { AccountSwitcher } from '../components/AccountSwitcher';
+import { EmailBodyRenderer } from '../components/EmailBodyRenderer';
 import { MailFolderStrip } from '../components/MailFolderStrip';
 import { ConnectedAccount, DraftItem, ImapFolderItem, MailFolder } from '../types/mail';
 import { AccountScope, getAccountCompactLabel } from '../utils/accountScope';
+import { hydrateCidHtmlForPreview } from '../utils/composeRichText';
 import { useMobileBackHandler } from '../utils/mobileBackHandler';
 
 interface DraftsViewProps {
@@ -118,6 +120,15 @@ export const DraftsView: React.FC<DraftsViewProps> = ({
       null
     );
   }, [filteredDrafts, activeDraftId]);
+
+  const activeDraftPreviewHtml = useMemo(() => {
+    if (!activeDraft?.bodyHtml?.trim()) return null;
+    const hydrated = hydrateCidHtmlForPreview(
+      activeDraft.bodyHtml,
+      activeDraft.inlineImages ?? []
+    );
+    return hydrated || null;
+  }, [activeDraft]);
 
   return (
     <main className="flex-1 min-h-0 flex flex-col md:flex-row gap-3 lg:gap-4 overflow-hidden">
@@ -383,11 +394,12 @@ export const DraftsView: React.FC<DraftsViewProps> = ({
                   ? draft.recipients.join(', ')
                   : '（未填写收件人）';
               const subjectText = draft.subject.trim() || '（无主题）';
+              const hasInlineImages = (draft.inlineImages?.length ?? 0) > 0;
               const previewText =
                 draft.body
                   .split(/\r?\n/)
                   .map((l) => l.trim())
-                  .find(Boolean) || '（暂无正文内容）';
+                  .find(Boolean) || (hasInlineImages ? '[图片]' : '（暂无正文内容）');
 
               return (
                 <li
@@ -462,14 +474,25 @@ export const DraftsView: React.FC<DraftsViewProps> = ({
                         {draft.source === 'remote' ? '云端草稿 · ' : ''}
                         {previewText}
                       </p>
-                      {draft.attachments.length > 0 && (
-                        <span
-                          className="material-symbols-outlined text-body-md text-light-on-surface-variant shrink-0"
-                          aria-label="含附件"
-                        >
-                          attach_file
-                        </span>
-                      )}
+                      <div className="flex items-center gap-1 shrink-0">
+                        {hasInlineImages && (
+                          <span
+                            className="material-symbols-outlined text-body-md text-light-on-surface-variant shrink-0"
+                            aria-label="含内联图片"
+                            title="含内联图片"
+                          >
+                            image
+                          </span>
+                        )}
+                        {draft.attachments.length > 0 && (
+                          <span
+                            className="material-symbols-outlined text-body-md text-light-on-surface-variant shrink-0"
+                            aria-label="含附件"
+                          >
+                            attach_file
+                          </span>
+                        )}
+                      </div>
                     </div>
                   </div>
                 </li>
@@ -613,7 +636,21 @@ export const DraftsView: React.FC<DraftsViewProps> = ({
             {/* Scrollable Draft Body & Attachments */}
             <div className="flex-1 min-h-0 overflow-y-auto px-4 py-5 md:px-8 md:py-7 linen-scroll">
               <div className="w-full max-w-[840px] mx-auto flex flex-col gap-6">
-              {activeDraft.body.trim() ? (
+              {activeDraftPreviewHtml ? (
+                <EmailBodyRenderer
+                  emailId={activeDraft.id}
+                  subject={activeDraft.subject}
+                  paragraphs={
+                    activeDraft.body
+                      ? activeDraft.body
+                          .split(/\r?\n/)
+                          .map((l) => l.trim())
+                          .filter(Boolean)
+                      : []
+                  }
+                  bodyHtml={activeDraftPreviewHtml}
+                />
+              ) : activeDraft.body.trim() ? (
                 <div className="w-full font-body text-body-lg text-light-on-surface leading-relaxed whitespace-pre-wrap">
                   {activeDraft.body}
                 </div>

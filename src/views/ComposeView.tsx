@@ -7,11 +7,24 @@ import {
   ContactItem,
   DraftItem,
   EmailAttachment,
+  InlineImageAttachment,
   LlmProfile,
   ScheduledEmailItem,
   UserProfile,
 } from '../types/mail';
 import { polishEmailDraftWithAi } from '../utils/aiClient';
+import {
+  buildDataUrlFromInlineImage,
+  compressInlineImageFile,
+  extractPlainTextFromEditorHtml,
+  extractReferencedCidsFromHtml,
+  formatInlineBytes,
+  hydrateDraftHtmlForEditor,
+  normalizeUserLinkHref,
+  restoreInlineImagesAfterAiPolish,
+  serializeEditorHtmlForSend,
+  serializeHtmlForAiPolish,
+} from '../utils/composeRichText';
 
 function getAttachmentSubjectTitle(fileName: string): string {
   const trimmed = fileName.trim();
@@ -65,7 +78,9 @@ interface ComposeViewProps {
     cc: string;
     subject: string;
     body: string;
+    bodyHtml?: string | null;
     attachments: EmailAttachment[];
+    inlineImages?: InlineImageAttachment[];
   }) => Promise<{ ok: boolean; sentId?: string; error?: string }>;
   onScheduleEmail: (item: ScheduledEmailItem) => Promise<void>;
   onSaveDraft: (draft: DraftItem) => Promise<void>;
@@ -106,6 +121,14 @@ export const ComposeView: React.FC<ComposeViewProps> = ({
   const [ccInput, setCcInput] = useState('');
   const [subject, setSubject] = useState(prefill?.subject ?? '');
   const [body, setBody] = useState(prefill?.body ?? '');
+  const [inlineImages, setInlineImages] = useState<InlineImageAttachment[]>(
+    () => prefill?.inlineImages ?? []
+  );
+  const [selectedImageCid, setSelectedImageCid] = useState<string | null>(null);
+  const [linkBarOpen, setLinkBarOpen] = useState(false);
+  const [linkUrlInput, setLinkUrlInput] = useState('');
+  const [linkLabelInput, setLinkLabelInput] = useState('');
+  const [linkError, setLinkError] = useState<string | null>(null);
   const [signatureText, setSignatureText] = useState(profile.signature || '');
   const [includeSignature, setIncludeSignature] = useState(
     Boolean(profile.signature && profile.signature.trim().length > 0)
@@ -131,12 +154,21 @@ export const ComposeView: React.FC<ComposeViewProps> = ({
 
   const [polishing, setPolishing] = useState(false);
   const [polishModel, setPolishModel] = useState<string | null>(null);
-  const [originalDraftBeforePolish, setOriginalDraftBeforePolish] = useState<string | null>(null);
+  const [originalDraftBeforePolish, setOriginalDraftBeforePolish] = useState<{
+    html: string;
+    plainText: string;
+    inlineImages: InlineImageAttachment[];
+  } | null>(null);
   const [isDraggingFiles, setIsDraggingFiles] = useState(false);
   const isMobileNative = mailService.isMobileNative();
 
-  const bodyRef = useRef<HTMLTextAreaElement>(null);
+  const editorRef = useRef<HTMLDivElement>(null);
+  const editorHtmlRef = useRef<string>(
+    hydrateDraftHtmlForEditor(prefill?.bodyHtml, prefill?.body ?? '', prefill?.inlineImages ?? [])
+  );
+  const savedRangeRef = useRef<Range | null>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
+  const imageInputRef = useRef<HTMLInputElement>(null);
   const dragDepthRef = useRef(0);
   const subjectAutoFilledRef = useRef(!(prefill?.subject && prefill.subject.trim().length > 0));
   const pendingSendTimerRef = useRef<number | null>(null);
@@ -147,7 +179,9 @@ export const ComposeView: React.FC<ComposeViewProps> = ({
     cc: string;
     subject: string;
     body: string;
+    bodyHtml?: string | null;
     attachments: EmailAttachment[];
+    inlineImages?: InlineImageAttachment[];
   } | null>(null);
 
   const addAttachmentsAndSyncSubject = useCallback((incoming: EmailAttachment[]) => {
@@ -234,24 +268,71 @@ export const ComposeView: React.FC<ComposeViewProps> = ({
   const onDeleteDraftRef = useRef(onDeleteDraft);
   onDeleteDraftRef.current = onDeleteDraft;
 
-  // When opening a reply with a quoted original message, place the cursor cleanly at the top
-  // (index 0 for fresh reply, or right at the end of carried-over quick-reply draft above the quote)
-  useEffect(() => {
-    const initialBody = prefill?.body;
-    if (!initialBody) return;
-    const quoteIdx = initialBody.indexOf('\n\n---------- ');
-    if (quoteIdx < 0) return;
-    const hasPrefilledRecipients = Boolean(prefill?.recipients && prefill.recipients.length > 0);
-    const frame = window.requestAnimationFrame(() => {
-      const el = bodyRef.current;
-      if (!el) return;
-      if (hasPrefilledRecipients) {
-        el.focus();
+  const syncFromEditorDom = useCallback((markSaved = false) => {
+    const el = editorRef.current;
+    if (!el) return;
+    const html = el.innerHTML;
+    editorHtmlRef.current = html;
+    const plain = extractPlainTextFromEditorHtml(html);
+    setBody(plain);
+    const activeCids = extractReferencedCidsFromHtml(html);
+    setSelectedImageCid((prev) => (prev && activeCids.has(prev.toLowerCase()) ? prev : null));
+    if (markSaved) {
+      setSaveStatus('草稿已自动保存 · 刚刚');
+    }
+  }, []);
+
+  const updateSelectedImageHighlight = useCallback((cid: string | null) => {
+    const el = editorRef.current;
+    if (!el) return;
+    el.querySelectorAll('img.linen-inline-img').forEach((node) => {
+      const img = node as HTMLImageElement;
+      if (cid && img.dataset.cid === cid) {
+        img.setAttribute('data-selected', 'true');
+      } else {
+        img.removeAttribute('data-selected');
       }
-      el.setSelectionRange(quoteIdx, quoteIdx);
-      el.scrollTop = 0;
     });
-    return () => window.cancelAnimationFrame(frame);
+  }, []);
+
+  useEffect(() => {
+    updateSelectedImageHighlight(selectedImageCid);
+  }, [selectedImageCid, updateSelectedImageHighlight]);
+
+  // Hydrate initial sanitized HTML into the WYSIWYG editor and place cursor cleanly above reply quotes
+  useEffect(() => {
+    const el = editorRef.current;
+    if (!el) return;
+    el.innerHTML = editorHtmlRef.current;
+    const plain = extractPlainTextFromEditorHtml(editorHtmlRef.current);
+    setBody(plain);
+
+    const initialBody = prefill?.body || '';
+    const quoteIdx = initialBody.indexOf('\n\n---------- ');
+    if (quoteIdx >= 0 && !prefill?.bodyHtml) {
+      const hasPrefilledRecipients = Boolean(prefill?.recipients && prefill.recipients.length > 0);
+      const frame = window.requestAnimationFrame(() => {
+        if (!editorRef.current) return;
+        if (hasPrefilledRecipients) {
+          editorRef.current.focus();
+        }
+        const range = document.createRange();
+        const firstChild = editorRef.current.firstChild;
+        if (firstChild) {
+          range.setStart(firstChild, 0);
+        } else {
+          range.setStart(editorRef.current, 0);
+        }
+        range.collapse(true);
+        const sel = window.getSelection();
+        if (sel) {
+          sel.removeAllRanges();
+          sel.addRange(range);
+        }
+        editorRef.current.scrollTop = 0;
+      });
+      return () => window.cancelAnimationFrame(frame);
+    }
   }, []);
 
   // Clean up timers on unmount (flush pending send if user navigates away)
@@ -275,6 +356,8 @@ export const ComposeView: React.FC<ComposeViewProps> = ({
   }, [onSendEmail]);
 
   const charCount = body.replace(/\s+/g, '').length;
+  const activeInlineCount = extractReferencedCidsFromHtml(editorHtmlRef.current).size;
+  const isEditorEmpty = body.trim().length === 0 && activeInlineCount === 0;
 
   const resolveFinalCcString = () => {
     const extra = ccInput.trim();
@@ -285,27 +368,310 @@ export const ComposeView: React.FC<ComposeViewProps> = ({
     return list.join(', ');
   };
 
-  const handleFormat = (type: 'bold' | 'italic' | 'list' | 'quote' | 'link') => {
-    const el = bodyRef.current;
+  const captureSelectionIfInsideEditor = () => {
+    const el = editorRef.current;
+    const sel = window.getSelection();
+    if (!el || !sel || sel.rangeCount === 0) return;
+    const range = sel.getRangeAt(0);
+    if (el.contains(range.commonAncestorContainer)) {
+      savedRangeRef.current = range.cloneRange();
+    }
+  };
+
+  const restoreSelectionOrFocusEnd = () => {
+    const el = editorRef.current;
     if (!el) return;
-    const start = el.selectionStart;
-    const end = el.selectionEnd;
-    const selected = body.slice(start, end);
+    el.focus();
+    const sel = window.getSelection();
+    if (!sel) return;
+    if (savedRangeRef.current && el.contains(savedRangeRef.current.commonAncestorContainer)) {
+      sel.removeAllRanges();
+      sel.addRange(savedRangeRef.current);
+      return;
+    }
+    if (sel.rangeCount === 0 || !el.contains(sel.getRangeAt(0).commonAncestorContainer)) {
+      const range = document.createRange();
+      range.selectNodeContents(el);
+      range.collapse(false);
+      sel.removeAllRanges();
+      sel.addRange(range);
+    }
+  };
 
-    let replacement = '';
-    if (type === 'bold') replacement = `**${selected || '重点内容'}**`;
-    if (type === 'italic') replacement = `*${selected || '斜体文字'}*`;
-    if (type === 'list') replacement = `\n- ${selected || '列表项'}`;
-    if (type === 'quote') replacement = `\n> ${selected || '引用内容'}`;
-    if (type === 'link') replacement = `[${selected || '链接文字'}](https://linenmail.cn)`;
+  const insertPlainTextAtSelection = (text: string) => {
+    const el = editorRef.current;
+    if (!el) return;
+    el.focus();
+    const normalized = text.replace(/\r\n/g, '\n');
+    const inserted = document.execCommand('insertText', false, normalized);
+    if (!inserted) {
+      const sel = window.getSelection();
+      if (sel && sel.rangeCount > 0 && el.contains(sel.getRangeAt(0).commonAncestorContainer)) {
+        const range = sel.getRangeAt(0);
+        range.deleteContents();
+        const node = document.createTextNode(normalized);
+        range.insertNode(node);
+        range.setStartAfter(node);
+        range.collapse(true);
+        sel.removeAllRanges();
+        sel.addRange(range);
+      } else {
+        el.appendChild(document.createTextNode(normalized));
+      }
+    }
+    syncFromEditorDom(true);
+  };
 
-    const next = body.slice(0, start) + replacement + body.slice(end);
-    setBody(next);
-    setSaveStatus('草稿已自动保存 · 刚刚');
-    setTimeout(() => {
-      el.focus();
-      el.setSelectionRange(start + replacement.length, start + replacement.length);
-    }, 0);
+  const insertInlineImageElement = (imgMeta: InlineImageAttachment) => {
+    const el = editorRef.current;
+    if (!el) return;
+    const dataUrl = buildDataUrlFromInlineImage(imgMeta);
+    if (!dataUrl) return;
+
+    restoreSelectionOrFocusEnd();
+    const sel = window.getSelection();
+    const imgEl = document.createElement('img');
+    imgEl.src = dataUrl;
+    imgEl.alt = imgMeta.name || '图片';
+    imgEl.dataset.cid = imgMeta.cid;
+    imgEl.className = 'linen-inline-img';
+
+    const trailingBreak = document.createElement('br');
+
+    if (sel && sel.rangeCount > 0 && el.contains(sel.getRangeAt(0).commonAncestorContainer)) {
+      const range = sel.getRangeAt(0);
+      range.deleteContents();
+      const frag = document.createDocumentFragment();
+      frag.appendChild(imgEl);
+      frag.appendChild(trailingBreak);
+      range.insertNode(frag);
+      const nextRange = document.createRange();
+      nextRange.setStartAfter(trailingBreak);
+      nextRange.collapse(true);
+      sel.removeAllRanges();
+      sel.addRange(nextRange);
+      savedRangeRef.current = nextRange.cloneRange();
+    } else {
+      const p = document.createElement('p');
+      p.appendChild(imgEl);
+      el.appendChild(p);
+      const afterP = document.createElement('p');
+      afterP.appendChild(trailingBreak);
+      el.appendChild(afterP);
+    }
+    syncFromEditorDom(true);
+  };
+
+  const handleInsertInlineImages = useCallback(
+    async (files: File[], sourceLabel: 'paste' | 'picker' = 'picker') => {
+      const imageFiles = files.filter((f) => (f.type || '').toLowerCase().startsWith('image/'));
+      if (imageFiles.length === 0) return;
+
+      setSendError(null);
+      const activeCids = extractReferencedCidsFromHtml(editorHtmlRef.current);
+      let runningBytes = inlineImages
+        .filter((item) => activeCids.has(item.cid.toLowerCase()))
+        .reduce((acc, item) => acc + item.sizeBytes, 0);
+
+      const added: InlineImageAttachment[] = [];
+      for (const file of imageFiles) {
+        try {
+          const compressed = await compressInlineImageFile(file, runningBytes);
+          runningBytes += compressed.sizeBytes;
+          added.push(compressed);
+          insertInlineImageElement(compressed);
+        } catch (err) {
+          const msg = err instanceof Error ? err.message : String(err);
+          setSendError(msg || '插入内联图片失败');
+        }
+      }
+
+      if (added.length > 0) {
+        setInlineImages((prev) => {
+          const liveCids = extractReferencedCidsFromHtml(editorHtmlRef.current);
+          const kept = prev.filter((item) => liveCids.has(item.cid.toLowerCase()));
+          return [...kept, ...added];
+        });
+        const totalNewBytes = added.reduce((sum, item) => sum + item.sizeBytes, 0);
+        setSaveStatus(
+          sourceLabel === 'paste'
+            ? `已粘贴内联截图（${formatInlineBytes(totalNewBytes)}）`
+            : added.length === 1
+            ? `已插入内联图片（${formatInlineBytes(totalNewBytes)}）`
+            : `已插入 ${added.length} 张内联图片（共 ${formatInlineBytes(totalNewBytes)}）`
+        );
+      }
+    },
+    [inlineImages, syncFromEditorDom]
+  );
+
+  const removeInlineImageByCid = (cid: string) => {
+    const el = editorRef.current;
+    if (!el) return;
+    el.querySelectorAll('img.linen-inline-img').forEach((node) => {
+      const img = node as HTMLImageElement;
+      if (img.dataset.cid === cid) {
+        img.remove();
+      }
+    });
+    setInlineImages((prev) => prev.filter((item) => item.cid !== cid));
+    setSelectedImageCid(null);
+    syncFromEditorDom(true);
+    setSaveStatus('已移除内联图片');
+  };
+
+  const handleFormat = (type: 'bold' | 'italic' | 'list' | 'quote' | 'link' | 'clear') => {
+    const el = editorRef.current;
+    if (!el) return;
+
+    if (type === 'link') {
+      captureSelectionIfInsideEditor();
+      const selectedText = window.getSelection()?.toString().trim() || '';
+      setLinkLabelInput(selectedText);
+      setLinkUrlInput('');
+      setLinkError(null);
+      setLinkBarOpen((prev) => !prev);
+      return;
+    }
+
+    el.focus();
+    if (type === 'bold') {
+      document.execCommand('bold', false);
+    } else if (type === 'italic') {
+      document.execCommand('italic', false);
+    } else if (type === 'list') {
+      document.execCommand('insertUnorderedList', false);
+    } else if (type === 'quote') {
+      const currentBlock = String(document.queryCommandValue('formatBlock') || '').toLowerCase();
+      if (currentBlock === 'blockquote') {
+        document.execCommand('formatBlock', false, 'p');
+      } else {
+        document.execCommand('formatBlock', false, 'blockquote');
+      }
+    } else if (type === 'clear') {
+      document.execCommand('removeFormat', false);
+      const currentBlock = String(document.queryCommandValue('formatBlock') || '').toLowerCase();
+      if (currentBlock === 'blockquote') {
+        document.execCommand('formatBlock', false, 'p');
+      }
+      if (document.queryCommandState('insertUnorderedList')) {
+        document.execCommand('insertUnorderedList', false);
+      }
+    }
+    syncFromEditorDom(true);
+  };
+
+  const handleConfirmInsertLink = () => {
+    const safeUrl = normalizeUserLinkHref(linkUrlInput);
+    if (!safeUrl) {
+      setLinkError('请输入有效的 https://、http:// 或 mailto: 链接地址');
+      return;
+    }
+    const label = linkLabelInput.trim() || safeUrl;
+    restoreSelectionOrFocusEnd();
+    const el = editorRef.current;
+    const sel = window.getSelection();
+    if (el && sel && sel.rangeCount > 0 && el.contains(sel.getRangeAt(0).commonAncestorContainer)) {
+      const range = sel.getRangeAt(0);
+      range.deleteContents();
+      const anchor = document.createElement('a');
+      anchor.href = safeUrl;
+      anchor.target = '_blank';
+      anchor.rel = 'noopener noreferrer';
+      anchor.textContent = label;
+      range.insertNode(anchor);
+      const space = document.createTextNode(' ');
+      range.setStartAfter(anchor);
+      range.insertNode(space);
+      range.setStartAfter(space);
+      range.collapse(true);
+      sel.removeAllRanges();
+      sel.addRange(range);
+      savedRangeRef.current = range.cloneRange();
+    }
+    setLinkBarOpen(false);
+    setLinkUrlInput('');
+    setLinkLabelInput('');
+    setLinkError(null);
+    syncFromEditorDom(true);
+  };
+
+  const handleEditorPaste = (e: React.ClipboardEvent<HTMLDivElement>) => {
+    const clipboard = e.clipboardData;
+    if (!clipboard) return;
+
+    const imageFiles: File[] = [];
+    if (clipboard.items && clipboard.items.length > 0) {
+      for (let i = 0; i < clipboard.items.length; i += 1) {
+        const item = clipboard.items[i];
+        if (item.kind === 'file' && item.type.toLowerCase().startsWith('image/')) {
+          const f = item.getAsFile();
+          if (f) imageFiles.push(f);
+        }
+      }
+    }
+    if (imageFiles.length === 0 && clipboard.files && clipboard.files.length > 0) {
+      for (let i = 0; i < clipboard.files.length; i += 1) {
+        const f = clipboard.files[i];
+        if ((f.type || '').toLowerCase().startsWith('image/')) {
+          imageFiles.push(f);
+        }
+      }
+    }
+
+    if (imageFiles.length > 0) {
+      e.preventDefault();
+      void handleInsertInlineImages(imageFiles, 'paste');
+      return;
+    }
+
+    // Strip foreign HTML styles/scripts on paste; keep clean plain text with line breaks
+    e.preventDefault();
+    const plain = clipboard.getData('text/plain');
+    if (plain) {
+      insertPlainTextAtSelection(plain);
+    }
+  };
+
+  const handleEditorKeyDown = (e: React.KeyboardEvent<HTMLDivElement>) => {
+    const mod = e.ctrlKey || e.metaKey;
+    if (mod && e.key.toLowerCase() === 'b') {
+      e.preventDefault();
+      handleFormat('bold');
+      return;
+    }
+    if (mod && e.key.toLowerCase() === 'i') {
+      e.preventDefault();
+      handleFormat('italic');
+      return;
+    }
+    if (mod && e.key === 'Enter') {
+      e.preventDefault();
+      handleSend();
+      return;
+    }
+    if ((e.key === 'Backspace' || e.key === 'Delete') && selectedImageCid) {
+      e.preventDefault();
+      removeInlineImageByCid(selectedImageCid);
+    }
+  };
+
+  const handleEditorClick = (e: React.MouseEvent<HTMLDivElement>) => {
+    const target = e.target as HTMLElement | null;
+    if (target && target.tagName === 'IMG' && target.classList.contains('linen-inline-img')) {
+      const cid = target.dataset.cid || null;
+      setSelectedImageCid(cid);
+    } else if (selectedImageCid) {
+      setSelectedImageCid(null);
+    }
+  };
+
+  const handleInlineImagePick = (e: React.ChangeEvent<HTMLInputElement>) => {
+    const files = Array.from(e.target.files || []);
+    if (files.length > 0) {
+      void handleInsertInlineImages(files, 'picker');
+    }
+    e.target.value = '';
   };
 
   const readBrowserFiles = useCallback(
@@ -411,18 +777,43 @@ export const ComposeView: React.FC<ComposeViewProps> = ({
   };
 
   const handlePolish = async () => {
-    if (!body.trim() || polishing) return;
-    const snapshot = body;
+    const currentHtml = editorRef.current?.innerHTML ?? editorHtmlRef.current;
+    const { textWithAnchors, preservedImages } = serializeHtmlForAiPolish(
+      currentHtml,
+      inlineImages
+    );
+    const textWithoutAnchors = textWithAnchors.replace(/\[\[IMG:[^\]]+\]\]/g, '').trim();
+    if (!textWithoutAnchors || polishing) {
+      if (!textWithoutAnchors && !polishing) {
+        setSaveStatus('请先输入正文文字后再使用 AI 美化');
+      }
+      return;
+    }
+
+    const snapshot = {
+      html: currentHtml,
+      plainText: body,
+      inlineImages: [...inlineImages],
+    };
     setSendError(null);
     setPolishing(true);
     try {
-      const res = await polishEmailDraftWithAi(snapshot, activeLlm);
+      const res = await polishEmailDraftWithAi(textWithAnchors, activeLlm);
       if (originalDraftBeforePolish === null) {
         setOriginalDraftBeforePolish(snapshot);
       }
-      setBody(res.text);
+      const restoredHtml = restoreInlineImagesAfterAiPolish(res.text, preservedImages);
+      editorHtmlRef.current = restoredHtml;
+      if (editorRef.current) {
+        editorRef.current.innerHTML = restoredHtml;
+      }
+      setBody(extractPlainTextFromEditorHtml(restoredHtml));
       setPolishModel(res.model);
-      setSaveStatus('AI 润色完成 · 草稿已更新');
+      setSaveStatus(
+        preservedImages.length > 0
+          ? 'AI 润色完成 · 已保留全部内联图片'
+          : 'AI 润色完成 · 草稿已更新'
+      );
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err);
       setSendError(msg || 'AI 美化失败，请检查 AI 大模型配置');
@@ -434,8 +825,14 @@ export const ComposeView: React.FC<ComposeViewProps> = ({
 
   const handleUndoPolish = () => {
     if (originalDraftBeforePolish !== null) {
-      setBody(originalDraftBeforePolish);
+      editorHtmlRef.current = originalDraftBeforePolish.html;
+      if (editorRef.current) {
+        editorRef.current.innerHTML = originalDraftBeforePolish.html;
+      }
+      setBody(originalDraftBeforePolish.plainText);
+      setInlineImages(originalDraftBeforePolish.inlineImages);
       setOriginalDraftBeforePolish(null);
+      setSelectedImageCid(null);
     }
     setPolishModel(null);
   };
@@ -446,7 +843,9 @@ export const ComposeView: React.FC<ComposeViewProps> = ({
     cc: string;
     subject: string;
     body: string;
+    bodyHtml?: string | null;
     attachments: EmailAttachment[];
+    inlineImages?: InlineImageAttachment[];
   }) => {
     setSendingNow(true);
     setSendError(null);
@@ -466,17 +865,14 @@ export const ComposeView: React.FC<ComposeViewProps> = ({
     }
   };
 
-  const composeOutgoingBody = useCallback(() => {
-    const trimmedBody = body.trimEnd();
-    const trimmedSig = signatureText.trim();
-    if (!includeSignature || !trimmedSig) {
-      return body;
-    }
-    if (trimmedBody.endsWith(trimmedSig)) {
-      return trimmedBody;
-    }
-    return trimmedBody ? `${trimmedBody}\n\n--\n${trimmedSig}` : `--\n${trimmedSig}`;
-  }, [body, includeSignature, signatureText]);
+  const buildSerializedPayload = useCallback(
+    (withSignature: boolean) => {
+      const currentHtml = editorRef.current?.innerHTML ?? editorHtmlRef.current;
+      const sig = withSignature && includeSignature && signatureText.trim() ? signatureText : null;
+      return serializeEditorHtmlForSend(currentHtml, inlineImages, sig);
+    },
+    [includeSignature, signatureText, inlineImages]
+  );
 
   const handleSend = () => {
     const finalRecipients =
@@ -492,13 +888,16 @@ export const ComposeView: React.FC<ComposeViewProps> = ({
     if (pendingSendTimerRef.current) window.clearTimeout(pendingSendTimerRef.current);
     if (pendingCountdownRef.current) window.clearInterval(pendingCountdownRef.current);
 
+    const serialized = buildSerializedPayload(true);
     const payload = {
       accountId: selectedSenderAccountId || undefined,
       recipients: finalRecipients,
       cc: resolveFinalCcString(),
       subject: subject.trim() || '（无主题）',
-      body: composeOutgoingBody(),
+      body: serialized.plainText,
+      bodyHtml: serialized.bodyHtml,
       attachments,
+      inlineImages: serialized.activeInlineImages,
     };
     setSendError(null);
 
@@ -558,13 +957,16 @@ export const ComposeView: React.FC<ComposeViewProps> = ({
       setCcList(finalCc.split(/[,;]+/).map((s) => s.trim()).filter(Boolean));
       setCcInput('');
     }
+    const serialized = buildSerializedPayload(false);
     await onSaveDraft({
       id: draftId,
       recipients: finalRecipients,
       cc: finalCc,
       subject,
-      body,
+      body: serialized.plainText,
+      bodyHtml: serialized.draftHtml,
       attachments,
+      inlineImages: serialized.activeInlineImages,
       updatedAt: new Date().toLocaleTimeString('zh-CN', { hour: '2-digit', minute: '2-digit' }),
     });
     setSaveStatus('已保存至草稿箱 · 刚刚');
@@ -582,14 +984,17 @@ export const ComposeView: React.FC<ComposeViewProps> = ({
     }
     setScheduleOpen(false);
     const timeStr = targetDate.toLocaleTimeString('zh-CN', { hour: '2-digit', minute: '2-digit' });
+    const serialized = buildSerializedPayload(true);
     await onScheduleEmail({
       id: `sched-${Date.now()}`,
       accountId: selectedSenderAccountId || null,
       recipients: finalRecipients,
       cc: resolveFinalCcString(),
       subject: subject.trim() || '（无主题）',
-      body: composeOutgoingBody(),
+      body: serialized.plainText,
+      bodyHtml: serialized.bodyHtml,
       attachments,
+      inlineImages: serialized.activeInlineImages,
       scheduledAtMs: targetDate.getTime(),
       scheduledLabel: `${label} ${timeStr}`,
       status: 'pending',
@@ -615,6 +1020,12 @@ export const ComposeView: React.FC<ComposeViewProps> = ({
     setSubject('');
     subjectAutoFilledRef.current = true;
     setBody('');
+    setInlineImages([]);
+    setSelectedImageCid(null);
+    editorHtmlRef.current = '';
+    if (editorRef.current) {
+      editorRef.current.innerHTML = '';
+    }
     setAttachments([]);
     setOriginalDraftBeforePolish(null);
     setPolishModel(null);
@@ -854,153 +1265,294 @@ export const ComposeView: React.FC<ComposeViewProps> = ({
           </div>
 
           {/* Minimalist Inline Formatting Strip */}
-          <div className="shrink-0 flex flex-col sm:flex-row sm:flex-wrap sm:items-center sm:justify-between gap-2 bg-light-surface-container-low rounded-2xl sm:rounded-full px-2.5 py-2 sm:px-3 sm:py-1.5">
-            <div className="flex items-center justify-between sm:justify-start gap-1 sm:gap-gutter-xs min-w-0">
-              <div className="flex items-center gap-0.5 sm:gap-gutter-xs">
+          <div className="shrink-0 flex flex-col gap-2">
+            <div className="flex flex-col sm:flex-row sm:flex-wrap sm:items-center sm:justify-between gap-2 bg-light-surface-container-low rounded-2xl sm:rounded-full px-2.5 py-2 sm:px-3 sm:py-1.5">
+              <div className="flex items-center justify-between sm:justify-start gap-1 sm:gap-gutter-xs min-w-0">
+                <div className="flex items-center gap-0.5 sm:gap-gutter-xs overflow-x-auto linen-scroll-x min-w-0">
+                  <button
+                    type="button"
+                    aria-label="加粗"
+                    title="加粗 (Ctrl+B)"
+                    onMouseDown={(e) => e.preventDefault()}
+                    onClick={() => handleFormat('bold')}
+                    className="linen-touch-compact w-9 h-9 sm:w-8 sm:h-8 rounded-full inline-flex items-center justify-center text-light-on-surface-variant hover:bg-light-surface-container hover:text-light-on-surface transition-colors duration-state-change cursor-pointer shrink-0"
+                  >
+                    <span className="material-symbols-outlined text-title-md" aria-hidden="true">
+                      format_bold
+                    </span>
+                  </button>
+                  <button
+                    type="button"
+                    aria-label="斜体"
+                    title="斜体 (Ctrl+I)"
+                    onMouseDown={(e) => e.preventDefault()}
+                    onClick={() => handleFormat('italic')}
+                    className="linen-touch-compact w-9 h-9 sm:w-8 sm:h-8 rounded-full inline-flex items-center justify-center text-light-on-surface-variant hover:bg-light-surface-container hover:text-light-on-surface transition-colors duration-state-change cursor-pointer shrink-0"
+                  >
+                    <span className="material-symbols-outlined text-title-md" aria-hidden="true">
+                      format_italic
+                    </span>
+                  </button>
+                  <button
+                    type="button"
+                    aria-label="项目列表"
+                    title="项目列表"
+                    onMouseDown={(e) => e.preventDefault()}
+                    onClick={() => handleFormat('list')}
+                    className="linen-touch-compact w-9 h-9 sm:w-8 sm:h-8 rounded-full inline-flex items-center justify-center text-light-on-surface-variant hover:bg-light-surface-container hover:text-light-on-surface transition-colors duration-state-change cursor-pointer shrink-0"
+                  >
+                    <span className="material-symbols-outlined text-title-md" aria-hidden="true">
+                      format_list_bulleted
+                    </span>
+                  </button>
+                  <button
+                    type="button"
+                    aria-label="引用块"
+                    title="引用块"
+                    onMouseDown={(e) => e.preventDefault()}
+                    onClick={() => handleFormat('quote')}
+                    className="linen-touch-compact w-9 h-9 sm:w-8 sm:h-8 rounded-full inline-flex items-center justify-center text-light-on-surface-variant hover:bg-light-surface-container hover:text-light-on-surface transition-colors duration-state-change cursor-pointer shrink-0"
+                  >
+                    <span className="material-symbols-outlined text-title-md" aria-hidden="true">
+                      format_quote
+                    </span>
+                  </button>
+                  <span className="h-4 w-px bg-light-outline-variant/50 mx-0.5 sm:mx-gutter-xs shrink-0" aria-hidden="true" />
+                  <button
+                    type="button"
+                    aria-label="插入链接"
+                    title="插入链接"
+                    onMouseDown={(e) => e.preventDefault()}
+                    onClick={() => handleFormat('link')}
+                    className={`linen-touch-compact w-9 h-9 sm:w-8 sm:h-8 rounded-full inline-flex items-center justify-center transition-colors duration-state-change cursor-pointer shrink-0 ${
+                      linkBarOpen
+                        ? 'bg-light-primary/15 text-light-primary'
+                        : 'text-light-on-surface-variant hover:bg-light-surface-container hover:text-light-on-surface'
+                    }`}
+                  >
+                    <span className="material-symbols-outlined text-title-md" aria-hidden="true">
+                      link
+                    </span>
+                  </button>
+                  <button
+                    type="button"
+                    aria-label="插入图片"
+                    title="插入图片（支持 Ctrl+V 直接粘贴截图）"
+                    onMouseDown={(e) => {
+                      e.preventDefault();
+                      captureSelectionIfInsideEditor();
+                    }}
+                    onClick={() => imageInputRef.current?.click()}
+                    className="linen-touch-compact w-9 h-9 sm:w-8 sm:h-8 rounded-full inline-flex items-center justify-center text-light-on-surface-variant hover:bg-light-surface-container hover:text-light-on-surface transition-colors duration-state-change cursor-pointer shrink-0"
+                  >
+                    <span className="material-symbols-outlined text-title-md" aria-hidden="true">
+                      image
+                    </span>
+                  </button>
+                  <button
+                    type="button"
+                    aria-label="清除格式"
+                    title="清除格式"
+                    onMouseDown={(e) => e.preventDefault()}
+                    onClick={() => handleFormat('clear')}
+                    className="linen-touch-compact w-9 h-9 sm:w-8 sm:h-8 rounded-full inline-flex items-center justify-center text-light-on-surface-variant hover:bg-light-surface-container hover:text-light-on-surface transition-colors duration-state-change cursor-pointer shrink-0"
+                  >
+                    <span className="material-symbols-outlined text-title-md" aria-hidden="true">
+                      format_clear
+                    </span>
+                  </button>
+                </div>
+
+                <span className="sm:hidden font-mono text-mono-sm text-light-on-surface-variant tabular-nums px-1.5 shrink-0 whitespace-nowrap">
+                  {charCount} 字
+                </span>
+
+                <input
+                  ref={imageInputRef}
+                  type="file"
+                  accept="image/*"
+                  multiple
+                  className="hidden"
+                  onChange={handleInlineImagePick}
+                />
+                <input
+                  ref={fileInputRef}
+                  type="file"
+                  multiple
+                  className="hidden"
+                  onChange={handleFilePick}
+                />
                 <button
                   type="button"
-                  aria-label="加粗"
-                  onClick={() => handleFormat('bold')}
-                  className="linen-touch-compact w-9 h-9 sm:w-8 sm:h-8 rounded-full inline-flex items-center justify-center text-light-on-surface-variant hover:bg-light-surface-container hover:text-light-on-surface transition-colors duration-state-change cursor-pointer shrink-0"
+                  onClick={handleAddAttachmentClick}
+                  className="hidden sm:inline-flex items-center gap-gutter-xs px-gutter-md py-gutter-xs rounded-full bg-light-surface-container-lowest text-light-on-surface ring-1 ring-light-outline-variant/40 hover:bg-light-surface-container font-label text-label-md transition-colors duration-state-change cursor-pointer whitespace-nowrap shrink-0"
                 >
-                  <span className="material-symbols-outlined text-title-md" aria-hidden="true">
-                    format_bold
+                  <span className="material-symbols-outlined text-title-md text-light-primary" aria-hidden="true">
+                    attach_file
                   </span>
-                </button>
-                <button
-                  type="button"
-                  aria-label="斜体"
-                  onClick={() => handleFormat('italic')}
-                  className="linen-touch-compact w-9 h-9 sm:w-8 sm:h-8 rounded-full inline-flex items-center justify-center text-light-on-surface-variant hover:bg-light-surface-container hover:text-light-on-surface transition-colors duration-state-change cursor-pointer shrink-0"
-                >
-                  <span className="material-symbols-outlined text-title-md" aria-hidden="true">
-                    format_italic
-                  </span>
-                </button>
-                <button
-                  type="button"
-                  aria-label="项目列表"
-                  onClick={() => handleFormat('list')}
-                  className="linen-touch-compact w-9 h-9 sm:w-8 sm:h-8 rounded-full inline-flex items-center justify-center text-light-on-surface-variant hover:bg-light-surface-container hover:text-light-on-surface transition-colors duration-state-change cursor-pointer shrink-0"
-                >
-                  <span className="material-symbols-outlined text-title-md" aria-hidden="true">
-                    format_list_bulleted
-                  </span>
-                </button>
-                <button
-                  type="button"
-                  aria-label="引用块"
-                  onClick={() => handleFormat('quote')}
-                  className="linen-touch-compact w-9 h-9 sm:w-8 sm:h-8 rounded-full inline-flex items-center justify-center text-light-on-surface-variant hover:bg-light-surface-container hover:text-light-on-surface transition-colors duration-state-change cursor-pointer shrink-0"
-                >
-                  <span className="material-symbols-outlined text-title-md" aria-hidden="true">
-                    format_quote
-                  </span>
-                </button>
-                <span className="h-4 w-px bg-light-outline-variant/50 mx-1 sm:mx-gutter-xs" aria-hidden="true" />
-                <button
-                  type="button"
-                  aria-label="插入链接"
-                  onClick={() => handleFormat('link')}
-                  className="linen-touch-compact w-9 h-9 sm:w-8 sm:h-8 rounded-full inline-flex items-center justify-center text-light-on-surface-variant hover:bg-light-surface-container hover:text-light-on-surface transition-colors duration-state-change cursor-pointer shrink-0"
-                >
-                  <span className="material-symbols-outlined text-title-md" aria-hidden="true">
-                    link
-                  </span>
+                  <span>添加附件</span>
+                  {attachments.length > 0 && (
+                    <span className="font-mono text-mono-sm tabular-nums text-light-primary">
+                      {attachments.length}
+                    </span>
+                  )}
                 </button>
               </div>
 
-              <span className="sm:hidden font-mono text-mono-sm text-light-on-surface-variant tabular-nums px-1.5 shrink-0 whitespace-nowrap">
-                {charCount} 字
-              </span>
-
-              <input
-                ref={fileInputRef}
-                type="file"
-                multiple
-                className="hidden"
-                onChange={handleFilePick}
-              />
-              <button
-                type="button"
-                onClick={handleAddAttachmentClick}
-                className="hidden sm:inline-flex items-center gap-gutter-xs px-gutter-md py-gutter-xs rounded-full bg-light-surface-container-lowest text-light-on-surface ring-1 ring-light-outline-variant/40 hover:bg-light-surface-container font-label text-label-md transition-colors duration-state-change cursor-pointer whitespace-nowrap shrink-0"
-              >
-                <span className="material-symbols-outlined text-title-md text-light-primary" aria-hidden="true">
-                  attach_file
-                </span>
-                <span>添加附件</span>
-                {attachments.length > 0 && (
-                  <span className="font-mono text-mono-sm tabular-nums text-light-primary">
-                    {attachments.length}
-                  </span>
-                )}
-              </button>
-            </div>
-
-            <div className="flex flex-wrap items-center gap-2 sm:gap-gutter-sm">
-              <button
-                type="button"
-                onClick={handleAddAttachmentClick}
-                className="linen-touch-compact sm:hidden inline-flex items-center gap-1 min-h-[36px] px-3 py-1.5 rounded-full bg-light-surface-container-lowest text-light-on-surface ring-1 ring-light-outline-variant/40 hover:bg-light-surface-container font-label text-label-md transition-colors duration-state-change cursor-pointer whitespace-nowrap shrink-0"
-              >
-                <span className="material-symbols-outlined text-title-md text-light-primary" aria-hidden="true">
-                  attach_file
-                </span>
-                <span>添加附件</span>
-                {attachments.length > 0 && (
-                  <span className="font-mono text-mono-sm tabular-nums text-light-primary">
-                    {attachments.length}
-                  </span>
-                )}
-              </button>
-              {polishModel && (
-                <span className="font-label text-label-sm text-light-secondary truncate max-w-[140px] sm:max-w-none">
-                  已润色 · {polishModel}
-                </span>
-              )}
-              {originalDraftBeforePolish !== null && (
+              <div className="flex flex-wrap items-center gap-2 sm:gap-gutter-sm">
                 <button
                   type="button"
-                  onClick={handleUndoPolish}
-                  className="linen-touch-compact min-h-[34px] px-2.5 sm:px-gutter-sm py-1 sm:py-gutter-xs rounded-full text-light-on-surface-variant hover:bg-light-surface-container font-label text-label-sm transition-colors duration-state-change cursor-pointer whitespace-nowrap shrink-0"
+                  onClick={handleAddAttachmentClick}
+                  className="linen-touch-compact sm:hidden inline-flex items-center gap-1 min-h-[36px] px-3 py-1.5 rounded-full bg-light-surface-container-lowest text-light-on-surface ring-1 ring-light-outline-variant/40 hover:bg-light-surface-container font-label text-label-md transition-colors duration-state-change cursor-pointer whitespace-nowrap shrink-0"
                 >
-                  还原原文
+                  <span className="material-symbols-outlined text-title-md text-light-primary" aria-hidden="true">
+                    attach_file
+                  </span>
+                  <span>添加附件</span>
+                  {attachments.length > 0 && (
+                    <span className="font-mono text-mono-sm tabular-nums text-light-primary">
+                      {attachments.length}
+                    </span>
+                  )}
                 </button>
-              )}
-              <button
-                type="button"
-                onClick={handlePolish}
-                disabled={polishing}
-                className="linen-touch-compact inline-flex items-center gap-1 sm:gap-gutter-xs min-h-[36px] sm:min-h-0 px-3 sm:px-gutter-md py-1.5 sm:py-gutter-xs rounded-full bg-light-secondary-container text-light-on-secondary-container hover:opacity-90 font-label text-label-md transition-opacity duration-state-change cursor-pointer whitespace-nowrap shrink-0"
-              >
-                <span className="material-symbols-outlined text-title-md" aria-hidden="true">
-                  auto_awesome
+                {selectedImageCid && (
+                  <button
+                    type="button"
+                    onClick={() => removeInlineImageByCid(selectedImageCid)}
+                    className="linen-touch-compact inline-flex items-center gap-1 min-h-[34px] sm:min-h-0 px-2.5 py-1 rounded-full bg-light-error-container text-light-on-error-container hover:opacity-90 font-label text-label-sm transition-opacity cursor-pointer whitespace-nowrap shrink-0"
+                  >
+                    <span className="material-symbols-outlined text-[15px]" aria-hidden="true">
+                      delete_outline
+                    </span>
+                    <span>移除选中图片</span>
+                  </button>
+                )}
+                {polishModel && (
+                  <span className="font-label text-label-sm text-light-secondary truncate max-w-[140px] sm:max-w-none">
+                    已润色 · {polishModel}
+                  </span>
+                )}
+                {originalDraftBeforePolish !== null && (
+                  <button
+                    type="button"
+                    onClick={handleUndoPolish}
+                    className="linen-touch-compact min-h-[34px] px-2.5 sm:px-gutter-sm py-1 sm:py-gutter-xs rounded-full text-light-on-surface-variant hover:bg-light-surface-container font-label text-label-sm transition-colors duration-state-change cursor-pointer whitespace-nowrap shrink-0"
+                  >
+                    还原原文
+                  </button>
+                )}
+                <button
+                  type="button"
+                  onClick={handlePolish}
+                  disabled={polishing}
+                  className="linen-touch-compact inline-flex items-center gap-1 sm:gap-gutter-xs min-h-[36px] sm:min-h-0 px-3 sm:px-gutter-md py-1.5 sm:py-gutter-xs rounded-full bg-light-secondary-container text-light-on-secondary-container hover:opacity-90 font-label text-label-md transition-opacity duration-state-change cursor-pointer whitespace-nowrap shrink-0"
+                >
+                  <span className="material-symbols-outlined text-title-md" aria-hidden="true">
+                    auto_awesome
+                  </span>
+                  <span>{polishing ? '正在美化...' : 'AI 一键美化'}</span>
+                </button>
+                <span className="hidden sm:inline font-mono text-mono-sm text-light-on-surface-variant tabular-nums px-gutter-sm whitespace-nowrap">
+                  {charCount} 字
+                  {activeInlineCount > 0 ? ` · ${activeInlineCount} 图` : ''}
                 </span>
-                <span>{polishing ? '正在美化...' : 'AI 一键美化'}</span>
-              </button>
-              <span className="hidden sm:inline font-mono text-mono-sm text-light-on-surface-variant tabular-nums px-gutter-sm whitespace-nowrap">
-                {charCount} 字
-              </span>
+              </div>
             </div>
+
+            {/* Inline Safe Link Input Bar */}
+            {linkBarOpen && (
+              <div className="flex flex-col sm:flex-row sm:items-center gap-2 px-3 py-2 rounded-xl bg-light-surface-container-low/90 border border-light-outline-variant/45">
+                <input
+                  type="url"
+                  value={linkUrlInput}
+                  onChange={(e) => {
+                    setLinkUrlInput(e.target.value);
+                    if (linkError) setLinkError(null);
+                  }}
+                  onKeyDown={(e) => {
+                    if (e.key === 'Enter') {
+                      e.preventDefault();
+                      handleConfirmInsertLink();
+                    } else if (e.key === 'Escape') {
+                      setLinkBarOpen(false);
+                    }
+                  }}
+                  placeholder="输入链接地址（如 https://example.com）"
+                  autoFocus
+                  className="flex-1 min-w-0 rounded-lg bg-light-surface-container-lowest border border-light-outline-variant/40 px-2.5 py-1.5 font-body text-body-sm text-light-on-surface placeholder:text-light-on-surface-variant/70 focus:outline-none focus:ring-1 focus:ring-light-primary"
+                />
+                <input
+                  type="text"
+                  value={linkLabelInput}
+                  onChange={(e) => setLinkLabelInput(e.target.value)}
+                  onKeyDown={(e) => {
+                    if (e.key === 'Enter') {
+                      e.preventDefault();
+                      handleConfirmInsertLink();
+                    } else if (e.key === 'Escape') {
+                      setLinkBarOpen(false);
+                    }
+                  }}
+                  placeholder="显示文字（可选）"
+                  className="sm:w-44 min-w-0 rounded-lg bg-light-surface-container-lowest border border-light-outline-variant/40 px-2.5 py-1.5 font-body text-body-sm text-light-on-surface placeholder:text-light-on-surface-variant/70 focus:outline-none focus:ring-1 focus:ring-light-primary"
+                />
+                <div className="flex items-center gap-1.5 shrink-0">
+                  <button
+                    type="button"
+                    onClick={handleConfirmInsertLink}
+                    className="linen-touch-compact min-h-[34px] px-3 py-1 rounded-full bg-light-primary text-light-on-primary font-label text-label-sm hover:bg-light-primary-container transition-colors cursor-pointer whitespace-nowrap"
+                  >
+                    插入链接
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setLinkBarOpen(false);
+                      setLinkError(null);
+                    }}
+                    className="linen-touch-compact min-h-[34px] px-2.5 py-1 rounded-full text-light-on-surface-variant hover:bg-light-surface-container font-label text-label-sm transition-colors cursor-pointer whitespace-nowrap"
+                  >
+                    取消
+                  </button>
+                </div>
+                {linkError && (
+                  <p className="w-full sm:w-auto font-label text-label-sm text-light-error">
+                    {linkError}
+                  </p>
+                )}
+              </div>
+            )}
           </div>
 
           {/* Spacious Writing Canvas + Separated Stationery Signature Block */}
           <div className="flex-1 min-h-0 flex flex-col gap-3 overflow-hidden">
-            <label htmlFor="compose-body" className="sr-only">
-              邮件正文
-            </label>
-            <textarea
-              ref={bodyRef}
-              id="compose-body"
-              value={body}
-              onChange={(e) => {
-                setBody(e.target.value);
-                setSaveStatus('草稿已自动保存 · 刚刚');
-              }}
-              placeholder="从这里开始书写..."
-              className="w-full min-h-[120px] flex-1 overflow-y-auto linen-scroll pr-2 bg-transparent border-0 p-0 font-body text-body-lg text-light-on-surface placeholder:text-light-on-surface-variant focus:ring-0 focus:outline-none resize-none leading-relaxed"
-            />
+            <div className="relative flex-1 min-h-[140px] flex flex-col overflow-hidden">
+              {isEditorEmpty && (
+                <div
+                  aria-hidden="true"
+                  className="pointer-events-none select-none absolute inset-x-0 top-0 font-body text-body-lg text-light-on-surface-variant/75 leading-relaxed"
+                >
+                  {isMobileNative
+                    ? '从这里开始书写，可点击上方图片图标插入相册照片…'
+                    : '从这里开始书写，支持 Ctrl+V 直接粘贴截图…'}
+                </div>
+              )}
+              <div
+                ref={editorRef}
+                id="compose-body"
+                role="textbox"
+                aria-multiline="true"
+                aria-label="邮件正文"
+                contentEditable
+                suppressContentEditableWarning
+                onInput={() => syncFromEditorDom(true)}
+                onPaste={handleEditorPaste}
+                onKeyDown={handleEditorKeyDown}
+                onClick={handleEditorClick}
+                onBlur={captureSelectionIfInsideEditor}
+                className="linen-compose-editor w-full min-h-[140px] flex-1 overflow-y-auto linen-scroll pr-2 bg-transparent border-0 p-0 font-body text-body-lg text-light-on-surface focus:outline-none leading-relaxed break-words"
+              />
+            </div>
 
             {/* Visually Separated Signature Zone */}
             <div className="shrink-0 pt-2.5 border-t border-dashed border-light-outline-variant/65">

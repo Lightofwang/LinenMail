@@ -32,6 +32,7 @@ import {
   EmailItem,
   FilterRuleItem,
   ImapFolderItem,
+  InlineImageAttachment,
   LabelItem,
   LlmProfile,
   MailFolder,
@@ -41,6 +42,7 @@ import {
   UpdateCheckResult,
   UserProfile,
 } from './types/mail';
+import { hydrateCidHtmlForPreview } from './utils/composeRichText';
 import {
   AccountScope,
   emailBelongsToAccount,
@@ -528,7 +530,28 @@ export default function App() {
       };
       localStorage.setItem(STORAGE_KEY, JSON.stringify(payload));
     } catch {
-      // ignore quota errors
+      // Quota fallback in web preview: strip bulky base64 inlineImages from drafts/scheduled so workspace saves cleanly
+      try {
+        const slimPayload: PersistedState = {
+          emails,
+          contacts: seedContacts,
+          smartFolders,
+          labels,
+          filters,
+          llmProfiles: llmProfiles.map((p) => ({ ...p, apiKey: '' })),
+          accounts,
+          profile,
+          systemSettings,
+          drafts: drafts.map((d) => ({ ...d, inlineImages: [] })),
+          scheduledEmails: scheduledEmails.map((s) => ({ ...s, inlineImages: [] })),
+          starredContacts,
+          directoryContacts,
+          imapFolders,
+        };
+        localStorage.setItem(STORAGE_KEY, JSON.stringify(slimPayload));
+      } catch {
+        // ignore quota errors
+      }
     }
   }, [
     emails,
@@ -1321,7 +1344,9 @@ export default function App() {
       cc: string;
       subject: string;
       body: string;
+      bodyHtml?: string | null;
       attachments: EmailAttachment[];
+      inlineImages?: InlineImageAttachment[];
     }): Promise<{ ok: boolean; sentId?: string; error?: string }> => {
       const resolvedAccountId =
         resolveComposeAccountId(selectedAccountId, accounts, payload.accountId) || null;
@@ -1333,7 +1358,9 @@ export default function App() {
             cc: payload.cc,
             subject: payload.subject,
             body: payload.body,
+            bodyHtml: payload.bodyHtml ?? null,
             attachments: payload.attachments,
+            inlineImages: payload.inlineImages ?? [],
           });
           if (sentMail) {
             setEmails((prev) => [sentMail, ...prev]);
@@ -1349,6 +1376,10 @@ export default function App() {
       const recipientLabel = payload.recipients.join(', ');
       const lines = payload.body.split('\n').filter(Boolean);
       const hasExplicitSignature = /\r?\n--\r?\n/.test(payload.body);
+      const hasInline = (payload.inlineImages?.length ?? 0) > 0;
+      const localBodyHtml = payload.bodyHtml?.trim()
+        ? hydrateCidHtmlForPreview(payload.bodyHtml, payload.inlineImages ?? [])
+        : null;
       const newMail: EmailItem = {
         id: sentId,
         accountId: resolvedAccountId,
@@ -1359,7 +1390,7 @@ export default function App() {
         avatarImg: null,
         initials: profile.initial,
         subject: payload.subject,
-        preview: lines[0] || payload.body.slice(0, 64),
+        preview: lines[0] || (hasInline ? '[图片]' : payload.body.slice(0, 64)),
         time: '刚刚',
         fullTime: '今天 刚刚',
         timestampMs: Date.now(),
@@ -1369,8 +1400,12 @@ export default function App() {
         tag: '',
         attachment: payload.attachments[0] || null,
         attachments: payload.attachments,
-        paragraphs: lines.length > 0 ? lines : ['（无正文）'],
-        signoff: hasExplicitSignature ? '' : profile.signature || `祝好，${profile.name}`,
+        paragraphs: lines.length > 0 ? lines : [hasInline ? '[图片]' : '（无正文）'],
+        bodyHtml: localBodyHtml,
+        signoff:
+          localBodyHtml || hasExplicitSignature
+            ? ''
+            : profile.signature || `祝好，${profile.name}`,
       };
       setEmails((prev) => [newMail, ...prev]);
       return { ok: true, sentId };
@@ -2299,7 +2334,9 @@ export default function App() {
               cc: draft.cc,
               subject: draft.subject,
               body: draft.body,
+              bodyHtml: draft.bodyHtml ?? null,
               attachments: draft.attachments,
+              inlineImages: draft.inlineImages ?? [],
             })
           }
           onDeleteDraft={(draft) => void handleDeleteUnifiedDraft(draft)}
