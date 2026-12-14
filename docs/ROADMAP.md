@@ -1305,3 +1305,93 @@ LinenMail 当前存在 **Windows NSIS 安装版**、**Windows 便携版 (`portab
 
 ### 5. 给施工 AI 的可直接复制指令
 > 请严格参照本规格书及仓库根目录 `GEMINI.md` 施工，完整 Prompt 见本次架构师对话输出《AI Studio 施工专用 Prompt》。
+
+
+---
+
+## 功能规格书：Android 移动端全量去桌面冗余审计与精简 (Android Desktop-Only Feature Cleanup Spec)
+
+> **制定日期**：2026-12-14
+> **架构基线**：`cd35b76`（v1.1.3+）
+> **目标**：彻底清查并消除 Android 手机端/平板端中所有仅属于 Windows/macOS 桌面端的设置开关、快捷键徽章、桌面托盘/便携版文案与无效事件监听，让 Android 客户端回归纯粹的原生移动体验；同时**严守跨端配置无损原则**（只做 UI 条件隐藏与文案移动端适配，绝不删改或清空数据库中已有桌面端偏好字段，保证 `.linenbackup` 在 Windows ↔ Android 双向迁移零丢失）。
+
+---
+
+### 1. 统一判断标准与架构铁律
+
+1. **唯一判定条件**：全前端统一复用 `mailService.isMobileNative()`（即 `isTauriRuntime() && isMobileUserAgent()`）：
+   - 仅在真正的 Android App（Tauri 移动端运行时）为 `true`；
+   - Windows / macOS 桌面客户端及开发态桌面浏览器预览均为 `false`，**零影响桌面端任何现有功能**。
+2. **跨端配置无损红线**：
+   - `profile.enableShortcuts`、`systemSettings.minimizeToTray`、`systemSettings.syncFrequency` 等所有数据库字段及加密备份字段**保持原样不动**；
+   - 在 Android 上修改同一页面的其他开关（如「极简阅读模式」「夜间免打扰」「自动检查更新」）时，绝不可把隐藏掉的桌面配置覆盖为空或错误默认值。
+
+---
+
+### 2. 全仓库 Android 端去桌面冗余清查清单（共 4 个视图、10 处精确改造）
+
+#### 2.1 `src/views/AccountSettingsView.tsx`（账户与资料页 — 2 处）
+1. **隐藏「启用单键快捷键」开关并同步修正分组名称（`L854`、`L1129`、`L1149-1168`）**：
+   - 手机触屏无 `J/K/E/R/F` 单键键盘操作，当 `isMobileNative` 为 `true` 时：
+     - 隐藏整条「启用单键快捷键」开关项及其配套分割线（避免出现连续双分割线）；
+     - 左侧锚点导航项（`L854`）与卡片标题（`L1129`）由「阅读与快捷键偏好」改为「阅读与免打扰偏好」（桌面端保持「阅读与快捷键偏好」）。
+2. **「安全与设备管理」运行环境说明去便携版/沙盒路径冗余（`L1201-1205`）**：
+   - Android 端无 `portableMode` 便携模式，且 `/data/user/0/cn.linenmail.desktop/files` 沙盒路径对手机用户无可读价值；
+   - `isMobileNative` 为 `true` 时显示简洁文案：`运行环境：素笺 Android 客户端（本地 SQLite 加密存储）`；
+   - 桌面端保持原有便携模式与数据目录完整展示。
+
+#### 2.2 `src/views/SystemSettingsView.tsx`（系统设置页 — 4 处）
+3. **隐藏「关闭窗口时最小化到系统托盘」开关（`L2056-2075`）**：
+   - Android 无窗口关闭拦截、无系统托盘、无桌面后台常驻守护进程；
+   - 当 `isMobileNative` 为 `true` 时，隐藏「关闭窗口时最小化到系统托盘」开关行及其上方/下方冗余分割线，保留 `systemSettings.minimizeToTray` 数据库原值不动。
+4. **「收件同步频率」文案与「实时推送」展示移动端适配（`L2021-2054`）**：
+   - 核查后端 `src-tauri/src/lib.rs`，IMAP IDLE 后台长连接仅在 `#[cfg(desktop)]` 桌面端运行，Android 端依靠「切回前台自动增量同步 + 应用内定时轮询」；
+   - 当 `isMobileNative` 为 `true` 时：
+     - 副标题改为移动端专属说明：`应用切回前台时自动增量同步新邮件；也可按需设置应用内定时刷新频率或手动同步`（去掉桌面端 IMAP IDLE 技术细节）；
+     - 分段按钮中，内部存储值仍保持 `'实时推送' | '每 5 分钟' | '每 15 分钟' | '手动'`（与跨端加密备份 100% 兼容），但 Android 端界面上将 `'实时推送'` 的显示文案映射为 **`切回前台自动`**（桌面端保持 `'实时推送'`），避免误导手机用户以为杀后台也能实时推送。
+5. **「个人标签」区去掉右键/数字键说明与 `键 1`–`键 9` 快捷键徽章（`L1579`、`L1634-1641`）**：
+   - 当 `isMobileNative` 为 `true` 时：
+     - 隐藏每个标签名旁边的 `键 1`–`键 9` 数字快捷键灰底徽章；
+     - 卡片副标题改为：`统一管理邮件个人标签与颜色。可在邮件详情操作菜单中为邮件贴标签，也可在自动过滤规则中选择使用。`（去掉“列表右键菜单或直接按数字键 1–9（按 0 清除）”桌面描述）。
+6. **「软件更新与关于」卡片描述去掉 `portable.flag` 便携版说明（`L2224-2226`）**：
+   - 当 `isMobileNative` 为 `true` 时，描述文案改为：`素笺 LinenMail · 本地优先的极简邮件客户端。所有新版 APK 下载后均会强制校验 SHA-256 完整性，支持应用内直接拉起系统安装。`（桌面端保持原便携版保留 `portable.flag` 说明）。
+
+#### 2.3 `src/views/MainInboxView.tsx`（收件箱与邮件详情页 — 3 处）
+7. **Android 端彻底禁用全局单键键盘监听（`L895-896`）**：
+   - 组件内定义 `const isMobileNative = mailService.isMobileNative();`；
+   - 单键快捷键 `useEffect` 首行改为 `if (!enableShortcuts || isMobileNative) return;`，彻底杜绝 Android 端软键盘/外接键盘误触单键操作。
+8. **快速回复框 placeholder 去掉 `Ctrl/⌘ + Enter` 快捷键提示（`L2727`）**：
+   - `placeholder={isMobileNative ? '输入回复内容...' : \`输入回复内容，按 ${isMac ? '⌘' : 'Ctrl'} + Enter 快速发送...\`}`。
+9. **横屏/折叠屏/平板 Android 设备的键盘图例与标签快捷键角标彻底隔离（`L1848-1868`、`L2148`、`L2169-2171`、`L2198-2202`）**：
+   - 邮件列表底栏（`L1848-1891`）：当 `isMobileNative` 为 `true` 时仅隐藏左侧的 `J/K 切换 · E 归档 · R 回复` 键盘图例块，保留右侧同步状态按钮（并通过 `ml-auto` 右对齐）；
+   - 顶栏标签选择器弹层（`L2148`、`L2169-2171`、`L2198-2202`）：当 `isMobileNative` 为 `true` 时隐藏「快捷键 1–9」标题和列表右侧数字角标 `1`–`9`（`title` 属性同步去快捷键文案）。
+
+#### 2.4 `src/views/ComposeView.tsx`（写信页 — 1 处）
+10. **Android 端跳过 Tauri 桌面 OS 拖拽文件监听并隐藏拖拽提示文案（`L186-188`、`L1151`）**：
+    - `L187` 原判断 `if (!mailService.isDesktop()) return;` 在 Android Tauri 中会放行并无意义挂载桌面窗口 `onDragDropEvent`；改为 `if (!mailService.isDesktop() || mailService.isMobileNative()) return;`；
+    - 底部工具栏「支持从外部直接拖入文件，自动添加文件名到主题」提示（`L1151`）增加 `!isMobileNative` 判断，避免在 Android 横屏大屏/平板（`>= 640px`）上误显示桌面拖拽提示（同时保留旁边的「添加附件」按钮）。
+
+---
+
+### 3. 明确保留在 Android 端的功能（严禁误删）
+- 账户与资料页：关联邮箱账户、通讯录同步与导入（CardDAV / VCF / CSV）、默认邮件签名、发信撤回缓冲时间、极简阅读模式、夜间静默免打扰、配置一键加密备份与恢复；
+- 系统设置页：自动过滤规则（保持已有 Android 两态通知开关，继续隐藏 Windows 桌面弹窗样式）、个人标签增删改查、AI 翻译与大模型配置、自动转发与休假回复、黑名单、收件同步频率、新邮件系统通知、清理本地缓存、软件更新与国内镜像加速。
+
+---
+
+### 4. QA 排雷与验收清单
+1. **桌面端零回归**：Windows/macOS 桌面端和桌面浏览器预览中，`isMobileNative === false`，所有单键快捷键开关、托盘开关、标签 `键 1–9` 徽章、拖拽提示、`Ctrl + Enter` 提示均保持 100% 原貌。
+2. **分割线无双线/空隙**：隐藏「启用单键快捷键」与「关闭窗口时最小化到系统托盘」时，必须连同对应的 `<div className="h-px ...">` 一并条件渲染，绝不残留连续两条分割线。
+3. **跨端备份互不破坏**：从 Windows 导出包含 `enableShortcuts: true`、`minimizeToTray: true`、`syncFrequency: "实时推送"` 的 `.linenbackup`，在 Android 恢复后再修改其他设置并重新导出，原桌面端字段值应完整保留。
+4. **编译零报错**：`npx tsc --noEmit`、`npm run build`、`cargo check` 全部 0 错误。
+
+---
+
+### 5. 改动文件范围（纯前端改造，不改 Rust / SQLite 结构）
+- `src/views/AccountSettingsView.tsx`
+- `src/views/SystemSettingsView.tsx`
+- `src/views/MainInboxView.tsx`
+- `src/views/ComposeView.tsx`
+
+### 6. 给施工 AI 的可直接复制指令
+> 请严格参照本规格书及仓库根目录 `GEMINI.md` 施工，完整 Prompt 见本次架构师对话输出《AI Studio 施工专用 Prompt》。
