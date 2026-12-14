@@ -5,6 +5,9 @@ import { formatEmailFullTime } from '../utils/dateFormat';
 import {
   AccountConfigInput,
   AppVersionInfo,
+  BackupExportResult,
+  BackupImportMode,
+  BackupImportSummary,
   CacheStats,
   CardDavConfigInput,
   CardDavConfigState,
@@ -25,6 +28,7 @@ import {
   InstallUpdateResult,
   LlmProfile,
   LoadOlderResult,
+  PickedBackupFile,
   ScheduledEmailItem,
   SendEmailPayload,
   SmartFolderItem,
@@ -1265,5 +1269,41 @@ export const mailService = {
     return () => {
       unlisten();
     };
+  },
+
+  async exportEncryptedBackupDesktop(passphrase: string): Promise<BackupExportResult | null> {
+    if (!isTauriRuntime()) {
+      throw new Error('配置加密备份与恢复仅在素笺桌面端或 Android 客户端中可用');
+    }
+    return invoke<BackupExportResult | null>('export_encrypted_backup_desktop', { passphrase });
+  },
+
+  async exportEncryptedBackupText(passphrase: string): Promise<BackupExportResult> {
+    if (!isTauriRuntime()) {
+      throw new Error('配置加密备份与恢复仅在素笺桌面端或 Android 客户端中可用');
+    }
+    return invoke<BackupExportResult>('export_encrypted_backup_text', { passphrase });
+  },
+
+  async pickEncryptedBackupDesktop(): Promise<PickedBackupFile | null> {
+    if (!isTauriRuntime()) {
+      throw new Error('配置加密备份与恢复仅在素笺桌面端或 Android 客户端中可用');
+    }
+    return invoke<PickedBackupFile | null>('pick_encrypted_backup_desktop');
+  },
+
+  async importEncryptedBackupText(
+    content: string,
+    passphrase: string,
+    mode: BackupImportMode
+  ): Promise<BackupImportSummary> {
+    if (!isTauriRuntime()) {
+      throw new Error('配置加密备份与恢复仅在素笺桌面端或 Android 客户端中可用');
+    }
+    return invoke<BackupImportSummary>('import_encrypted_backup_text', {
+      content,
+      passphrase,
+      mode,
+    });
   },
 };

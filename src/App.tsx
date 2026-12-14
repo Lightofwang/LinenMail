@@ -1891,6 +1891,11 @@ export default function App() {
                 return Array.from(map.values());
               });
             }}
+            onRefreshWorkspace={async () => {
+              if (mailService.isDesktop()) {
+                await refreshFromSqlite();
+              }
+            }}
             onNavigate={handleNavigateRoute}
           />
         </div>

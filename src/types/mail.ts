@@ -483,4 +483,46 @@ export interface InstallUpdateResult {
   filePath?: string | null;
 }
 
+export type BackupImportMode = 'merge' | 'replace';
 
+export interface BackupCounts {
+  accountsCount: number;
+  llmProfilesCount: number;
+  filterRulesCount: number;
+  labelsCount: number;
+  smartFoldersCount: number;
+  contactsCount: number;
+  hasCarddav: boolean;
+  hasProfile: boolean;
+  hasSettings: boolean;
+}
+
+export interface BackupExportResult {
+  fileName: string;
+  savedPath?: string | null;
+  content?: string | null;
+  counts: BackupCounts;
+  createdAt: string;
+}
+
+export interface PickedBackupFile {
+  fileName: string;
+  content: string;
+  createdAt: string;
+  appVersion: string;
+}
+
+export interface BackupImportSummary {
+  accountsCount: number;
+  llmProfilesCount: number;
+  filterRulesCount: number;
+  labelsCount: number;
+  smartFoldersCount: number;
+  contactsCount: number;
+  hasCarddav: boolean;
+  restoredProfile: boolean;
+  restoredSettings: boolean;
+  mode: BackupImportMode | string;
+  createdAt: string;
+  appVersion: string;
+}

@@ -583,3 +583,53 @@ pub struct EmailTranslationRecord {
     #[serde(default)]
     pub updated_at: String,
 }
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct BackupCounts {
+    pub accounts_count: usize,
+    pub llm_profiles_count: usize,
+    pub filter_rules_count: usize,
+    pub labels_count: usize,
+    pub smart_folders_count: usize,
+    pub contacts_count: usize,
+    pub has_carddav: bool,
+    pub has_profile: bool,
+    pub has_settings: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct BackupExportResult {
+    pub file_name: String,
+    pub saved_path: Option<String>,
+    pub content: Option<String>,
+    pub counts: BackupCounts,
+    pub created_at: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PickedBackupFile {
+    pub file_name: String,
+    pub content: String,
+    pub created_at: String,
+    pub app_version: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct BackupImportSummary {
+    pub accounts_count: usize,
+    pub llm_profiles_count: usize,
+    pub filter_rules_count: usize,
+    pub labels_count: usize,
+    pub smart_folders_count: usize,
+    pub contacts_count: usize,
+    pub has_carddav: bool,
+    pub restored_profile: bool,
+    pub restored_settings: bool,
+    pub mode: String,
+    pub created_at: String,
+    pub app_version: String,
+}

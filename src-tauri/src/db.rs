@@ -3054,6 +3054,893 @@ impl Database {
             portable_mode: self.portable_mode,
         })
     }
+
+    pub(crate) fn export_config_backup_payload(
+        &self,
+    ) -> Result<(ConfigBackupPayload, BackupCounts), String> {
+        // 1. Accounts (with plaintext auth_code decrypted solely inside Rust memory)
+        let mut acc_stmt = self
+            .conn
+            .prepare(
+                "SELECT id, email, badge_char, description, is_default, provider, imap_host, imap_port, smtp_host, smtp_port, auth_code_enc
+                 FROM accounts ORDER BY is_default DESC, rowid ASC",
+            )
+            .map_err(|e| format!("读取邮箱账户配置失败: {}", e))?;
+        let acc_rows = acc_stmt
+            .query_map([], |row| {
+                Ok((
+                    row.get::<_, String>(0)?,
+                    row.get::<_, String>(1)?,
+                    row.get::<_, String>(2)?,
+                    row.get::<_, String>(3)?,
+                    row.get::<_, i64>(4)? != 0,
+                    row.get::<_, String>(5)?,
+                    row.get::<_, String>(6)?,
+                    row.get::<_, i64>(7)? as u16,
+                    row.get::<_, String>(8)?,
+                    row.get::<_, i64>(9)? as u16,
+                    row.get::<_, String>(10)?,
+                ))
+            })
+            .map_err(|e| format!("解析邮箱账户配置失败: {}", e))?;
+
+        let mut accounts = Vec::new();
+        for row in acc_rows.flatten() {
+            let (
+                id,
+                email,
+                badge_char,
+                description,
+                is_default,
+                provider,
+                imap_host,
+                imap_port,
+                smtp_host,
+                smtp_port,
+                auth_code_enc,
+            ) = row;
+            let auth_code = if auth_code_enc.is_empty() {
+                String::new()
+            } else {
+                match self.cipher.decrypt(&auth_code_enc) {
+                    Ok(plain) => plain,
+                    Err(_) => {
+                        append_startup_warning(
+                            &self.data_dir,
+                            "backup export: skipped unreadable account credential ciphertext",
+                        );
+                        String::new()
+                    }
+                }
+            };
+            accounts.push(BackupAccountRecord {
+                id,
+                email,
+                badge_char,
+                description,
+                is_default,
+                provider,
+                imap_host,
+                imap_port,
+                smtp_host,
+                smtp_port,
+                auth_code,
+            });
+        }
+
+        // 2. LLM profiles (with plaintext api_key decrypted solely inside Rust memory)
+        let mut llm_stmt = self
+            .conn
+            .prepare(
+                "SELECT id, name, base_url, api_key_enc, model, temperature, active, enable_translate, enable_polish, COALESCE(api_format, '')
+                 FROM llm_profiles ORDER BY active DESC, rowid ASC",
+            )
+            .map_err(|e| format!("读取 AI 模型配置失败: {}", e))?;
+        let llm_rows = llm_stmt
+            .query_map([], |row| {
+                let raw_fmt: String = row.get(9)?;
+                let api_format = if raw_fmt.trim().is_empty() {
+                    None
+                } else {
+                    Some(raw_fmt)
+                };
+                Ok((
+                    row.get::<_, String>(0)?,
+                    row.get::<_, String>(1)?,
+                    row.get::<_, String>(2)?,
+                    row.get::<_, String>(3)?,
+                    row.get::<_, String>(4)?,
+                    row.get::<_, f64>(5)? as f32,
+                    row.get::<_, i64>(6)? != 0,
+                    row.get::<_, i64>(7)? != 0,
+                    row.get::<_, i64>(8)? != 0,
+                    api_format,
+                ))
+            })
+            .map_err(|e| format!("解析 AI 模型配置失败: {}", e))?;
+
+        let mut llm_profiles = Vec::new();
+        for row in llm_rows.flatten() {
+            let (
+                id,
+                name,
+                base_url,
+                api_key_enc,
+                model,
+                temperature,
+                active,
+                enable_translate,
+                enable_polish,
+                api_format,
+            ) = row;
+            let api_key = if api_key_enc.is_empty() {
+                String::new()
+            } else {
+                match self.cipher.decrypt(&api_key_enc) {
+                    Ok(plain) => plain,
+                    Err(_) => {
+                        append_startup_warning(
+                            &self.data_dir,
+                            "backup export: skipped unreadable llm api_key ciphertext",
+                        );
+                        String::new()
+                    }
+                }
+            };
+            llm_profiles.push(BackupLlmProfileRecord {
+                id,
+                name,
+                base_url,
+                api_key,
+                model,
+                temperature,
+                active,
+                api_format,
+                enable_translate,
+                enable_polish,
+            });
+        }
+
+        // 3. CardDAV config
+        let carddav_config = match self.get_kv::<CardDavStoredConfig>("carddav_config")? {
+            Some(stored) if !stored.server_url.trim().is_empty() => {
+                let password = if stored.password_enc.is_empty() {
+                    String::new()
+                } else {
+                    match self.cipher.decrypt(&stored.password_enc) {
+                        Ok(plain) => plain,
+                        Err(_) => {
+                            append_startup_warning(
+                                &self.data_dir,
+                                "backup export: skipped unreadable carddav password ciphertext",
+                            );
+                            String::new()
+                        }
+                    }
+                };
+                Some(BackupCardDavRecord {
+                    server_url: stored.server_url,
+                    username: stored.username,
+                    password,
+                    use_default_account: stored.use_default_account,
+                })
+            }
+            _ => None,
+        };
+
+        // 4. Labels, filter rules, smart folders, directory contacts, kv_store preferences
+        let labels: Vec<BackupLabelRecord> = self
+            .list_labels(&[])?
+            .into_iter()
+            .map(|l| BackupLabelRecord {
+                id: l.id,
+                name: l.name,
+                dot_class: l.dot_class,
+            })
+            .collect();
+        let filter_rules = self.list_filters()?;
+        let smart_folders = self.list_smart_folders(&[])?;
+        let directory_contacts = self.list_directory_contacts()?;
+        let user_profile = self.get_kv::<UserProfile>("user_profile")?;
+        let system_settings = self.get_kv::<SystemSettingsState>("system_settings")?;
+        let starred_contacts = self.get_starred_contacts()?;
+
+        let counts = BackupCounts {
+            accounts_count: accounts.len(),
+            llm_profiles_count: llm_profiles.len(),
+            filter_rules_count: filter_rules.len(),
+            labels_count: labels.len(),
+            smart_folders_count: smart_folders.len(),
+            contacts_count: directory_contacts.len(),
+            has_carddav: carddav_config.is_some(),
+            has_profile: user_profile.is_some(),
+            has_settings: system_settings.is_some(),
+        };
+
+        let payload = ConfigBackupPayload {
+            schema_version: 1,
+            accounts,
+            llm_profiles,
+            carddav_config,
+            labels,
+            filter_rules,
+            smart_folders,
+            directory_contacts,
+            user_profile,
+            system_settings,
+            starred_contacts,
+        };
+
+        Ok((payload, counts))
+    }
+
+    pub(crate) fn import_config_backup_payload(
+        &self,
+        payload: &ConfigBackupPayload,
+        mode: &str,
+        created_at: &str,
+        app_version: &str,
+    ) -> Result<BackupImportSummary, String> {
+        let normalized_mode = mode.trim();
+        if normalized_mode != "merge" && normalized_mode != "replace" {
+            return Err("不支持的恢复策略（仅允许 merge 或 replace）".to_string());
+        }
+
+        self.conn
+            .execute_batch("BEGIN IMMEDIATE;")
+            .map_err(|e| format!("开启配置恢复事务失败: {}", e))?;
+
+        match self.import_config_backup_tx(payload, normalized_mode, created_at, app_version) {
+            Ok(summary) => {
+                self.conn
+                    .execute_batch("COMMIT;")
+                    .map_err(|e| format!("提交配置恢复事务失败: {}", e))?;
+                Ok(summary)
+            }
+            Err(err) => {
+                let _ = self.conn.execute_batch("ROLLBACK;");
+                Err(err)
+            }
+        }
+    }
+
+    fn import_config_backup_tx(
+        &self,
+        payload: &ConfigBackupPayload,
+        mode: &str,
+        created_at: &str,
+        app_version: &str,
+    ) -> Result<BackupImportSummary, String> {
+        let is_replace = mode == "replace";
+
+        if is_replace {
+            // Strictly clear config tables ONLY; NEVER touch emails, attachments, drafts, or scheduled_emails
+            self.conn
+                .execute_batch(
+                    "DELETE FROM accounts;
+                     DELETE FROM llm_profiles;
+                     DELETE FROM labels;
+                     DELETE FROM filter_rules;
+                     DELETE FROM smart_folders;
+                     DELETE FROM directory_contacts;",
+                )
+                .map_err(|e| format!("清空旧配置表失败: {}", e))?;
+        }
+
+        // 1. Accounts (re-encrypt auth_code with local device key; preserve id/last_uid on merge)
+        let mut accounts_count = 0usize;
+        for acc in &payload.accounts {
+            let email = acc.email.trim();
+            if email.is_empty() || !email.contains('@') {
+                continue;
+            }
+            let badge_char = if acc.badge_char.trim().is_empty() {
+                email
+                    .chars()
+                    .next()
+                    .map(|c| c.to_uppercase().to_string())
+                    .unwrap_or_else(|| "邮".into())
+            } else {
+                acc.badge_char.trim().to_string()
+            };
+            let description = if acc.description.trim().is_empty() {
+                acc.provider.trim().to_string()
+            } else {
+                acc.description.trim().to_string()
+            };
+            let provider = if acc.provider.trim().is_empty() {
+                "自定义 IMAP".to_string()
+            } else {
+                acc.provider.trim().to_string()
+            };
+            let imap_port = if acc.imap_port == 0 { 993 } else { acc.imap_port };
+            let smtp_port = if acc.smtp_port == 0 { 465 } else { acc.smtp_port };
+            let enc_auth = if !acc.auth_code.trim().is_empty() {
+                self.cipher.encrypt(acc.auth_code.trim())?
+            } else {
+                String::new()
+            };
+
+            if !is_replace {
+                let existing: Option<(String, String)> = self
+                    .conn
+                    .query_row(
+                        "SELECT id, auth_code_enc FROM accounts WHERE LOWER(email) = LOWER(?1) LIMIT 1",
+                        params![email],
+                        |row| Ok((row.get(0)?, row.get(1)?)),
+                    )
+                    .optional()
+                    .map_err(|e| format!("查询已有邮箱账户失败: {}", e))?;
+
+                if let Some((existing_id, existing_auth_enc)) = existing {
+                    let final_auth_enc = if !enc_auth.is_empty() {
+                        enc_auth
+                    } else {
+                        existing_auth_enc
+                    };
+                    self.conn
+                        .execute(
+                            "UPDATE accounts
+                             SET badge_char = ?1, description = ?2, provider = ?3,
+                                 imap_host = ?4, imap_port = ?5, smtp_host = ?6, smtp_port = ?7,
+                                 auth_code_enc = ?8
+                             WHERE id = ?9",
+                            params![
+                                badge_char,
+                                description,
+                                provider,
+                                acc.imap_host.trim(),
+                                imap_port as i64,
+                                acc.smtp_host.trim(),
+                                smtp_port as i64,
+                                final_auth_enc,
+                                existing_id,
+                            ],
+                        )
+                        .map_err(|e| format!("合并更新邮箱账户失败: {}", e))?;
+                    accounts_count += 1;
+                    continue;
+                }
+            }
+
+            let candidate_id = acc.id.trim();
+            let id_taken = if candidate_id.is_empty() {
+                true
+            } else {
+                self.conn
+                    .query_row(
+                        "SELECT 1 FROM accounts WHERE id = ?1 LIMIT 1",
+                        params![candidate_id],
+                        |_| Ok(()),
+                    )
+                    .optional()
+                    .map_err(|e| format!("检查账户 ID 冲突失败: {}", e))?
+                    .is_some()
+            };
+            let final_id = if id_taken {
+                format!("acc-{}", Uuid::new_v4())
+            } else {
+                candidate_id.to_string()
+            };
+
+            self.conn
+                .execute(
+                    "INSERT INTO accounts
+                     (id, email, badge_char, description, is_default, provider, imap_host, imap_port, smtp_host, smtp_port, auth_code_enc, last_uid, last_sync_at)
+                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, 0, NULL)",
+                    params![
+                        final_id,
+                        email,
+                        badge_char,
+                        description,
+                        if acc.is_default { 1 } else { 0 },
+                        provider,
+                        acc.imap_host.trim(),
+                        imap_port as i64,
+                        acc.smtp_host.trim(),
+                        smtp_port as i64,
+                        enc_auth,
+                    ],
+                )
+                .map_err(|e| format!("写入邮箱账户失败: {}", e))?;
+            accounts_count += 1;
+        }
+
+        // Guarantee at most one default account (and exactly one if any account exists)
+        let mut default_ids: Vec<String> = Vec::new();
+        {
+            let mut stmt = self
+                .conn
+                .prepare("SELECT id FROM accounts WHERE is_default = 1 ORDER BY rowid ASC")
+                .map_err(|e| format!("查询默认账户失败: {}", e))?;
+            let rows = stmt
+                .query_map([], |row| row.get::<_, String>(0))
+                .map_err(|e| format!("解析默认账户失败: {}", e))?;
+            for id in rows.flatten() {
+                default_ids.push(id);
+            }
+        }
+        if default_ids.len() > 1 {
+            if let Some(keep_id) = default_ids.first() {
+                self.conn
+                    .execute(
+                        "UPDATE accounts SET is_default = CASE WHEN id = ?1 THEN 1 ELSE 0 END",
+                        params![keep_id],
+                    )
+                    .map_err(|e| format!("规范默认账户失败: {}", e))?;
+            }
+        } else if default_ids.is_empty() {
+            let first_acc: Option<String> = self
+                .conn
+                .query_row("SELECT id FROM accounts ORDER BY rowid ASC LIMIT 1", [], |r| {
+                    r.get(0)
+                })
+                .optional()
+                .map_err(|e| format!("查找首个账户失败: {}", e))?;
+            if let Some(first_id) = first_acc {
+                self.conn
+                    .execute("UPDATE accounts SET is_default = 1 WHERE id = ?1", params![first_id])
+                    .map_err(|e| format!("设置默认账户失败: {}", e))?;
+            }
+        }
+
+        // 2. LLM Profiles
+        let has_existing_active_llm: bool = if is_replace {
+            false
+        } else {
+            self.conn
+                .query_row(
+                    "SELECT 1 FROM llm_profiles WHERE active = 1 LIMIT 1",
+                    [],
+                    |_| Ok(()),
+                )
+                .optional()
+                .map_err(|e| format!("查询现有激活模型失败: {}", e))?
+                .is_some()
+        };
+
+        let mut llm_profiles_count = 0usize;
+        for p in &payload.llm_profiles {
+            if p.name.trim().is_empty() && p.base_url.trim().is_empty() {
+                continue;
+            }
+            let enc_key = if !p.api_key.trim().is_empty() {
+                self.cipher.encrypt(p.api_key.trim())?
+            } else {
+                String::new()
+            };
+            let api_format = p
+                .api_format
+                .as_deref()
+                .unwrap_or("")
+                .trim()
+                .to_lowercase();
+
+            if !is_replace {
+                let existing: Option<(String, String, i64)> = self
+                    .conn
+                    .query_row(
+                        "SELECT id, api_key_enc, active FROM llm_profiles
+                         WHERE id = ?1 OR (name = ?2 AND base_url = ?3 AND model = ?4)
+                         LIMIT 1",
+                        params![p.id.trim(), p.name.trim(), p.base_url.trim(), p.model.trim()],
+                        |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+                    )
+                    .optional()
+                    .map_err(|e| format!("查询已有 AI 模型失败: {}", e))?;
+
+                if let Some((existing_id, existing_key_enc, existing_active)) = existing {
+                    let final_key_enc = if !enc_key.is_empty() {
+                        enc_key
+                    } else {
+                        existing_key_enc
+                    };
+                    let final_active = if existing_active != 0 || (!has_existing_active_llm && p.active) {
+                        1
+                    } else {
+                        0
+                    };
+                    self.conn
+                        .execute(
+                            "UPDATE llm_profiles
+                             SET name = ?1, base_url = ?2, api_key_enc = ?3, model = ?4,
+                                 temperature = ?5, active = ?6, enable_translate = ?7,
+                                 enable_polish = ?8, api_format = ?9
+                             WHERE id = ?10",
+                            params![
+                                p.name.trim(),
+                                p.base_url.trim(),
+                                final_key_enc,
+                                p.model.trim(),
+                                p.temperature as f64,
+                                final_active,
+                                if p.enable_translate { 1 } else { 0 },
+                                if p.enable_polish { 1 } else { 0 },
+                                api_format,
+                                existing_id,
+                            ],
+                        )
+                        .map_err(|e| format!("合并更新 AI 模型失败: {}", e))?;
+                    llm_profiles_count += 1;
+                    continue;
+                }
+            }
+
+            let candidate_id = p.id.trim();
+            let final_id = if candidate_id.is_empty() {
+                format!("llm-{}", Uuid::new_v4())
+            } else {
+                candidate_id.to_string()
+            };
+            let final_active = if is_replace {
+                if p.active { 1 } else { 0 }
+            } else if !has_existing_active_llm && p.active {
+                1
+            } else {
+                0
+            };
+
+            self.conn
+                .execute(
+                    "INSERT OR REPLACE INTO llm_profiles
+                     (id, name, base_url, api_key_enc, model, temperature, active, enable_translate, enable_polish, api_format)
+                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
+                    params![
+                        final_id,
+                        p.name.trim(),
+                        p.base_url.trim(),
+                        enc_key,
+                        p.model.trim(),
+                        p.temperature as f64,
+                        final_active,
+                        if p.enable_translate { 1 } else { 0 },
+                        if p.enable_polish { 1 } else { 0 },
+                        api_format,
+                    ],
+                )
+                .map_err(|e| format!("写入 AI 模型失败: {}", e))?;
+            llm_profiles_count += 1;
+        }
+
+        // Normalize active LLM profiles so at most one is active
+        let mut active_llm_ids: Vec<String> = Vec::new();
+        {
+            let mut stmt = self
+                .conn
+                .prepare("SELECT id FROM llm_profiles WHERE active = 1 ORDER BY rowid ASC")
+                .map_err(|e| format!("查询激活模型失败: {}", e))?;
+            let rows = stmt
+                .query_map([], |row| row.get::<_, String>(0))
+                .map_err(|e| format!("解析激活模型失败: {}", e))?;
+            for id in rows.flatten() {
+                active_llm_ids.push(id);
+            }
+        }
+        if active_llm_ids.len() > 1 {
+            if let Some(keep_id) = active_llm_ids.first() {
+                self.conn
+                    .execute(
+                        "UPDATE llm_profiles SET active = CASE WHEN id = ?1 THEN 1 ELSE 0 END",
+                        params![keep_id],
+                    )
+                    .map_err(|e| format!("规范激活模型失败: {}", e))?;
+            }
+        }
+
+        // 3. Labels (resolve by name conflict cleanly without hitting primary-key collision)
+        let mut labels_count = 0usize;
+        for lbl in &payload.labels {
+            let name = lbl.name.trim();
+            if name.is_empty() {
+                continue;
+            }
+            let dot_class = if lbl.dot_class.trim().is_empty() {
+                "bg-light-secondary"
+            } else {
+                lbl.dot_class.trim()
+            };
+
+            let existing_by_name: Option<String> = self
+                .conn
+                .query_row(
+                    "SELECT id FROM labels WHERE name = ?1 LIMIT 1",
+                    params![name],
+                    |row| row.get(0),
+                )
+                .optional()
+                .map_err(|e| format!("查询已有标签失败: {}", e))?;
+
+            if let Some(existing_id) = existing_by_name {
+                self.conn
+                    .execute(
+                        "UPDATE labels SET dot_class = ?1 WHERE id = ?2",
+                        params![dot_class, existing_id],
+                    )
+                    .map_err(|e| format!("更新个人标签失败: {}", e))?;
+            } else {
+                let candidate_id = lbl.id.trim();
+                let id_taken = if candidate_id.is_empty() {
+                    true
+                } else {
+                    self.conn
+                        .query_row(
+                            "SELECT 1 FROM labels WHERE id = ?1 LIMIT 1",
+                            params![candidate_id],
+                            |_| Ok(()),
+                        )
+                        .optional()
+                        .map_err(|e| format!("检查标签 ID 冲突失败: {}", e))?
+                        .is_some()
+                };
+                let final_id = if id_taken {
+                    format!("lbl-{}", Uuid::new_v4())
+                } else {
+                    candidate_id.to_string()
+                };
+                self.conn
+                    .execute(
+                        "INSERT INTO labels (id, name, dot_class) VALUES (?1, ?2, ?3)",
+                        params![final_id, name, dot_class],
+                    )
+                    .map_err(|e| format!("写入个人标签失败: {}", e))?;
+            }
+            labels_count += 1;
+        }
+
+        // 4. Filter Rules
+        let mut filter_rules_count = 0usize;
+        for rule in &payload.filter_rules {
+            if rule.name.trim().is_empty() && rule.id.trim().is_empty() {
+                continue;
+            }
+            let final_id = if rule.id.trim().is_empty() {
+                format!("flt-{}", Uuid::new_v4())
+            } else {
+                rule.id.trim().to_string()
+            };
+            let cond_json = rule
+                .conditions
+                .as_ref()
+                .and_then(|c| serde_json::to_string(c).ok());
+            self.conn
+                .execute(
+                    "INSERT OR REPLACE INTO filter_rules
+                     (id, name, condition_text, action_text, hits, enabled, logic, conditions_json, has_attachment, action_tag, action_folder, action_folder_name, action_archive, action_mark_read, action_star, notify_enabled, notify_color, notify_style)
+                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18)",
+                    params![
+                        final_id,
+                        rule.name,
+                        rule.condition,
+                        rule.action,
+                        rule.hits,
+                        if rule.enabled { 1 } else { 0 },
+                        rule.logic,
+                        cond_json,
+                        rule.has_attachment.map(|b| if b { 1 } else { 0 }),
+                        rule.action_tag,
+                        rule.action_folder,
+                        rule.action_folder_name,
+                        rule.action_archive.map(|b| if b { 1 } else { 0 }),
+                        rule.action_mark_read.map(|b| if b { 1 } else { 0 }),
+                        rule.action_star.map(|b| if b { 1 } else { 0 }),
+                        rule.notify_enabled.map(|b| if b { 1 } else { 0 }),
+                        rule.notify_color,
+                        rule.notify_style,
+                    ],
+                )
+                .map_err(|e| format!("恢复过滤规则失败: {}", e))?;
+            filter_rules_count += 1;
+        }
+
+        // 5. Smart Folders
+        let mut smart_folders_count = 0usize;
+        for sf in &payload.smart_folders {
+            if sf.name.trim().is_empty() && sf.id.trim().is_empty() {
+                continue;
+            }
+            let final_id = if sf.id.trim().is_empty() {
+                format!("sf-{}", Uuid::new_v4())
+            } else {
+                sf.id.trim().to_string()
+            };
+            let c_json = serde_json::to_string(&sf.conditions).unwrap_or_else(|_| "[]".into());
+            self.conn
+                .execute(
+                    "INSERT OR REPLACE INTO smart_folders (id, name, icon, enabled, conditions_json, action_text, tag)
+                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+                    params![
+                        final_id,
+                        sf.name,
+                        sf.icon,
+                        if sf.enabled { 1 } else { 0 },
+                        c_json,
+                        sf.action_text,
+                        sf.tag,
+                    ],
+                )
+                .map_err(|e| format!("恢复智能文件夹失败: {}", e))?;
+            smart_folders_count += 1;
+        }
+
+        // 6. Directory Contacts (anti-downgrade merge via existing upsert_directory_contact)
+        let mut contacts_count = 0usize;
+        for contact in &payload.directory_contacts {
+            let trimmed = contact.email.trim();
+            if trimmed.is_empty() || !trimmed.contains('@') || trimmed.eq_ignore_ascii_case("unknown@unknown") {
+                continue;
+            }
+            self.upsert_directory_contact(contact)?;
+            contacts_count += 1;
+        }
+
+        // 7. CardDAV Config (kv_store)
+        let mut has_carddav = false;
+        if let Some(ref cd) = payload.carddav_config {
+            if !cd.server_url.trim().is_empty() {
+                let existing_cd = if is_replace {
+                    None
+                } else {
+                    self.get_kv::<CardDavStoredConfig>("carddav_config")?
+                };
+                let password_enc = if !cd.password.trim().is_empty() {
+                    self.cipher.encrypt(cd.password.trim())?
+                } else if let Some(ref ex) = existing_cd {
+                    ex.password_enc.clone()
+                } else {
+                    String::new()
+                };
+                let stored = CardDavStoredConfig {
+                    server_url: cd.server_url.trim().to_string(),
+                    username: cd.username.trim().to_string(),
+                    password_enc,
+                    use_default_account: cd.use_default_account,
+                    last_sync_at: existing_cd.as_ref().and_then(|e| e.last_sync_at.clone()),
+                    last_sync_count: existing_cd.as_ref().map(|e| e.last_sync_count).unwrap_or(0),
+                };
+                self.set_kv("carddav_config", &stored)?;
+                has_carddav = true;
+            } else if is_replace {
+                let _ = self
+                    .conn
+                    .execute("DELETE FROM kv_store WHERE key = 'carddav_config'", []);
+            }
+        } else if is_replace {
+            let _ = self
+                .conn
+                .execute("DELETE FROM kv_store WHERE key = 'carddav_config'", []);
+        }
+
+        // 8. User Profile & System Settings (kv_store)
+        let mut restored_profile = false;
+        if let Some(ref profile) = payload.user_profile {
+            self.set_kv("user_profile", profile)?;
+            restored_profile = true;
+        }
+
+        let mut restored_settings = false;
+        if let Some(ref settings) = payload.system_settings {
+            self.set_kv("system_settings", settings)?;
+            restored_settings = true;
+        }
+
+        // 9. Starred Contacts (kv_store)
+        let mut merged_starred: Vec<String> = if is_replace {
+            Vec::new()
+        } else {
+            self.get_starred_contacts()?
+        };
+        for email in &payload.starred_contacts {
+            let clean = email.trim().to_lowercase();
+            if clean.is_empty() {
+                continue;
+            }
+            if !merged_starred.iter().any(|ex| ex.eq_ignore_ascii_case(&clean)) {
+                merged_starred.push(clean);
+            }
+        }
+        self.set_kv("starred_contacts", &merged_starred)?;
+
+        Ok(BackupImportSummary {
+            accounts_count,
+            llm_profiles_count,
+            filter_rules_count,
+            labels_count,
+            smart_folders_count,
+            contacts_count,
+            has_carddav,
+            restored_profile,
+            restored_settings,
+            mode: mode.to_string(),
+            created_at: created_at.to_string(),
+            app_version: app_version.to_string(),
+        })
+    }
+
+    #[cfg(test)]
+    fn open_in_test_dir(data_dir: PathBuf) -> Result<Self, String> {
+        fs::create_dir_all(&data_dir).map_err(|e| format!("test dir error: {}", e))?;
+        let attachments_dir = data_dir.join("attachments");
+        fs::create_dir_all(&attachments_dir).map_err(|e| format!("test att dir error: {}", e))?;
+        let cipher = LocalCipher::load_or_create(&data_dir)?;
+        let db_path = data_dir.join("linenmail.db");
+        let conn = Connection::open(&db_path).map_err(|e| format!("test db open error: {}", e))?;
+        let _ = conn.execute_batch("PRAGMA foreign_keys = ON;");
+        let db = Self {
+            conn,
+            cipher,
+            data_dir,
+            attachments_dir,
+            db_path,
+            portable_mode: true,
+        };
+        db.run_migrations()?;
+        db.seed_defaults_if_empty()?;
+        Ok(db)
+    }
+}
+
+#[derive(Debug, Clone, Default, serde::Serialize, serde::Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub(crate) struct BackupAccountRecord {
+    pub id: String,
+    pub email: String,
+    pub badge_char: String,
+    pub description: String,
+    pub is_default: bool,
+    pub provider: String,
+    pub imap_host: String,
+    pub imap_port: u16,
+    pub smtp_host: String,
+    pub smtp_port: u16,
+    pub auth_code: String,
+}
+
+#[derive(Debug, Clone, Default, serde::Serialize, serde::Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub(crate) struct BackupLlmProfileRecord {
+    pub id: String,
+    pub name: String,
+    pub base_url: String,
+    pub api_key: String,
+    pub model: String,
+    pub temperature: f32,
+    pub active: bool,
+    pub api_format: Option<String>,
+    pub enable_translate: bool,
+    pub enable_polish: bool,
+}
+
+#[derive(Debug, Clone, Default, serde::Serialize, serde::Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub(crate) struct BackupCardDavRecord {
+    pub server_url: String,
+    pub username: String,
+    pub password: String,
+    pub use_default_account: bool,
+}
+
+#[derive(Debug, Clone, Default, serde::Serialize, serde::Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub(crate) struct BackupLabelRecord {
+    pub id: String,
+    pub name: String,
+    pub dot_class: String,
+}
+
+#[derive(Debug, Clone, Default, serde::Serialize, serde::Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub(crate) struct ConfigBackupPayload {
+    pub schema_version: u32,
+    pub accounts: Vec<BackupAccountRecord>,
+    pub llm_profiles: Vec<BackupLlmProfileRecord>,
+    pub carddav_config: Option<BackupCardDavRecord>,
+    pub labels: Vec<BackupLabelRecord>,
+    pub filter_rules: Vec<FilterRuleItem>,
+    pub smart_folders: Vec<SmartFolderItem>,
+    pub directory_contacts: Vec<DirectoryContact>,
+    pub user_profile: Option<UserProfile>,
+    pub system_settings: Option<SystemSettingsState>,
+    pub starred_contacts: Vec<String>,
 }
 
 #[derive(Debug, Clone, Default, serde::Serialize, serde::Deserialize)]
@@ -3372,5 +4259,223 @@ fn strip_html_tags_for_search(html: &str) -> String {
         .split_whitespace()
         .collect::<Vec<_>>()
         .join(" ")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::crypto::{decrypt_backup_envelope, encrypt_backup_envelope};
+
+    fn make_temp_test_dir(prefix: &str) -> PathBuf {
+        std::env::temp_dir().join(format!("linenmail-{}-{}", prefix, Uuid::new_v4()))
+    }
+
+    fn make_sample_email(id: &str, account_id: &str) -> EmailItem {
+        EmailItem {
+            id: id.to_string(),
+            account_id: Some(account_id.to_string()),
+            remote_uid: Some(42),
+            sender: "历史发件人".to_string(),
+            email: "sender@example.com".to_string(),
+            recipient: Some("alice@example.com".to_string()),
+            cc: None,
+            avatar_img: None,
+            initials: "历".to_string(),
+            subject: "必须保留的历史本地邮件".to_string(),
+            preview: "正文摘要".to_string(),
+            time: "10:00".to_string(),
+            full_time: "今天 10:00".to_string(),
+            timestamp_ms: 1_700_000_000_000,
+            unread: false,
+            starred: false,
+            archived: false,
+            folder: "inbox".to_string(),
+            tag: String::new(),
+            attachment: None,
+            attachments: vec![],
+            paragraphs: vec!["正文内容".to_string()],
+            body_html: None,
+            signoff: String::new(),
+        }
+    }
+
+    #[test]
+    fn test_cross_device_encrypted_backup_merge_and_replace() {
+        let dir_a = make_temp_test_dir("device-a");
+        let dir_b = make_temp_test_dir("device-b");
+
+        // --- Device A: seed accounts, LLM key, CardDAV password, labels, rules, contacts, profile ---
+        let db_a = Database::open_in_test_dir(dir_a.clone()).expect("open db_a");
+        db_a.save_account(&AccountConfigInput {
+            id: Some("acc-a1".into()),
+            email: "alice@example.com".into(),
+            badge_char: Some("A".into()),
+            label: Some("主力工作箱".into()),
+            provider: "QQ 邮箱".into(),
+            imap_host: "imap.qq.com".into(),
+            imap_port: 993,
+            smtp_host: "smtp.qq.com".into(),
+            smtp_port: 465,
+            auth_code: "AUTH-SECRET-ALICE-999".into(),
+            is_default: true,
+        })
+        .expect("save account a1");
+
+        db_a.save_llm_profile(&LlmProfile {
+            id: "llm-a1".into(),
+            name: "DeepSeek V3".into(),
+            base_url: "https://api.deepseek.com/v1".into(),
+            api_key: "sk-test-deepseek-secret-888".into(),
+            has_api_key: true,
+            model: "deepseek-chat".into(),
+            temperature: 0.3,
+            active: true,
+            api_format: Some("openai".into()),
+            enable_translate: Some(true),
+            enable_polish: Some(true),
+        })
+        .expect("save llm a1");
+
+        db_a.save_carddav_config(
+            &CardDavConfigInput {
+                server_url: "https://dav.example.com".into(),
+                username: "alice@example.com".into(),
+                password: "CARDDAV-SECRET-777".into(),
+                use_default_account: false,
+            },
+            Some(1),
+        )
+        .expect("save carddav a");
+
+        db_a.save_label("lbl-fin", "财务发票", "bg-emerald-600")
+            .expect("save label");
+        db_a.save_filter_rule(
+            &FilterRuleItem {
+                id: "flt-1".into(),
+                name: "发票归类".into(),
+                condition: "主题包含 发票".into(),
+                action: "添加标签「财务发票」".into(),
+                hits: 3,
+                enabled: true,
+                logic: Some("OR".into()),
+                conditions: Some(vec![FilterCondition {
+                    field: "主题".into(),
+                    op: "包含".into(),
+                    value: "发票".into(),
+                }]),
+                has_attachment: Some(false),
+                action_tag: Some("财务发票".into()),
+                action_folder: None,
+                action_folder_name: None,
+                action_archive: Some(false),
+                action_mark_read: Some(false),
+                action_star: Some(true),
+                notify_enabled: Some(true),
+                notify_color: Some("crimson".into()),
+                notify_style: Some("urgent".into()),
+            },
+            false,
+        )
+        .expect("save rule");
+        db_a.upsert_directory_contact(&DirectoryContact {
+            email: "boss@example.com".into(),
+            name: "张总".into(),
+            role: "CEO".into(),
+            department: "管理层".into(),
+            source: "carddav".into(),
+            updated_at: "2026-12-11 10:00".into(),
+        })
+        .expect("save contact");
+
+        let (payload_a, counts_a) = db_a
+            .export_config_backup_payload()
+            .expect("export payload from device A");
+        assert_eq!(counts_a.accounts_count, 1);
+        assert_eq!(counts_a.llm_profiles_count, 1);
+        assert!(counts_a.has_carddav);
+
+        let plaintext_json = serde_json::to_string(&payload_a).expect("serialize payload");
+        let encrypted_envelope = encrypt_backup_envelope(
+            &plaintext_json,
+            "CrossDevicePass#2026",
+            "2026-12-11T18:00:00+08:00",
+            "1.1.3",
+        )
+        .expect("encrypt backup");
+
+        // --- Device B: independent key, pre-existing account with last_uid=42 + local email ---
+        let db_b = Database::open_in_test_dir(dir_b.clone()).expect("open db_b");
+        let existing_b = db_b
+            .save_account(&AccountConfigInput {
+                id: Some("acc-b-local".into()),
+                email: "alice@example.com".into(),
+                badge_char: Some("旧".into()),
+                label: Some("旧标签".into()),
+                provider: "QQ 邮箱".into(),
+                imap_host: "imap.qq.com".into(),
+                imap_port: 993,
+                smtp_host: "smtp.qq.com".into(),
+                smtp_port: 465,
+                auth_code: "OLD-PASS".into(),
+                is_default: true,
+            })
+            .expect("save existing account on B");
+        db_b.update_account_sync_cursor(&existing_b.id, 42, "10:00")
+            .expect("update cursor");
+        db_b.insert_email(&make_sample_email("mail-keep-1", &existing_b.id), None)
+            .expect("insert local email");
+
+        // Decrypt on Device B and import in MERGE mode
+        let (dec_json, meta) = decrypt_backup_envelope(&encrypted_envelope, "CrossDevicePass#2026")
+            .expect("decrypt on device B");
+        let parsed: ConfigBackupPayload =
+            serde_json::from_str(&dec_json).expect("deserialize payload");
+
+        let merge_summary = db_b
+            .import_config_backup_payload(&parsed, "merge", &meta.created_at, &meta.app_version)
+            .expect("merge import on B");
+        assert_eq!(merge_summary.accounts_count, 1);
+        assert_eq!(merge_summary.llm_profiles_count, 1);
+        assert!(merge_summary.has_carddav);
+
+        // Verify Device B preserved existing local id & last_uid=42 while re-encrypting Device A's secret!
+        let acc_b = db_b
+            .get_account_with_secret(Some("acc-b-local"))
+            .expect("query account B")
+            .expect("account B must keep original local id");
+        assert_eq!(acc_b.last_uid, 42);
+        assert_eq!(acc_b.auth_code, "AUTH-SECRET-ALICE-999");
+
+        let (_, llm_key_b) = db_b
+            .get_llm_profile_secret(Some("llm-a1"))
+            .expect("query llm B")
+            .expect("llm profile present on B");
+        assert_eq!(llm_key_b, "sk-test-deepseek-secret-888");
+
+        let cd_pass_b = db_b
+            .get_carddav_stored_password()
+            .expect("query carddav password B");
+        assert_eq!(cd_pass_b, "CARDDAV-SECRET-777");
+        assert_eq!(db_b.list_emails().expect("list emails").len(), 1);
+
+        // Now test REPLACE mode: configs replaced cleanly, secrets decryptable, local emails STILL intact!
+        let replace_summary = db_b
+            .import_config_backup_payload(&parsed, "replace", &meta.created_at, &meta.app_version)
+            .expect("replace import on B");
+        assert_eq!(replace_summary.mode, "replace");
+        let acc_b_replaced = db_b
+            .get_account_with_secret(Some("acc-a1"))
+            .expect("query replaced account")
+            .expect("replaced account uses backup id");
+        assert_eq!(acc_b_replaced.auth_code, "AUTH-SECRET-ALICE-999");
+        assert_eq!(acc_b_replaced.last_uid, 0);
+        // Critical safeguard: historical emails must NEVER be wiped even in replace mode
+        assert_eq!(db_b.list_emails().expect("emails preserved").len(), 1);
+
+        drop(db_a);
+        drop(db_b);
+        let _ = fs::remove_dir_all(&dir_a);
+        let _ = fs::remove_dir_all(&dir_b);
+    }
 }
 

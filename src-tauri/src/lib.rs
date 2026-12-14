@@ -570,6 +570,10 @@ pub fn run() {
             commands::cancel_update_download,
             commands::install_downloaded_update,
             commands::open_release_page,
+            commands::export_encrypted_backup_desktop,
+            commands::export_encrypted_backup_text,
+            commands::pick_encrypted_backup_desktop,
+            commands::import_encrypted_backup_text,
         ])
         .run(tauri::generate_context!())
     {

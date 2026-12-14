@@ -1,5 +1,6 @@
 use crate::carddav::{parse_csv_contacts, parse_vcards, sync_carddav_contacts_async};
-use crate::db::{format_bytes, sanitize_filename, Database};
+use crate::crypto;
+use crate::db::{format_bytes, sanitize_filename, ConfigBackupPayload, Database};
 use crate::mail_protocol::{
     create_imap_folder_blocking, expunge_email_from_imap_blocking, expunge_emails_batch_blocking,
     fetch_email_html_blocking, load_older_emails_blocking, move_email_to_folder_blocking,
@@ -2280,6 +2281,237 @@ pub fn open_release_page(
             .unwrap_or_default()
     };
     updater::open_release_page_validated(url.as_deref().unwrap_or(""), &configured_mirror)
+}
+
+fn build_encrypted_backup_bundle(
+    db_arc: Arc<Mutex<Database>>,
+    passphrase: String,
+) -> Result<(String, String, BackupCounts, String), String> {
+    crypto::validate_export_passphrase(&passphrase)?;
+    let (payload, counts) = {
+        let db = db_arc.lock().map_err(|_| "数据库锁异常".to_string())?;
+        db.export_config_backup_payload()?
+    };
+    let plaintext = serde_json::to_string(&payload)
+        .map_err(|e| format!("序列化配置数据失败: {}", e))?;
+    let now = Local::now();
+    let created_at = now.to_rfc3339();
+    let file_name = format!("linenmail-backup-{}.linenbackup", now.format("%Y%m%d-%H%M%S"));
+    let encrypted = crypto::encrypt_backup_envelope(
+        &plaintext,
+        &passphrase,
+        &created_at,
+        env!("CARGO_PKG_VERSION"),
+    )?;
+    Ok((file_name, encrypted, counts, created_at))
+}
+
+#[tauri::command]
+pub async fn export_encrypted_backup_text(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    passphrase: String,
+) -> Result<BackupExportResult, String> {
+    crypto::validate_export_passphrase(&passphrase)?;
+    let db_arc = Arc::clone(&state.db);
+    let app_for_blocking = app.clone();
+
+    tokio::task::spawn_blocking(move || {
+        let (file_name, encrypted, counts, created_at) =
+            build_encrypted_backup_bundle(db_arc, passphrase)?;
+
+        #[cfg(not(desktop))]
+        let saved_path: Option<String> = {
+            let safe_name = sanitize_filename(&file_name);
+            let target_dir = app_for_blocking
+                .path()
+                .download_dir()
+                .ok()
+                .or_else(|| {
+                    app_for_blocking
+                        .path()
+                        .app_data_dir()
+                        .ok()
+                        .map(|d| d.join("backups"))
+                });
+            if let Some(dir) = target_dir {
+                if fs::create_dir_all(&dir).is_ok() {
+                    let candidate = dir.join(&safe_name);
+                    if fs::write(&candidate, encrypted.as_bytes()).is_ok() {
+                        Some(candidate.to_string_lossy().to_string())
+                    } else {
+                        None
+                    }
+                } else {
+                    None
+                }
+            } else {
+                None
+            }
+        };
+
+        #[cfg(desktop)]
+        let saved_path: Option<String> = {
+            let _ = &app_for_blocking;
+            None
+        };
+
+        Ok(BackupExportResult {
+            file_name,
+            saved_path,
+            content: Some(encrypted),
+            counts,
+            created_at,
+        })
+    })
+    .await
+    .map_err(|e| format!("加密配置备份任务异常: {}", e))?
+}
+
+#[tauri::command]
+pub async fn export_encrypted_backup_desktop(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    passphrase: String,
+) -> Result<Option<BackupExportResult>, String> {
+    #[cfg(not(desktop))]
+    {
+        export_encrypted_backup_text(app, state, passphrase)
+            .await
+            .map(Some)
+    }
+
+    #[cfg(desktop)]
+    {
+        crypto::validate_export_passphrase(&passphrase)?;
+        let db_arc = Arc::clone(&state.db);
+        let app_for_blocking = app.clone();
+
+        tokio::task::spawn_blocking(move || {
+            let (file_name, encrypted, counts, created_at) =
+                build_encrypted_backup_bundle(db_arc, passphrase)?;
+
+            let picked = app_for_blocking
+                .dialog()
+                .file()
+                .set_title("导出素笺加密配置备份")
+                .set_file_name(&file_name)
+                .add_filter("素笺加密备份", &["linenbackup", "json"])
+                .blocking_save_file();
+
+            let Some(file_path) = picked else {
+                return Ok(None);
+            };
+            let path = file_path
+                .into_path()
+                .map_err(|e| format!("无法解析备份保存路径: {}", e))?;
+            fs::write(&path, encrypted.as_bytes())
+                .map_err(|e| format!("写入加密备份文件失败: {}", e))?;
+
+            let actual_file_name = path
+                .file_name()
+                .and_then(|s| s.to_str())
+                .map(|s| s.to_string())
+                .unwrap_or(file_name);
+
+            Ok(Some(BackupExportResult {
+                file_name: actual_file_name,
+                saved_path: Some(path.to_string_lossy().to_string()),
+                content: None,
+                counts,
+                created_at,
+            }))
+        })
+        .await
+        .map_err(|e| format!("导出加密备份任务异常: {}", e))?
+    }
+}
+
+#[tauri::command]
+pub async fn pick_encrypted_backup_desktop(
+    app: AppHandle,
+) -> Result<Option<PickedBackupFile>, String> {
+    #[cfg(not(desktop))]
+    {
+        let _ = app;
+        Ok(None)
+    }
+
+    #[cfg(desktop)]
+    {
+        let app_for_blocking = app.clone();
+        tokio::task::spawn_blocking(move || {
+            let picked = app_for_blocking
+                .dialog()
+                .file()
+                .set_title("选择素笺加密配置备份")
+                .add_filter("素笺加密备份", &["linenbackup", "json", "txt"])
+                .blocking_pick_file();
+
+            let Some(file_path) = picked else {
+                return Ok(None);
+            };
+            let path = file_path
+                .into_path()
+                .map_err(|e| format!("无法解析所选备份文件路径: {}", e))?;
+
+            let meta_fs = fs::metadata(&path)
+                .map_err(|e| format!("无法读取备份文件信息: {}", e))?;
+            if meta_fs.len() > crypto::BACKUP_MAX_RAW_BYTES as u64 {
+                return Err("备份文件体积超过 16 MB 上限，已拒绝读取".to_string());
+            }
+
+            let content = fs::read_to_string(&path)
+                .map_err(|e| format!("读取备份文件失败（请确认为 UTF-8 编码）: {}", e))?;
+            let meta = crypto::inspect_backup_envelope(&content)?;
+            let file_name = path
+                .file_name()
+                .and_then(|s| s.to_str())
+                .unwrap_or("backup.linenbackup")
+                .to_string();
+
+            Ok(Some(PickedBackupFile {
+                file_name,
+                content,
+                created_at: meta.created_at,
+                app_version: meta.app_version,
+            }))
+        })
+        .await
+        .map_err(|e| format!("读取备份文件任务异常: {}", e))?
+    }
+}
+
+#[tauri::command]
+pub async fn import_encrypted_backup_text(
+    state: State<'_, AppState>,
+    content: String,
+    passphrase: String,
+    mode: String,
+) -> Result<BackupImportSummary, String> {
+    let normalized_mode = mode.trim().to_string();
+    if normalized_mode != "merge" && normalized_mode != "replace" {
+        return Err("不支持的恢复策略（仅允许 merge 或 replace）".to_string());
+    }
+    if passphrase.is_empty() {
+        return Err("请输入备份解密口令".to_string());
+    }
+
+    let db_arc = Arc::clone(&state.db);
+    tokio::task::spawn_blocking(move || {
+        let (plaintext, meta) = crypto::decrypt_backup_envelope(&content, &passphrase)?;
+        let payload: ConfigBackupPayload = serde_json::from_str(&plaintext)
+            .map_err(|_| "备份内容结构无效或已损坏，无法恢复配置".to_string())?;
+        let db = db_arc.lock().map_err(|_| "数据库锁异常".to_string())?;
+        db.import_config_backup_payload(
+            &payload,
+            &normalized_mode,
+            &meta.created_at,
+            &meta.app_version,
+        )
+    })
+    .await
+    .map_err(|e| format!("恢复加密备份任务异常: {}", e))?
 }
 
 #[cfg(test)]

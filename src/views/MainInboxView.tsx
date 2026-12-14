@@ -289,7 +289,6 @@ export const MainInboxView: React.FC<MainInboxViewProps> = ({
   const [replyRecipientVisible, setReplyRecipientVisible] = useState(true);
   const [replyToast, setReplyToast] = useState<string | null>(null);
   const [readerNotice, setReaderNotice] = useState<string | null>(null);
-  const [snoozeOpen, setSnoozeOpen] = useState(false);
   const [tagPickerOpen, setTagPickerOpen] = useState(false);
 
   const [translating, setTranslating] = useState(false);
@@ -344,7 +343,6 @@ export const MainInboxView: React.FC<MainInboxViewProps> = ({
   const [emptyingTrash, setEmptyingTrash] = useState(false);
 
   useMobileBackHandler(mobileQuickReplyOpen, () => setMobileQuickReplyOpen(false));
-  useMobileBackHandler(snoozeOpen, () => setSnoozeOpen(false));
   useMobileBackHandler(tagPickerOpen, () => setTagPickerOpen(false));
   useMobileBackHandler(emptyTrashConfirmOpen, () => setEmptyTrashConfirmOpen(false));
   useMobileBackHandler(mobileSheetId !== null, () => {
@@ -592,7 +590,6 @@ export const MainInboxView: React.FC<MainInboxViewProps> = ({
       setMobileQuickReplyOpen(false);
     }
     setReplyRecipientVisible(true);
-    setSnoozeOpen(false);
     setTagPickerOpen(false);
     if (quickReplyRef.current) {
       quickReplyRef.current.style.height = 'auto';
@@ -660,12 +657,10 @@ export const MainInboxView: React.FC<MainInboxViewProps> = ({
     const handleGlobalClick = () => {
       setCtxMenu((prev) => (prev.open ? { ...prev, open: false } : prev));
       setTagPickerOpen(false);
-      setSnoozeOpen(false);
     };
     const handleKey = (e: KeyboardEvent) => {
       if (e.key === 'Escape') {
         setCtxMenu((prev) => (prev.open ? { ...prev, open: false } : prev));
-        setSnoozeOpen(false);
         setTagPickerOpen(false);
         setMobileSheetId(null);
         setMobileSheetView('main');
@@ -2004,7 +1999,6 @@ export const MainInboxView: React.FC<MainInboxViewProps> = ({
                     type="button"
                     onClick={(e) => {
                       e.stopPropagation();
-                      setSnoozeOpen(false);
                       setTagPickerOpen((o) => !o);
                     }}
                     title="点击切换或清除个人标签"
@@ -2148,7 +2142,6 @@ export const MainInboxView: React.FC<MainInboxViewProps> = ({
                     type="button"
                     onClick={(e) => {
                       e.stopPropagation();
-                      setSnoozeOpen(false);
                       setTagPickerOpen((o) => !o);
                     }}
                     aria-label="设置个人标签"
@@ -2254,50 +2247,6 @@ export const MainInboxView: React.FC<MainInboxViewProps> = ({
                     </div>
                   )}
                 </div>
-
-                {activeFolder !== 'trash' && (
-                  <div className="relative">
-                    <button
-                      type="button"
-                      onClick={(e) => {
-                        e.stopPropagation();
-                        setTagPickerOpen(false);
-                        setSnoozeOpen((o) => !o);
-                      }}
-                      aria-label="稍后提醒"
-                      title="稍后提醒"
-                      className="inline-flex items-center justify-center w-8 h-8 2xl:w-9 2xl:h-9 rounded-full text-light-on-surface-variant transition-colors duration-state-change ease-state-change hover:bg-light-surface-container hover:text-light-on-surface focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-light-primary cursor-pointer"
-                    >
-                      <span className="material-symbols-outlined text-title-lg" aria-hidden="true">
-                        schedule
-                      </span>
-                    </button>
-
-                    {snoozeOpen && (
-                      <div
-                        onClick={(e) => e.stopPropagation()}
-                        className="absolute right-0 top-full mt-1.5 w-48 bg-light-surface-container-lowest rounded-xl p-gutter-xs shadow-[0_16px_40px_-8px_rgba(35,25,20,0.16)] ring-1 ring-light-outline-variant/40 flex flex-col gap-0.5 z-30"
-                      >
-                        <span className="px-gutter-sm py-1 font-label text-label-sm text-light-on-surface-variant">
-                          稍后提醒时间
-                        </span>
-                        {['今天 16:00', '明早 09:00', '下周一 09:30'].map((slot) => (
-                          <button
-                            key={slot}
-                            type="button"
-                            onClick={() => {
-                              setSnoozeOpen(false);
-                              showNotice(`已设提醒：${slot}`);
-                            }}
-                            className="text-left px-gutter-sm py-gutter-xs rounded-lg hover:bg-light-surface-container-low font-body text-body-sm text-light-on-surface cursor-pointer"
-                          >
-                            {slot}
-                          </button>
-                        ))}
-                      </div>
-                    )}
-                  </div>
-                )}
 
                 <button
                   type="button"
