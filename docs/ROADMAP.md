@@ -1576,3 +1576,110 @@ LinenMail 当前存在 **Windows NSIS 安装版**、**Windows 便携版 (`portab
 
 ### 5. 给施工 AI 的可直接复制指令
 > 请严格参照本规格书及仓库根目录 `GEMINI.md` 施工，完整 Prompt 见本次架构师对话输出《AI Studio 施工专用 Prompt》。
+
+
+---
+
+## Bug 修复规格书：根治 PC 端无边框窗口偶发无法拖动问题 (Desktop Frameless Window Drag Reliability Spec)
+
+> **制定日期**：2026-12-14
+> **架构基线**：`6175090`（v1.1.4）
+> **用户反馈现象**：PC 端（Windows 无边框 `decorations: false`）在某些情况下点击标题栏无法拖动窗口位置，但只要去拖动窗口边缘修改一下窗口大小（Resize），立刻就能正常拖动窗口位置。
+
+---
+
+### 1. 深度根因解剖（为何「偶发拖不动，一 Resize 立刻恢复」）
+
+结合 [DesktopTitleBar.tsx](src/components/DesktopTitleBar.tsx) 与 [lib.rs](src-tauri/src/lib.rs) 代码，锁定以下 4 条叠加根因：
+1. **最大化 / Aero Snap 贴边状态下直接 `startDragging()` 在 Windows 无边框窗口失效（主因）**：
+   - 无边框窗口（`decorations: false`）没有原生 `WS_CAPTION` 的“拖离最大化还原”机制；当窗口处于 `WS_MAXIMIZE`（双击最大化、拖到顶边触发 Aero Snap 或系统恢复残留最大化）时，直接调 `startDragging()` 发送的 `WM_NCLBUTTONDOWN(HTCAPTION)` 会被 Windows 静默忽略导致窗口纹丝不动；而拖动窗口边框 Resize 会强制退出 `WS_MAXIMIZE` 并刷新非客户区状态，因此一 Resize 立刻恢复。
+2. **WebView2 失焦激活期 / 文本选区抢占 `SetCapture` 导致异步 `startDragging()` 被吞**：
+   - 当前 `handleDragMouseDown` 未调用 `e.preventDefault()`，也未清理残留选区；且当窗口处于后台未获焦态直接按住标题栏拖动时，WebView2 正在处理 `WM_MOUSEACTIVATE`，异步 IPC 到达 Rust 触发 `start_dragging()` 时容易被 Windows 丢弃；
+   - 原代码还写死了 `e.button !== 0 || e.buttons !== 1` 与 `e.detail === 1`（连续快速操作触发 `e.detail >= 3` 时拖动完全被跳过）。
+3. **缺少“系统接管失败自愈重试”机制**：
+   - 在 Windows 上，只要 `start_dragging()` 成功进入系统拖拽循环，WebView2 就会释放鼠标捕获且**不再收到**后续 `mousemove`；反之如果左键按住拖了 `>= 4px` 前端依然收到了 `mousemove`，100% 说明首次 `start_dragging()` 被系统静默吞掉了，但原代码没有任何自愈重试。
+4. **系统托盘恢复顺序隐患**：
+   - `src-tauri/src/lib.rs`（3 处）与 `src-tauri/src/commands.rs` 中恢复主窗口写的是 `win.show(); win.unminimize(); win.set_focus();`，在 Windows 上应严格先 `unminimize()` 再 `show()` 再 `set_focus()`，避免残留最小化/失焦幽灵态。
+
+---
+
+### 2. 前后端协同治本方案
+
+#### 2.1 Rust 后端：新增统一窗口拖动命令与规范托盘恢复顺序
+1. **新增统一窗口恢复辅助函数（`src-tauri/src/lib.rs` & `commands.rs`）**：
+   - 所有桌面端唤醒主窗口路径（托盘「打开 / 写信 / 左键点击」与通知点击唤醒）统一按顺序执行：
+     1. `let _ = win.unminimize();`
+     2. `let _ = win.show();`
+     3. `let _ = win.set_focus();`
+2. **新增 Tauri Command `start_window_drag`（`src-tauri/src/commands.rs` + 注册到 `src-tauri/src/lib.rs`）**：
+   - 签名：`pub fn start_window_drag(app: AppHandle, unmaximize_if_needed: Option<bool>, cursor_x_ratio: Option<f64>) -> Result<(), String>`
+   - **`#[cfg(not(desktop))]`**：直接 `let _ = (app, unmaximize_if_needed, cursor_x_ratio); Ok(())`，确保 Android 交叉编译零警告零报错！
+   - **`#[cfg(desktop)]`**：
+     - 获取 `main` 窗口 `let Some(win) = app.get_webview_window("main") else { return Ok(()); };`；
+     - 若 `win.is_minimized().unwrap_or(false)` 则先 `let _ = win.unminimize();`；
+     - 若 `!win.is_focused().unwrap_or(true)` 则先 `let _ = win.set_focus();`；
+     - 若 `unmaximize_if_needed.unwrap_or(false) && win.is_maximized().unwrap_or(false)`：
+       - 先读取当前物理光标坐标 `cursor_pos = win.cursor_position().ok()`；
+       - 执行 `let _ = win.unmaximize();`；
+       - 读取还原后的窗口物理外框尺寸 `outer_size = win.outer_size().ok()`，若两者均有效，则将窗口重新定位到光标正下方：
+         - `ratio = cursor_x_ratio.unwrap_or(0.5).clamp(0.15, 0.85)`；
+         - `target_x = (cursor_pos.x - (outer_size.width as f64) * ratio).round() as i32`；
+         - `target_y = (cursor_pos.y - 16.0).round().max(0.0) as i32`；
+         - 调用 `let _ = win.set_position(tauri::Position::Physical(tauri::PhysicalPosition::new(target_x, target_y)));`；
+     - 最后调用 `win.start_dragging().map_err(|e| format!("窗口拖动启动失败: {}", e))`。
+3. **补全桌面权限（`src-tauri/capabilities/desktop.json`）**：
+   - 补充 `"core:window:allow-set-focus"`（与现有 `allow-start-dragging`、`allow-unmaximize`、`allow-set-position` 保持完整一致）。
+
+#### 2.2 前端服务层（`src/services/mailService.ts`）
+- 新增封装方法：
+  ```ts
+  async startWindowDrag(options?: {
+    unmaximizeIfNeeded?: boolean;
+    cursorXRatio?: number;
+  }): Promise<void>
+  ```
+  - 仅在桌面 Tauri 环境（`isTauriRuntime() && !isMobileNativeRuntime()`）调用 `invoke('start_window_drag', { unmaximizeIfNeeded: options?.unmaximizeIfNeeded ?? false, cursorXRatio: options?.cursorXRatio ?? null })`。
+
+#### 2.3 前端标题栏彻底加固（`src/components/DesktopTitleBar.tsx`）
+1. **同步最大化与焦点状态**：
+   - 除现有挂载与 `onResized` 监听外，增加 `win.onFocusChanged` 监听，每次窗口重新获焦时顺手同步一次 `isMaximized`（防止从托盘恢复或 `Win + ↑/↓` 后状态陈旧）。
+   - 所有监听器在 `useEffect` 卸载时严格清理，绝不内存泄漏。
+2. **重写 `handleDragMouseDown`（杜绝失焦吞拖、选区抢占与最大化卡死）**：
+   - 仅判断 `if (e.button !== 0) return;`（去掉过严的 `e.buttons !== 1` 与 `e.detail === 1` 限制）；
+   - 命中交互子元素（`button, a, input, select, textarea, [data-no-drag="true"]`）直接 `return`；
+   - **阻止 DOM 选区与默认拖拽竞争**：立即调用 `e.preventDefault()`；
+   - **双击（`e.detail === 2`）**：执行 `toggleMaximize()` 并返回；
+   - **单次/多击左键按下拖动**：
+     - 清除当前残留文本选区（`window.getSelection()?.removeAllRanges()` 防止 WebView2 拖字抢占捕获）；
+     - 计算点击点水平比例 `cursorXRatio = rect.width > 0 ? (e.clientX - rect.left) / rect.width : 0.5`；
+     - 记录起点 `(startX, startY) = (e.screenX, e.screenY)`，在 `window` 上注册临时一次性 `mousemove` / `mouseup` / `blur` 清理监听（组件卸载时通过 ref 强制清理）：
+       - **分支 1（当前 `isMaximized === true`）**：不立刻还原（防误触单击就退出最大化！），等待 `mousemove` 位移 `Math.hypot(ev.screenX - startX, ev.screenY - startY) >= 6` 时，立刻触发 `mailService.startWindowDrag({ unmaximizeIfNeeded: true, cursorXRatio })` 实现丝滑「拖离最大化还原并移动」并移除临时监听；
+       - **分支 2（当前 `isMaximized === false`）**：
+         - 立即调用 `mailService.startWindowDrag({ unmaximizeIfNeeded: false, cursorXRatio })`；
+         - **失焦/被吞自愈兜底**：若调用后 `window` 仍持续收到 `mousemove`（说明本次 `start_dragging` 被 Windows 焦点切换或隐藏最大化态吞掉了！）且位移 `>= 4px`，自动触发 **1 次**自愈重试 `mailService.startWindowDrag({ unmaximizeIfNeeded: true, cursorXRatio })`，然后立即移除临时监听！
+   - 标题栏容器补充 `onContextMenu={(e) => e.preventDefault()}`，避免右键弹出 WebView 菜单干扰拖拽；
+   - **严禁**给标题栏再叠加 `data-tauri-drag-region` 属性（避免与 `onMouseDown` 双重触发 `start_dragging` 冲突）。
+
+---
+
+### 3. QA 排雷与验收清单
+1. **正常拖动**：非最大化状态下按住标题栏左侧（品牌图标/文字）与中间空白区，立即丝滑拖动，不选中任何文字。
+2. **最大化拖离还原**：双击标题栏或点最大化按钮进入最大化后，单击标题栏**不会**误还原；按住标题栏拖动 `>= 6px`，窗口自动还原至鼠标指针正下方并丝滑跟随移动。
+3. **失焦首次直接拖动**：点击桌面或其他软件让素笺失焦后，鼠标直接移到素笺标题栏按住拖动，无需先点击激活即可一次拖走（若首帧被焦点切换吞掉则 4px 内自动自愈接管）。
+4. **托盘最小化恢复后拖动**：点 `×` 最小化到托盘 → 左键托盘图标恢复 → 立刻按住标题栏可正常拖动。
+5. **跨平台零回归**：
+   - Windows/macOS 控制按钮（最小化、最大化/还原、关闭）与双击标题栏最大化均正常；
+   - Android 交叉编译（`#[cfg(not(desktop))]`）0 警告 0 报错；
+   - 组件卸载或 `mouseup` / `blur` 时所有临时 `window` 事件监听 100% 清理，零泄漏。
+
+---
+
+### 4. 改动文件范围
+- `src-tauri/src/commands.rs`（新增 `start_window_drag` 命令与统一窗口唤醒顺序）
+- `src-tauri/src/lib.rs`（注册 `commands::start_window_drag`；托盘唤醒统一先 `unminimize` 再 `show` 再 `set_focus`）
+- `src-tauri/capabilities/desktop.json`（补齐 `core:window:allow-set-focus`）
+- `src/services/mailService.ts`（新增 `startWindowDrag` IPC 封装）
+- `src/components/DesktopTitleBar.tsx`（重写拖拽处理：防选区抢占 + 最大化 6px 拖离还原 + 4px 被吞自愈重试 + `onFocusChanged` 状态同步 + 完整卸载清理）
+
+### 5. 给施工 AI 的可直接复制指令
+> 请严格参照本规格书及仓库根目录 `GEMINI.md` 施工，完整 Prompt 见本次架构师对话输出《AI Studio 施工专用 Prompt》。
