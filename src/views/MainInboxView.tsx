@@ -283,6 +283,7 @@ export const MainInboxView: React.FC<MainInboxViewProps> = ({
   onOpenMobileDetail,
   onCloseMobileDetail,
 }) => {
+  const isMobileNative = mailService.isMobileNative();
   const [currentFilter, setCurrentFilter] = useState<InboxFilter>('all');
   const [quickReply, setQuickReply] = useState('');
   const [mobileQuickReplyOpen, setMobileQuickReplyOpen] = useState(false);
@@ -893,7 +894,7 @@ export const MainInboxView: React.FC<MainInboxViewProps> = ({
 
   // Single-key shortcuts (J / K / E / S / R / F / 1-9 / 0)
   useEffect(() => {
-    if (!enableShortcuts) return;
+    if (!enableShortcuts || isMobileNative) return;
     const handleKeyDown = (e: KeyboardEvent) => {
       const target = e.target as HTMLElement | null;
       if (
@@ -956,6 +957,7 @@ export const MainInboxView: React.FC<MainInboxViewProps> = ({
     return () => window.removeEventListener('keydown', handleKeyDown);
   }, [
     enableShortcuts,
+    isMobileNative,
     filteredEmails,
     activeMail,
     labels,
@@ -1846,32 +1848,34 @@ export const MainInboxView: React.FC<MainInboxViewProps> = ({
 
         {/* Keyboard Shortcut Legend (Desktop / Tablet only) */}
         <div className="hidden md:flex shrink-0 items-center justify-between gap-2 px-1 pt-2 border-t border-light-outline-variant/25 text-light-on-surface-variant min-w-0">
-          <div className="flex items-center gap-gutter-md font-label text-label-sm shrink-0">
-            <span className="inline-flex items-center gap-gutter-xs whitespace-nowrap">
-              <kbd className="font-mono text-mono-sm px-1.5 py-0.5 rounded-sm bg-light-surface-container-low text-light-on-surface-variant">
-                J/K
-              </kbd>{' '}
-              切换
-            </span>
-            <span className="inline-flex items-center gap-gutter-xs whitespace-nowrap">
-              <kbd className="font-mono text-mono-sm px-1.5 py-0.5 rounded-sm bg-light-surface-container-low text-light-on-surface-variant">
-                E
-              </kbd>{' '}
-              归档
-            </span>
-            <span className="inline-flex items-center gap-gutter-xs whitespace-nowrap">
-              <kbd className="font-mono text-mono-sm px-1.5 py-0.5 rounded-sm bg-light-surface-container-low text-light-on-surface-variant">
-                R
-              </kbd>{' '}
-              回复
-            </span>
-          </div>
+          {!isMobileNative && (
+            <div className="flex items-center gap-gutter-md font-label text-label-sm shrink-0">
+              <span className="inline-flex items-center gap-gutter-xs whitespace-nowrap">
+                <kbd className="font-mono text-mono-sm px-1.5 py-0.5 rounded-sm bg-light-surface-container-low text-light-on-surface-variant">
+                  J/K
+                </kbd>{' '}
+                切换
+              </span>
+              <span className="inline-flex items-center gap-gutter-xs whitespace-nowrap">
+                <kbd className="font-mono text-mono-sm px-1.5 py-0.5 rounded-sm bg-light-surface-container-low text-light-on-surface-variant">
+                  E
+                </kbd>{' '}
+                归档
+              </span>
+              <span className="inline-flex items-center gap-gutter-xs whitespace-nowrap">
+                <kbd className="font-mono text-mono-sm px-1.5 py-0.5 rounded-sm bg-light-surface-container-low text-light-on-surface-variant">
+                  R
+                </kbd>{' '}
+                回复
+              </span>
+            </div>
+          )}
           <button
             type="button"
             onClick={() => onSyncNow?.()}
             disabled={syncing}
             title={syncNotice || `已同步 · ${lastSyncText}`}
-            className="inline-flex items-center gap-1 font-label text-label-sm hover:text-light-on-surface transition-colors cursor-pointer min-w-0 max-w-[160px]"
+            className="ml-auto inline-flex items-center gap-1 font-label text-label-sm hover:text-light-on-surface transition-colors cursor-pointer min-w-0 max-w-[160px]"
           >
             <span
               className={`material-symbols-outlined text-body-md shrink-0 ${syncing ? 'animate-spin' : ''}`}
@@ -2145,7 +2149,7 @@ export const MainInboxView: React.FC<MainInboxViewProps> = ({
                       setTagPickerOpen((o) => !o);
                     }}
                     aria-label="设置个人标签"
-                    title="设置个人标签（快捷键 1–9，0 清除）"
+                    title={isMobileNative ? '设置个人标签' : '设置个人标签（快捷键 1–9，0 清除）'}
                     className={`inline-flex items-center justify-center w-8 h-8 2xl:w-9 2xl:h-9 rounded-full transition-colors duration-state-change ease-state-change hover:bg-light-surface-container hover:text-light-primary focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-light-primary cursor-pointer ${
                       activeMail.tag || tagPickerOpen
                         ? 'text-light-primary bg-light-surface-container-low'
@@ -2166,9 +2170,11 @@ export const MainInboxView: React.FC<MainInboxViewProps> = ({
                         <span className="font-label text-label-sm text-light-on-surface-variant">
                           手动贴标签
                         </span>
-                        <span className="font-mono text-[11px] text-light-on-surface-variant">
-                          快捷键 1–9
-                        </span>
+                        {!isMobileNative && (
+                          <span className="font-mono text-[11px] text-light-on-surface-variant">
+                            快捷键 1–9
+                          </span>
+                        )}
                       </div>
                       {labels.length === 0 ? (
                         <div className="px-gutter-sm py-2 font-body text-body-sm text-light-on-surface-variant">
@@ -2195,7 +2201,7 @@ export const MainInboxView: React.FC<MainInboxViewProps> = ({
                               <span className="truncate">{lbl.name}</span>
                             </span>
                             <span className="inline-flex items-center gap-1.5 shrink-0">
-                              {idx < 9 && (
+                              {!isMobileNative && idx < 9 && (
                                 <span className="font-mono text-[11px] text-light-on-surface-variant">
                                   {idx + 1}
                                 </span>
@@ -2724,7 +2730,11 @@ export const MainInboxView: React.FC<MainInboxViewProps> = ({
                         handleSendReply();
                       }
                     }}
-                    placeholder={`输入回复内容，按 ${isMac ? '⌘' : 'Ctrl'} + Enter 快速发送...`}
+                    placeholder={
+                      isMobileNative
+                        ? '输入回复内容...'
+                        : `输入回复内容，按 ${isMac ? '⌘' : 'Ctrl'} + Enter 快速发送...`
+                    }
                     className="w-full bg-transparent border-0 p-0 font-body text-body-md leading-relaxed text-light-on-surface placeholder:text-light-on-surface-variant focus:ring-0 focus:outline-none resize-none"
                   />
 

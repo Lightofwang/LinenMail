@@ -1576,7 +1576,9 @@ export const SystemSettingsView: React.FC<SystemSettingsViewProps> = ({
                   </span>
                 </div>
                 <p className="font-body text-body-sm text-light-on-surface-variant">
-                  统一管理邮件个人标签与颜色。可在邮件阅读栏「标签」按钮、列表右键菜单或直接按数字键 1–9 手动为邮件贴标签（按 0 清除），也可在自动过滤规则中选择使用。
+                  {isMobileNative
+                    ? '统一管理邮件个人标签与颜色。可在邮件详情操作菜单中为邮件贴标签，也可在自动过滤规则中选择使用。'
+                    : '统一管理邮件个人标签与颜色。可在邮件阅读栏「标签」按钮、列表右键菜单或直接按数字键 1–9 手动为邮件贴标签（按 0 清除），也可在自动过滤规则中选择使用。'}
                 </p>
               </div>
 
@@ -1631,7 +1633,7 @@ export const SystemSettingsView: React.FC<SystemSettingsViewProps> = ({
                       <span className="font-title text-title-md text-light-on-surface truncate hover:text-light-primary transition-colors">
                         {lbl.name}
                       </span>
-                      {idx < 9 && (
+                      {!isMobileNative && idx < 9 && (
                         <span
                           title={`阅读邮件时按数字键 ${idx + 1} 可快速切换此标签`}
                           className="font-mono text-[11px] px-1.5 py-0.5 rounded bg-light-surface-container text-light-on-surface-variant tabular-nums shrink-0"
@@ -2024,7 +2026,9 @@ export const SystemSettingsView: React.FC<SystemSettingsViewProps> = ({
                   收件同步频率
                 </span>
                 <span className="font-body text-body-sm text-light-on-surface-variant">
-                  桌面端「实时推送」使用 IMAP IDLE 长连接实现秒级来信提醒（不支持的服务器将自动降级为 60 秒轮询）；移动端切回前台自动增量同步
+                  {isMobileNative
+                    ? '应用切回前台时自动增量同步新邮件；也可按需设置应用内定时刷新频率或手动同步'
+                    : '桌面端「实时推送」使用 IMAP IDLE 长连接实现秒级来信提醒（不支持的服务器将自动降级为 60 秒轮询）；移动端切回前台自动增量同步'}
                 </span>
               </div>
 
@@ -2046,32 +2050,36 @@ export const SystemSettingsView: React.FC<SystemSettingsViewProps> = ({
                           : 'text-light-on-surface-variant hover:text-light-on-surface'
                       }`}
                     >
-                      {freq}
+                      {isMobileNative && freq === '实时推送' ? '切回前台自动' : freq}
                     </button>
                   );
                 })}
               </div>
             </div>
 
-            <div className="h-px bg-light-surface-container-high" aria-hidden="true" />
+            {!isMobileNative && (
+              <>
+                <div className="h-px bg-light-surface-container-high" aria-hidden="true" />
 
-            <div className="flex items-center justify-between gap-3">
-              <div className="flex flex-col min-w-0 flex-1">
-                <span className="font-title text-title-md text-light-on-surface">
-                  关闭窗口时最小化到系统托盘
-                </span>
-                <span className="font-body text-body-sm text-light-on-surface-variant">
-                  桌面端在后台静默保持 IMAP IDLE 实时推送与定时发送任务运行
-                </span>
-              </div>
-              <div className="shrink-0">
-                <SwitchToggle
-                  checked={systemSettings.minimizeToTray ?? true}
-                  onChange={(next) => onUpdateSystemSettings({ minimizeToTray: next })}
-                  ariaLabel="切换关闭窗口最小化到托盘"
-                />
-              </div>
-            </div>
+                <div className="flex items-center justify-between gap-3">
+                  <div className="flex flex-col min-w-0 flex-1">
+                    <span className="font-title text-title-md text-light-on-surface">
+                      关闭窗口时最小化到系统托盘
+                    </span>
+                    <span className="font-body text-body-sm text-light-on-surface-variant">
+                      桌面端在后台静默保持 IMAP IDLE 实时推送与定时发送任务运行
+                    </span>
+                  </div>
+                  <div className="shrink-0">
+                    <SwitchToggle
+                      checked={systemSettings.minimizeToTray ?? true}
+                      onChange={(next) => onUpdateSystemSettings({ minimizeToTray: next })}
+                      ariaLabel="切换关闭窗口最小化到托盘"
+                    />
+                  </div>
+                </div>
+              </>
+            )}
 
             <div className="h-px bg-light-surface-container-high" aria-hidden="true" />
 
@@ -2222,7 +2230,9 @@ export const SystemSettingsView: React.FC<SystemSettingsViewProps> = ({
                   </span>
                 </div>
                 <p className="font-body text-body-sm text-light-on-surface-variant">
-                  素笺 LinenMail · 本地优先的极简邮件客户端。所有安装包下载前均会强制校验 SHA-256 完整性，便携版升级会自动完整保留 portable.flag 与本地数据目录。
+                  {isMobileNative
+                    ? '素笺 LinenMail · 本地优先的极简邮件客户端。所有新版 APK 下载后均会强制校验 SHA-256 完整性，支持应用内直接拉起系统安装。'
+                    : '素笺 LinenMail · 本地优先的极简邮件客户端。所有安装包下载前均会强制校验 SHA-256 完整性，便携版升级会自动完整保留 portable.flag 与本地数据目录。'}
                 </p>
               </div>
 

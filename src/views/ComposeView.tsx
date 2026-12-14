@@ -133,6 +133,7 @@ export const ComposeView: React.FC<ComposeViewProps> = ({
   const [polishModel, setPolishModel] = useState<string | null>(null);
   const [originalDraftBeforePolish, setOriginalDraftBeforePolish] = useState<string | null>(null);
   const [isDraggingFiles, setIsDraggingFiles] = useState(false);
+  const isMobileNative = mailService.isMobileNative();
 
   const bodyRef = useRef<HTMLTextAreaElement>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
@@ -184,7 +185,7 @@ export const ComposeView: React.FC<ComposeViewProps> = ({
 
   // Subscribe to native Tauri v2 OS file drag-and-drop events (Windows Explorer / Desktop -> Compose)
   useEffect(() => {
-    if (!mailService.isDesktop()) return;
+    if (!mailService.isDesktop() || mailService.isMobileNative()) return;
     let active = true;
     let unlisten: (() => void) | null = null;
 
@@ -1147,9 +1148,11 @@ export const ComposeView: React.FC<ComposeViewProps> = ({
                   {attachments.length > 0 ? `添加附件 (${attachments.length})` : '添加附件'}
                 </span>
               </button>
-              <span className="hidden md:inline font-label text-label-sm text-light-on-surface-variant truncate">
-                支持从外部直接拖入文件，自动添加文件名到主题
-              </span>
+              {!isMobileNative && (
+                <span className="hidden md:inline font-label text-label-sm text-light-on-surface-variant truncate">
+                  支持从外部直接拖入文件，自动添加文件名到主题
+                </span>
+              )}
             </div>
 
             <div className="relative flex items-center justify-between sm:justify-end gap-2 sm:gap-gutter-sm w-full sm:w-auto">

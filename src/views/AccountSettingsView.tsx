@@ -851,7 +851,11 @@ export const AccountSettingsView: React.FC<AccountSettingsViewProps> = ({
               { id: 'accounts-section', icon: 'alternate_email', label: '关联邮箱账户' },
               { id: 'contacts-sync-section', icon: 'contacts', label: '通讯录同步与导入' },
               { id: 'signature-section', icon: 'draw', label: '邮件签名与发信' },
-              { id: 'preferences-section', icon: 'tune', label: '阅读与快捷键偏好' },
+              {
+                id: 'preferences-section',
+                icon: 'tune',
+                label: isMobileNative ? '阅读与免打扰偏好' : '阅读与快捷键偏好',
+              },
               { id: 'security-section', icon: 'shield', label: '安全与设备管理' },
             ].map((item) => {
               const active = activeNav === item.id;
@@ -1126,7 +1130,7 @@ export const AccountSettingsView: React.FC<AccountSettingsViewProps> = ({
             className="bg-light-surface-container-lowest rounded-xl p-4 sm:p-gutter-xl shadow-[0_12px_36px_-8px_rgba(35,25,20,0.07)] flex flex-col gap-gutter-md scroll-mt-3 min-w-0"
           >
             <h2 className="font-headline text-headline-md text-light-on-surface">
-              阅读与快捷键偏好
+              {isMobileNative ? '阅读与免打扰偏好' : '阅读与快捷键偏好'}
             </h2>
 
             <div className="flex flex-col gap-gutter-md">
@@ -1146,25 +1150,29 @@ export const AccountSettingsView: React.FC<AccountSettingsViewProps> = ({
                 </div>
               </div>
 
-              <div className="h-px bg-light-surface-container-high" aria-hidden="true" />
+              {!isMobileNative && (
+                <>
+                  <div className="h-px bg-light-surface-container-high" aria-hidden="true" />
 
-              <div className="flex items-center justify-between gap-3">
-                <div className="flex flex-col min-w-0 flex-1">
-                  <span className="font-title text-title-md text-light-on-surface">
-                    启用单键快捷键
-                  </span>
-                  <span className="font-body text-body-sm text-light-on-surface-variant">
-                    使用 J/K 切换邮件、E 快速归档、R 立即回复、F 快捷转发
-                  </span>
-                </div>
-                <div className="shrink-0">
-                  <SwitchToggle
-                    checked={profile.enableShortcuts}
-                    onChange={(next) => onUpdateProfile({ enableShortcuts: next })}
-                    ariaLabel="切换单键快捷键"
-                  />
-                </div>
-              </div>
+                  <div className="flex items-center justify-between gap-3">
+                    <div className="flex flex-col min-w-0 flex-1">
+                      <span className="font-title text-title-md text-light-on-surface">
+                        启用单键快捷键
+                      </span>
+                      <span className="font-body text-body-sm text-light-on-surface-variant">
+                        使用 J/K 切换邮件、E 快速归档、R 立即回复、F 快捷转发
+                      </span>
+                    </div>
+                    <div className="shrink-0">
+                      <SwitchToggle
+                        checked={profile.enableShortcuts}
+                        onChange={(next) => onUpdateProfile({ enableShortcuts: next })}
+                        ariaLabel="切换单键快捷键"
+                      />
+                    </div>
+                  </div>
+                </>
+              )}
 
               <div className="h-px bg-light-surface-container-high" aria-hidden="true" />
 
@@ -1199,9 +1207,11 @@ export const AccountSettingsView: React.FC<AccountSettingsViewProps> = ({
                   安全与设备管理
                 </h2>
                 <p className="font-body text-body-sm text-light-on-surface-variant break-all">
-                  {isNativeClient
-                    ? `运行环境：素笺本地客户端（Tauri v2 + SQLite${portableMode ? ' 便携模式' : ''}）${dataDir ? ` · 数据目录：${dataDir}` : ''}`
-                    : '运行环境：网页预览模式（安装桌面端或移动端客户端后自动启用本地 SQLite 与加密存储）'}
+                  {isMobileNative
+                    ? '运行环境：素笺 Android 客户端（本地 SQLite 加密存储）'
+                    : isNativeClient
+                      ? `运行环境：素笺本地客户端（Tauri v2 + SQLite${portableMode ? ' 便携模式' : ''}）${dataDir ? ` · 数据目录：${dataDir}` : ''}`
+                      : '运行环境：网页预览模式（安装桌面端或移动端客户端后自动启用本地 SQLite 与加密存储）'}
                 </p>
               </div>
             </div>
