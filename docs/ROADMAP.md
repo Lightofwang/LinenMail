@@ -1490,3 +1490,89 @@ LinenMail 当前存在 **Windows NSIS 安装版**、**Windows 便携版 (`portab
 
 ### 4. 给施工 AI 的可直接复制指令
 > 请严格参照本规格书及仓库根目录 `GEMINI.md` 施工，完整 Prompt 见本次架构师对话输出《AI Studio 施工专用 Prompt》。
+
+
+---
+
+## 功能规格书：手机端四大主 Tab 顶部栏视觉与高度大一统 (Mobile Unified Compact Header Spec)
+
+> **制定日期**：2026-12-14
+> **问题现状**：手机端（`< md`）重构完收件箱顶栏后，四个主 Tab 的顶栏风格严重割裂：
+> - 「邮件（收件箱）」采用 44px 极简暖白通栏（无厚白浮卡、无外阴影），干净紧致；
+> - 「联系人」与「草稿箱」仍挂载老式 `AppHeader` 厚白大圆角悬浮胶囊（`素笺 Logo + 搜索 + 同步 + 写信`，~60px），下方又重复出现标题行；
+> - 「系统设置」与「账户与管理」仍采用厚白圆角阴影浮卡（`rounded-xl bg-light-surface-container-lowest shadow-...`，~56px）；
+> 导致切换底部 Tab 时顶部高度、背景材质与排版位置明显跳动。
+> **核心目标**：以新版「邮件（收件箱）」44px 极简原生通栏为唯一视觉标杆，**将手机端（`< md`）全部 4 个底部 Tab（邮件、联系人、设置、账户）以及草稿箱的顶部栏做到像素级视觉大一统**；桌面端（`>= md`）100% 保持原貌零改动！
+
+---
+
+### 1. 手机端（`< md`）统一顶栏视觉标尺（四页一像素不差）
+
+所有 4 个底部 Tab 及草稿箱在 `< md` 下严格遵循以下完全一致的几何与视觉规范：
+- **外层顶部留白容器**：
+  - 无顶部更新横幅时：`px-3 pt-[calc(0.25rem+env(safe-area-inset-top,0px))] pb-1`；
+  - 有顶部更新横幅（`hasTopBanner === true`）时：`px-3 pt-1 pb-1`（不再叠加重复安全区）；
+- **顶栏本体样式（仅 `< md`，`md:` 及以上保留原桌面圆角白浮卡）**：
+  - **背景**：直接融于页面暖白背景 `bg-light-surface`（**移除**移动端白底浮卡、**移除**圆角卡片与外阴影，仅保留 `md:bg-light-surface-container-lowest md:rounded-xl md:shadow-[0_8px_28px_-6px_rgba(35,25,20,0.06)]`）；
+  - **固定高度与内边距**：`h-11 px-0.5 flex items-center justify-between gap-2`（44px 严格对齐，切换任意 Tab 顶部纹丝不动）；
+- **左侧统一结构**：
+  - `[Material 图标 (20px, text-light-primary, shrink-0)]` + `[页面主标题 (font-headline text-title-lg text-light-on-surface truncate)]` + 可选紧致计数/下拉箭头；
+- **右侧统一结构**：
+  - 图标按钮统一 `w-9 h-9 rounded-full linen-touch-compact`（无多余大红胶囊按钮），状态提示统一 `font-label text-label-sm text-light-on-surface-variant`。
+
+---
+
+### 2. 五大视图逐页精确对齐方案
+
+1. **`src/App.tsx`**：
+   - 将 `<AppHeader>` 的外层包裹容器统一设为 `hidden md:block shrink-0`（移动端 `< md` 彻底不再渲染老式厚白 `AppHeader`，由各视图各自渲染严格同款的 44px 原生通栏；桌面端 `>= md` 保持原样不变）；
+   - 移动端（`< md`）主容器在 `inbox` / `drafts` / `contacts` 三个路由统一使用完全一致的外边距：`px-3 pt-[calc(0.25rem+env(safe-area-inset-top,0px))] pb-0 gap-1.5`（有更新横幅时 `pt-1`）；
+   - 向 `ContactsView` 与 `DraftsView` 透传 `onSearchChange={setSearchQuery}`（供两页在 44px 顶栏点击 🔍 原地展开单行搜索框）；
+   - 向 `SystemSettingsView` 补齐 `hasTopBanner={showUpdateBanner}`（修复设置页在有更新横幅时多出重复顶部安全区的小问题）。
+
+2. **邮件 · 收件箱（`src/views/MainInboxView.tsx`）— 标杆对齐**：
+   - 保持现有 44px 极简原生通栏：左侧 `[文件夹图标] 收件箱 ⌄ 6 [单账户极轻标]`，右侧 `[🔍] [🔄]`；
+   - 确保顶栏左右内边距（`px-0.5`）、标题字号（`font-headline text-title-lg`）、图标尺寸（`text-[20px] text-light-primary`）与其余 3 个 Tab 完全一致。
+
+3. **联系人（`src/views/ContactsView.tsx`）— 彻底告别老白卡 + 省 90px 高度**：
+   - 将原桌面标题行 `<h1>联系人与通讯录</h1>` 改为 `hidden md:flex`；
+   - 在 `< md` 且 `!mobileDetailOpen` 时顶部渲染与收件箱 100% 同款的 44px 原生通栏：
+     - **常态**：左侧 `[group 图标 (20px, text-light-primary)]` + `联系人`（`font-headline text-title-lg`）+ 紧凑计数 `{filteredContacts.length}`；右侧仅放 `🔍` 搜索图标按钮（`w-9 h-9 linen-touch-compact`）；
+     - **搜索激活态**（`mobileSearchOpen || searchQuery.trim().length > 0`）：整行原地切换为单行圆角搜索框（支持中文/拼音首字母检索，注册 `useMobileBackHandler` 支持 Android 返回键关闭并清空）；
+   - 紧接下方一行紧凑横向筛选条（`全部联系人 / 星标常用 / 企业·团队`，移动端采用 `h-7 px-2.5 text-label-sm linen-touch-compact` 与收件箱筛选条完全同款！）。
+
+4. **草稿箱（`src/views/DraftsView.tsx`）— 与收件箱同款无缝衔接**：
+   - 在 `< md` 且 `!mobileDetailOpen` 时，隐藏原独立的 `<AccountSwitcher>` 行与重复大标题，顶部渲染与收件箱同款的 44px 原生通栏：
+     - 左侧：`[drafts 图标] 草稿箱 ⌄` + 计数（点击同样呼出统一账户/文件夹底部抽屉，随时切回收件箱或其他文件夹）；
+     - 右侧：`🔍 搜索`（原地展开搜索）+ `🔄 同步`（若有 `canSyncDrafts && onSyncDrafts`）或右下角悬浮写信 FAB。
+
+5. **系统设置（`src/views/SystemSettingsView.tsx`）& 账户与管理（`src/views/AccountSettingsView.tsx`）**：
+   - **移动端（`< md`）去厚白浮卡**：两页顶部的 `<header>` 类名统一改为：
+     - `w-full min-w-0 h-11 md:h-auto px-0.5 md:bg-light-surface-container-lowest md:rounded-xl md:px-gutter-lg md:py-gutter-md md:shadow-[0_8px_28px_-6px_rgba(35,25,20,0.06)] flex items-center justify-between gap-2 md:gap-gutter-lg`
+   - 外层容器顶部留白统一为：
+     - `w-full max-w-[1720px] mx-auto px-3 ${hasTopBanner ? 'pt-1' : 'pt-[calc(0.25rem+env(safe-area-inset-top,0px))]'} pb-1 md:px-6 md:pt-3 md:pb-3`
+   - 左侧标题在移动端补齐统一 20px 主色图标（`md:hidden` 显示，桌面端保持原返回按钮+分割线+标题不变！）：
+     - 系统设置：`tune` 图标 + `系统设置`；
+     - 账户与管理：`manage_accounts` 图标 + `账户与管理`；
+   - 右侧保留清爽紧凑的 `✓ 更改自动生效` 状态徽章（`font-label text-label-sm text-light-on-surface-variant`）。
+
+---
+
+### 3. QA 验收硬指标
+1. **四 Tab 切换零跳动**：在手机竖屏下依次点击底部「邮件 → 联系人 → 设置 → 账户」，顶部 44px 通栏的高度、上下边距、暖白背景材质、左侧图标+标题基线必须完全对齐，无厚白浮卡闪现。
+2. **桌面端（`>= md`）100% 零回归**：桌面端 `<AppHeader>`、`ContactsView`、`DraftsView`、`SystemSettingsView`、`AccountSettingsView` 的圆角白底顶栏、返回按钮与阴影全部原封不动。
+3. **搜索与返回键体验一致**：联系人页与草稿箱的移动端原地搜索均注册 `useMobileBackHandler`，按 Android 返回键退出并清空关键词。
+4. **编译零报错**：`npx tsc --noEmit` 与 `npm run build` 均 0 错误。
+
+---
+
+### 4. 改动文件范围（纯前端改造，不改 Rust / SQLite）
+- `src/App.tsx`
+- `src/views/MainInboxView.tsx`（核对对齐标尺细节）
+- `src/views/ContactsView.tsx`
+- `src/views/DraftsView.tsx`
+- `src/views/SystemSettingsView.tsx`
+- `src/views/AccountSettingsView.tsx`
+
+### 5. 给施工 AI 的可直接复制指令
+> 请严格参照本规格书及仓库根目录 `GEMINI.md` 施工，完整 Prompt 见本次架构师对话输出《AI Studio 施工专用 Prompt》。
