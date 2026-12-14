@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import { getCurrentWindow } from '@tauri-apps/api/window';
 import { mailService } from '../services/mailService';
 import { isMobileUserAgent } from '../utils/mobileSync';
@@ -21,34 +21,62 @@ export const DesktopTitleBar: React.FC<DesktopTitleBarProps> = ({ subtitle }) =>
   const enabled = isDesktopFramelessEnv();
   const isMac = isMacPlatform();
   const [isMaximized, setIsMaximized] = useState(false);
+  const isMaximizedRef = useRef(false);
+  const dragCleanupRef = useRef<(() => void) | null>(null);
 
   useEffect(() => {
     if (!enabled) return;
-    let unlisten: (() => void) | undefined;
+    let unlistenResize: (() => void) | undefined;
+    let unlistenFocus: (() => void) | undefined;
     let active = true;
 
-    const syncMaximized = async () => {
+    const refreshMaximized = async () => {
       try {
-        const win = getCurrentWindow();
-        const maximized = await win.isMaximized();
-        if (active) setIsMaximized(maximized);
-        unlisten = await win.onResized(async () => {
-          try {
-            const next = await win.isMaximized();
-            if (active) setIsMaximized(next);
-          } catch {
-            // ignore
-          }
-        });
+        const maximized = await getCurrentWindow().isMaximized();
+        if (active) {
+          isMaximizedRef.current = maximized;
+          setIsMaximized(maximized);
+        }
       } catch {
         // ignore outside Tauri desktop runtime
       }
     };
 
-    void syncMaximized();
+    const setupListeners = async () => {
+      try {
+        const win = getCurrentWindow();
+        await refreshMaximized();
+
+        const stopResize = await win.onResized(() => {
+          void refreshMaximized();
+        });
+        if (!active) {
+          stopResize();
+          return;
+        }
+        unlistenResize = stopResize;
+
+        const stopFocus = await win.onFocusChanged(({ payload: focused }) => {
+          if (focused) {
+            void refreshMaximized();
+          }
+        });
+        if (!active) {
+          stopFocus();
+          return;
+        }
+        unlistenFocus = stopFocus;
+      } catch {
+        // ignore outside Tauri desktop runtime
+      }
+    };
+
+    void setupListeners();
     return () => {
       active = false;
-      if (unlisten) unlisten();
+      if (unlistenResize) unlistenResize();
+      if (unlistenFocus) unlistenFocus();
+      dragCleanupRef.current?.();
     };
   }, [enabled]);
 
@@ -57,23 +85,81 @@ export const DesktopTitleBar: React.FC<DesktopTitleBarProps> = ({ subtitle }) =>
   }
 
   const handleDragMouseDown = (e: React.MouseEvent<HTMLElement>) => {
-    if (e.button !== 0 || e.buttons !== 1) return;
+    if (e.button !== 0) return;
     const target = e.target as HTMLElement | null;
     if (target?.closest('button, a, input, select, textarea, [data-no-drag="true"]')) {
       return;
     }
 
+    e.preventDefault();
+    dragCleanupRef.current?.();
+
     if (e.detail === 2) {
-      e.preventDefault();
       void getCurrentWindow()
         .toggleMaximize()
         .catch(() => {});
       return;
     }
 
-    if (e.detail === 1) {
-      void getCurrentWindow()
-        .startDragging()
+    try {
+      window.getSelection()?.removeAllRanges();
+    } catch {
+      // ignore
+    }
+
+    const rect = e.currentTarget.getBoundingClientRect();
+    const cursorXRatio =
+      rect.width > 0
+        ? Math.min(0.85, Math.max(0.15, (e.clientX - rect.left) / rect.width))
+        : 0.5;
+    const startX = e.screenX;
+    const startY = e.screenY;
+    const wasMaximized = isMaximizedRef.current;
+
+    let retryTriggered = false;
+    const cleanup = () => {
+      window.removeEventListener('mousemove', onMouseMove);
+      window.removeEventListener('mouseup', cleanup);
+      window.removeEventListener('blur', cleanup);
+      if (dragCleanupRef.current === cleanup) {
+        dragCleanupRef.current = null;
+      }
+    };
+
+    const onMouseMove = (ev: MouseEvent) => {
+      if (retryTriggered) {
+        cleanup();
+        return;
+      }
+      if ((ev.buttons & 1) === 0) {
+        cleanup();
+        return;
+      }
+      const dist = Math.hypot(ev.screenX - startX, ev.screenY - startY);
+      const threshold = wasMaximized ? 6 : 4;
+      if (dist >= threshold) {
+        retryTriggered = true;
+        cleanup();
+        void mailService
+          .startWindowDrag({
+            unmaximizeIfNeeded: true,
+            cursorXRatio,
+          })
+          .catch(() => {});
+      }
+    };
+
+    dragCleanupRef.current = cleanup;
+    window.addEventListener('mousemove', onMouseMove);
+    window.addEventListener('mouseup', cleanup);
+    window.addEventListener('blur', cleanup);
+
+    if (!wasMaximized) {
+      void mailService
+        .startWindowDrag({
+          unmaximizeIfNeeded: false,
+          cursorXRatio,
+        })
         .catch(() => {});
     }
   };
@@ -100,6 +186,7 @@ export const DesktopTitleBar: React.FC<DesktopTitleBarProps> = ({ subtitle }) =>
     return (
       <div
         onMouseDown={handleDragMouseDown}
+        onContextMenu={(e) => e.preventDefault()}
         className="shrink-0 w-full h-[34px] bg-light-surface select-none flex items-center justify-between px-3.5 z-40"
       >
         <div className="flex items-center gap-2 shrink-0 group/mac" data-no-drag="true">
@@ -184,6 +271,7 @@ export const DesktopTitleBar: React.FC<DesktopTitleBarProps> = ({ subtitle }) =>
   return (
     <div
       onMouseDown={handleDragMouseDown}
+      onContextMenu={(e) => e.preventDefault()}
       className="shrink-0 w-full h-[34px] bg-light-surface select-none flex items-center justify-between pl-4 pr-0 z-40"
     >
       {/* Left Brand Signature + Drag Region */}

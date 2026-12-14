@@ -1311,4 +1311,18 @@ export const mailService = {
       mode,
     });
   },
+
+  async startWindowDrag(options?: {
+    unmaximizeIfNeeded?: boolean;
+    cursorXRatio?: number;
+  }): Promise<void> {
+    if (!isTauriRuntime() || isMobileNativeRuntime()) return;
+    await invoke('start_window_drag', {
+      unmaximizeIfNeeded: options?.unmaximizeIfNeeded ?? false,
+      cursorXRatio:
+        typeof options?.cursorXRatio === 'number' && Number.isFinite(options.cursorXRatio)
+          ? options.cursorXRatio
+          : null,
+    });
+  },
 };

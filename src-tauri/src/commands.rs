@@ -1796,11 +1796,7 @@ pub fn open_email_from_toast(
                 let _ = toast_win.hide();
             }
         }
-        if let Some(main_win) = app.get_webview_window("main") {
-            let _ = main_win.show();
-            let _ = main_win.unminimize();
-            let _ = main_win.set_focus();
-        }
+        restore_and_focus_main_window(&app);
     }
 
     if !is_preview && !email_id.trim().is_empty() {
@@ -2541,6 +2537,65 @@ pub async fn import_encrypted_backup_text(
     })
     .await
     .map_err(|e| format!("恢复加密备份任务异常: {}", e))?
+}
+
+#[cfg(desktop)]
+pub fn restore_and_focus_main_window(app: &AppHandle) {
+    if let Some(win) = app.get_webview_window("main") {
+        let _ = win.unminimize();
+        let _ = win.show();
+        let _ = win.set_focus();
+    }
+}
+
+#[tauri::command]
+pub fn start_window_drag(
+    app: AppHandle,
+    unmaximize_if_needed: Option<bool>,
+    cursor_x_ratio: Option<f64>,
+) -> Result<(), String> {
+    #[cfg(not(desktop))]
+    {
+        let _ = (app, unmaximize_if_needed, cursor_x_ratio);
+        Ok(())
+    }
+
+    #[cfg(desktop)]
+    {
+        let Some(win) = app.get_webview_window("main") else {
+            return Ok(());
+        };
+        if win.is_minimized().unwrap_or(false) {
+            let _ = win.unminimize();
+        }
+        if !win.is_focused().unwrap_or(true) {
+            let _ = win.set_focus();
+        }
+        if unmaximize_if_needed.unwrap_or(false) && win.is_maximized().unwrap_or(false) {
+            let cursor_pos = win.cursor_position().ok();
+            let _ = win.unmaximize();
+            let outer_size = win.outer_size().ok();
+            if let (Some(cursor_pos), Some(outer_size)) = (cursor_pos, outer_size) {
+                let ratio = cursor_x_ratio
+                    .filter(|v| v.is_finite())
+                    .unwrap_or(0.5)
+                    .clamp(0.15, 0.85);
+                let monitor_top = win
+                    .current_monitor()
+                    .ok()
+                    .flatten()
+                    .map(|m| m.position().y as f64)
+                    .unwrap_or(0.0);
+                let target_x = (cursor_pos.x - (outer_size.width as f64) * ratio).round() as i32;
+                let target_y = (cursor_pos.y - 16.0).round().max(monitor_top) as i32;
+                let _ = win.set_position(tauri::Position::Physical(
+                    tauri::PhysicalPosition::new(target_x, target_y),
+                ));
+            }
+        }
+        win.start_dragging()
+            .map_err(|e| format!("窗口拖动启动失败: {}", e))
+    }
 }
 
 #[cfg(test)]

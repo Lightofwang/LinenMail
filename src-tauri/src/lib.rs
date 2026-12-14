@@ -111,18 +111,10 @@ fn setup_desktop_tray(app: &tauri::App) -> Result<(), Box<dyn std::error::Error>
         .show_menu_on_left_click(false)
         .on_menu_event(|app, event| match event.id.as_ref() {
             "open" => {
-                if let Some(win) = app.get_webview_window("main") {
-                    let _ = win.show();
-                    let _ = win.unminimize();
-                    let _ = win.set_focus();
-                }
+                commands::restore_and_focus_main_window(app);
             }
             "compose" => {
-                if let Some(win) = app.get_webview_window("main") {
-                    let _ = win.show();
-                    let _ = win.unminimize();
-                    let _ = win.set_focus();
-                }
+                commands::restore_and_focus_main_window(app);
                 let _ = app.emit("linenmail://tray-compose", ());
             }
             "sync" => {
@@ -148,11 +140,7 @@ fn setup_desktop_tray(app: &tauri::App) -> Result<(), Box<dyn std::error::Error>
             } = event
             {
                 let app = tray.app_handle();
-                if let Some(win) = app.get_webview_window("main") {
-                    let _ = win.show();
-                    let _ = win.unminimize();
-                    let _ = win.set_focus();
-                }
+                commands::restore_and_focus_main_window(app);
             }
         });
 
@@ -252,11 +240,7 @@ pub fn run() {
                 );
             }
 
-            if let Some(win) = app.get_webview_window("main") {
-                let _ = win.show();
-                let _ = win.unminimize();
-                let _ = win.set_focus();
-            }
+            commands::restore_and_focus_main_window(app.handle());
 
             let db_for_bg = Arc::clone(&db_arc);
             let idle_workers: Arc<Mutex<HashMap<String, IdleWorkerEntry>>> =
@@ -575,6 +559,7 @@ pub fn run() {
             commands::export_encrypted_backup_text,
             commands::pick_encrypted_backup_desktop,
             commands::import_encrypted_backup_text,
+            commands::start_window_drag,
         ])
         .run(tauri::generate_context!())
     {
