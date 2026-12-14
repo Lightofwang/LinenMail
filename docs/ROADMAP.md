@@ -1197,3 +1197,111 @@ LinenMail 当前存在 **Windows NSIS 安装版**、**Windows 便携版 (`portab
 
 ### 5. 给施工 AI 的可直接复制指令
 > 请严格参照本规格书及仓库根目录 `GEMINI.md` 施工，完整 Prompt 见本次架构师对话输出《AI Studio 施工专用 Prompt》。
+
+
+---
+
+## 功能修复规格书：AI 翻译与大模型配置支持编辑与删除 (LLM Profile Edit & Delete Spec)
+
+> **制定日期**：2026-12-14
+> **架构基线**：`281a036`（v1.1.3+）
+> **问题现状**：设置页「邮件翻译与 AI 大模型配置（`#llm-section`）」中，已添加的 AI 模型列表项右侧仅提供「启用此模型」按钮，全链路（Rust DB / IPC / 前端服务 / `App.tsx` / `SystemSettingsView.tsx`）均缺失 **编辑** 与 **删除** 能力，用户一旦配错网关地址、模型 ID 或需更换/清理 API Key 无法修改与删除。
+
+---
+
+### 1. 根因分析与必须规避的 5 个核心暗坑
+
+1. **后端缺失删除接口**：`db.rs`、`commands.rs`、`lib.rs`、`mailService.ts` 仅有 `save_llm_profile` 与 `activate_llm_profile`，完全没有 `delete_llm_profile`。
+2. **编辑留空 API Key 时的「测试连通性」串号/泄密大坑（高危安全坑）**：
+   - `db.rs:2248` 的 `save_llm_profile` 已支持「编辑时前端 `api_key` 留空则保留库中原 `api_key_enc`」，但前端 `handleTestLlm` 目前**未传 `profileId`**，且 `commands.rs:1131` 在 `req.profile_id` 为 `None` 时会无条件回退读取“当前激活模型”的 `api_key`！
+   - 若用户编辑一个**非激活模型**并留空 API Key 点击「测试连通性」，或**新建模型**时漏填 API Key 点击测试，后端可能错误地把**另一个已存模型的 API Key** 发送到新输入的第三方 `base_url` 网关！
+   - **修复方案**：
+     - 前端编辑已有模型时，测试连通性必须显式传入 `profileId: editingLlmId`；
+     - 后端 `invoke_llm_chat` 仅在「显式传入 `profile_id`」或「未传入自定义 `base_url`（常规走已存模型）」时才从 SQLite 回退读取已存密钥；当 `profile_id` 为空且前端显式传了自定义 `base_url`（新建测试场景）时，**严禁**借用数据库其他配置的 `api_key`。
+3. **删除当前激活模型后的递补激活不变式**：
+   - 删除 `active = 1` 的配置后，若库中仍有其他 AI 模型，必须在单事务中自动将剩余最新一条（`ORDER BY rowid DESC LIMIT 1`）设为 `active = 1`，并将最新生效的 `Option<String>` 返回前端同步状态；若删光所有模型则返回 `None`，界面自然回到「尚未配置 AI 大模型」空状态。
+4. **编辑非激活模型不误抢占当前启用态**：
+   - 新增模型保持默认「保存并启用（`active: true`）」；
+   - 编辑已有模型时必须保留其原有 `active` 状态与 `enableTranslate` / `enablePolish` 字段（不强行把正在编辑的备用模型设为当前激活；仅当全局没有任何激活模型时自动兜底激活），且 `App.tsx` 需按 `id` 就地更新（`upsert`），不可每次都 `unshift` 复制新项。
+5. **凭证零泄露与防误删体验**：
+   - 打开编辑弹窗时**绝不**把原 API Key 明文回填给前端，输入框保持空值 `''`；若 `hasApiKey === true`，展示柔和状态提示「已安全保存密钥（留空保持不变，输入新密钥将覆盖）」；关闭弹窗（取消 / ESC / Android 返回键）时立即清空 `llmKey` 与 `showKey`。
+   - 删除提供轻量二次确认（行内「确认删除 / 取消」胶囊，避免桌面或手机端手滑误删带密钥的配置）。
+
+---
+
+### 2. 分层施工规格
+
+#### 2.1 Rust 数据库层（`src-tauri/src/db.rs`）
+1. **新增 `delete_llm_profile(&self, id: &str) -> Result<Option<String>, String>`**：
+   - 在单条 SQLite 事务（`BEGIN IMMEDIATE` / `COMMIT` / 失败 `ROLLBACK`）中执行：
+     - `DELETE FROM llm_profiles WHERE id = ?1`；
+     - 查询当前是否仍有 `active = 1` 的记录；若无，则查找 `SELECT id FROM llm_profiles ORDER BY rowid DESC LIMIT 1`，若存在则执行 `UPDATE llm_profiles SET active = 1 WHERE id = ?1` 并返回 `Some(next_id)`；否则返回 `None`；若原本已有其他 `active = 1` 的记录则返回该记录的 `id`。
+2. **加固 `save_llm_profile(&self, profile: &LlmProfile) -> Result<(), String>`**：
+   - 保持现有「当 `profile.api_key` 为空时按 `id` 复用原有 `api_key_enc`」逻辑；
+   - 将 `UPDATE active = 0` 与 `INSERT OR REPLACE` 包裹在单事务中；若写入后表中不存在任何 `active = 1` 的配置，自动把刚保存的 `profile.id` 置为 `active = 1`。
+3. **新增数据库单元测试（`#[cfg(test)]`）**：
+   - 测试「编辑已有配置留空 `api_key` 保留原密文 + 更新 `base_url`/`model`」、「编辑覆盖新 `api_key`」、「编辑非激活配置不改变原激活项」、「删除当前激活配置自动递补下一条」、「删光最后一条返回 `None`」。
+
+#### 2.2 Rust IPC 与安全加固（`src-tauri/src/commands.rs` + `src-tauri/src/lib.rs`）
+1. **新增 Tauri Command `delete_llm_profile(state: State<'_, AppState>, id: String) -> Result<Option<String>, String>`**，并注册至 `src-tauri/src/lib.rs` 的 `tauri::generate_handler!`。
+2. **加固 `invoke_llm_chat`（`src-tauri/src/commands.rs`）**：
+   - 判断 `has_explicit_profile_id = req.profile_id.as_deref().map(|s| !s.trim().is_empty()).unwrap_or(false)` 与 `has_custom_base_url = req.base_url.as_deref().map(|s| !s.trim().is_empty()).unwrap_or(false)`；
+   - 仅当 `has_explicit_profile_id || !has_custom_base_url` 时才调用 `db.get_llm_profile_secret(req.profile_id.as_deref())?`；避免新建模型测试连通性时误借用其他模型的已存 `api_key`。
+
+#### 2.3 前端服务与状态管理（`src/services/mailService.ts` + `src/App.tsx`）
+1. **`src/services/mailService.ts`**：
+   - 新增 `async deleteLlmProfile(id: string): Promise<string | null>`（Tauri 环境调用 `invoke<string | null>('delete_llm_profile', { id })`，Web 预览模式返回 `null`）。
+2. **`src/App.tsx`**：
+   - 改造 `onAddLlm`（或新增 `onSaveLlm`，保持清晰语义）支持按 `id` **新增或就地更新**：
+     - 同步清理前端内存态 `apiKey: ''`，保留 `hasApiKey: Boolean(profile.apiKey.trim()) || profile.hasApiKey`；
+     - 若该 `id` 已存在：就地替换该条记录；仅当 `profile.active === true` 时将其余条目的 `active` 置为 `false`；
+     - 若为新增：插入列表头部，并将其余条目的 `active` 置为 `false`；
+     - 若结果中全部条目均为 `active: false` 且列表非空，兜底将第一条置为 `active: true`；
+     - 调用 `mailService.saveLlmProfile(profile)` 持久化。
+   - 新增 `onDeleteLlm(id: string)` 回调并透传给 `SystemSettingsView`：
+     - 乐观或等待 `mailService.deleteLlmProfile(id)` 后从 `llmProfiles` 移除该项，并根据后端返回的 `nextActiveId`（Web 预览态则本地取剩余首项）精准更新 `active` 标识。
+
+#### 2.4 前端设置页 UI 交互（`src/views/SystemSettingsView.tsx`）
+1. **模型列表卡片（`#llm-section`）**：
+   - 每条模型右侧操作区（移动端自适应换行，按钮使用 `linen-touch-compact`）：
+     - 非激活项保留「启用此模型」按钮；
+     - 新增 **编辑按钮**（`edit` 图标，风格与同页「过滤规则」编辑按钮一致，`aria-label="编辑模型 ${p.name}"`），点击调用 `openEditLlmModal(p)`；
+     - 新增 **删除按钮**（`delete_outline` 图标，风格与「过滤规则」删除按钮一致，`aria-label="删除模型 ${p.name}"`）；点击后切换为行内轻量二次确认（「确认删除」红色小胶囊 + 「取消」小胶囊），防止桌面/手机端手滑误删。
+   - 卡片信息行顺手展示密钥状态小标记（`已配置密钥` / `未配置密钥`），一目了然。
+2. **复用并升级 AI 模型表单弹窗（`ResponsiveFormSheet`）**：
+   - 新增状态 `editingLlmId: string | null`、`editingLlmMeta: { active: boolean; hasApiKey: boolean; enableTranslate?: boolean; enablePolish?: boolean } | null`、`confirmDeleteLlmId: string | null`；
+   - **打开新建模式 `openCreateLlmModal()`**：重置 `editingLlmId = null`、`editingLlmMeta = null`、恢复默认模板与空白 `llmKey`、`llmConnStatus = '待验证'`；
+   - **打开编辑模式 `openEditLlmModal(profile)`**：
+     - 填入 `editingLlmId = profile.id`、`editingLlmMeta`、`llmName = profile.name`、`llmUrl = profile.baseUrl`、`llmModel = profile.model`、`llmTemp = String(profile.temperature)`；
+     - 规范化 `llmApiFormat`：`profile.apiFormat === 'anthropic' || (!profile.apiFormat && profile.baseUrl.toLowerCase().includes('anthropic')) ? 'anthropic' : 'openai'`；
+     - `llmKey = ''`（严禁回填明文）、`showKey = false`、`activePreset = null`（不误高亮模板）、`llmConnStatus = '待验证'`；
+   - **关闭弹窗 `closeLlmModal()`**（同时绑定 `onClose` 与 `useMobileBackHandler`）：清空 `llmKey`、`showKey`、`editingLlmId`、`editingLlmMeta`、`llmConnStatus`；
+   - **弹窗文案随模式切换**：
+     - 标题：新增「添加自定义大模型」 / 编辑「编辑 AI 大模型配置」；
+     - API Key 输入框：编辑且 `editingLlmMeta?.hasApiKey` 为 `true` 时显示 `placeholder="已加密保存，留空保持原密钥，输入新值将覆盖"` 及绿色提示徽章；
+     - 测试连通性 `handleTestLlm()`：编辑模式下显式传递 `profileId: editingLlmId`，新建模式下不传 `profileId`（且若 `llmKey` 为空、非本地 `localhost`/`127.0.0.1` 地址时直接提示「请先填写 API Key 再测试连接」）；
+     - 主提交按钮：新增「保存并启用模型」 / 编辑「保存修改」。
+
+---
+
+### 3. QA 排雷与验收清单
+1. **编辑保留密钥**：修改已有模型名称或 Model ID 且 API Key 留空 → 保存后 `hasApiKey` 仍为 `true`，邮件翻译与「测试连通性」仍可正常调用原加密密钥。
+2. **编辑替换密钥**：编辑时填入新 API Key → 保存后立即以新密钥生效，关闭再打开编辑弹窗输入框仍为空（无明文残留）。
+3. **测试连通性防串号**：系统存在激活模型 A，用户编辑未激活模型 B 并留空 Key 点测试 → 必须使用 B 的密钥而非 A；新建模型留空 Key 点测试 → 绝不借用 A 的密钥。
+4. **删除递补与全删兜底**：
+   - 有 2 个模型时删掉当前激活模型 → 另一个自动变为「当前启用」；
+   - 删掉最后一个模型 → 列表显示「尚未配置 AI 大模型」空状态，重启客户端后依然干净无残留。
+5. **移动端适配**：在窄屏手机视图下，模型卡片按钮组不溢出、编辑弹窗支持 Android 物理返回键关闭并清空口令 state。
+
+---
+
+### 4. 改动文件范围
+- `src-tauri/src/db.rs`（新增 `delete_llm_profile` 单事务删除与递补激活、加固 `save_llm_profile` 事务与激活不变式、新增对应单元测试）
+- `src-tauri/src/commands.rs`（新增 `delete_llm_profile` 命令、加固 `invoke_llm_chat` 防止新建测试借用其他配置密钥）
+- `src-tauri/src/lib.rs`（注册 `commands::delete_llm_profile`）
+- `src/services/mailService.ts`（新增 `deleteLlmProfile` IPC 封装）
+- `src/App.tsx`（升级 `onAddLlm` 支持编辑就地更新，新增 `onDeleteLlm` 并同步最新激活项）
+- `src/views/SystemSettingsView.tsx`（列表卡片新增编辑按钮与行内二次确认删除按钮，复用弹窗支持编辑模式与安全留空密钥测试）
+
+### 5. 给施工 AI 的可直接复制指令
+> 请严格参照本规格书及仓库根目录 `GEMINI.md` 施工，完整 Prompt 见本次架构师对话输出《AI Studio 施工专用 Prompt》。
