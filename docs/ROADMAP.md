@@ -1820,3 +1820,139 @@ LinenMail 当前存在 **Windows NSIS 安装版**、**Windows 便携版 (`portab
 
 ### 6. 给施工 AI 的可直接复制指令
 > 请严格参照本规格书及仓库根目录 `GEMINI.md` 施工，完整 Prompt 见本次架构师对话输出《AI Studio 施工专用 Prompt》。
+
+
+---
+
+## 功能规格书：RFC 5322 回复协议头对齐（`In-Reply-To` / `References`）+ 可选「会话串」阅读模式 (RFC 5322 Reply Threading & Optional Conversation View Spec)
+
+> **制定日期**：2026-12-14
+> **架构基线**：`46d3c22`（v1.1.4+）
+> **目标**：
+> 1. **标准 RFC 5322 回复协议头全链路闭环**：收信解析并持久化 `Message-ID`、`In-Reply-To`、`References`；回复邮件（含底栏快速回复、完整写信回复/全部回复、存草稿续编、定时发送）自动写入标准 `Message-ID`、`In-Reply-To` 与 `References` 邮件头，确保对方在 Gmail、Apple Mail、Outlook、QQ 邮箱、网易 163 中精准归并至同一会话，不再拆成孤立新邮件；
+> 2. **可选「会话串（Conversation Thread）」阅读模式**：提供显式开关（默认关闭，尊重传统单封列表习惯，且可随 `.linenbackup` 加密备份同步）；开启后将同会话的往来邮件（含收件箱 + 已发送）按协议链归并为对话时间线，列表去重并显示往来数角标，阅读页历史往来柔和折叠、最新/未读自动展开，点任意一封可独立展开查看、下载附件、翻译或回复。
+
+---
+
+### 1. 数据模型与 SQLite 向后兼容迁移
+
+#### 1.1 前后端模型扩展（`src-tauri/src/models.rs` + `src/types/mail.ts`）
+1. **`EmailItem`**（追加 3 个可选/默认协议字段，老数据无缝兼容）：
+   - `#[serde(default)] pub message_id: Option<String>`（TS: `messageId?: string | null`）
+   - `#[serde(default)] pub in_reply_to: Option<String>`（TS: `inReplyTo?: string | null`）
+   - `#[serde(default)] pub references: Vec<String>`（TS: `references?: string[]`）
+2. **`SendEmailPayload`、`DraftItem`、`ScheduledEmailItem`**（及前端 `ComposePrefill`）：
+   - `#[serde(default)] pub in_reply_to: Option<String>`（TS: `inReplyTo?: string | null`）
+   - `#[serde(default)] pub references: Vec<String>`（TS: `references?: string[]`）
+3. **`UserProfile`**（`models.rs` + `src/types/mail.ts`）：
+   - `#[serde(default)] pub conversation_threading: bool`（TS: `conversationThreading?: boolean`，**默认 `false`**，自动纳入 `kv_store` 与 `.linenbackup` 加密备份）。
+
+#### 1.2 SQLite 幂等迁移（`src-tauri/src/db.rs`）
+- 在 `run_migrations()` 末尾追加 6 条幂等 `ALTER TABLE` 与 1 条索引（绝不破坏已有 `linenmail.db` 数据）：
+  ```sql
+  ALTER TABLE emails ADD COLUMN in_reply_to TEXT;
+  ALTER TABLE emails ADD COLUMN references_json TEXT NOT NULL DEFAULT '[]';
+  CREATE INDEX IF NOT EXISTS idx_emails_in_reply_to ON emails(in_reply_to);
+  ALTER TABLE drafts ADD COLUMN in_reply_to TEXT;
+  ALTER TABLE drafts ADD COLUMN references_json TEXT NOT NULL DEFAULT '[]';
+  ALTER TABLE scheduled_emails ADD COLUMN in_reply_to TEXT;
+  ALTER TABLE scheduled_emails ADD COLUMN references_json TEXT NOT NULL DEFAULT '[]';
+  ```
+- 同步更新 `db.rs` 中全部相关读写方法：
+  - `insert_email`（写入 `message_id`、`in_reply_to`、`references_json`；若 `message_id` 参数为 `None` 则回退取 `email.message_id.as_deref()`）；
+  - `list_emails`、`search_emails_local`（查询时 `SELECT ..., message_id, in_reply_to, COALESCE(references_json, '[]')` 并填充 `EmailItem`）；
+  - `save_draft`、`list_drafts`、`add_scheduled_email`、`list_scheduled_emails`；
+  - `src-tauri/src/lib.rs` 定时发送后台调度构造 `SendEmailPayload` 时透传 `in_reply_to` 与 `references`。
+
+---
+
+### 2. Rust RFC 5322 协议头解析与发信构造（`src-tauri/src/mail_protocol.rs`）
+
+#### 2.1 `Message-ID` 规范化与防头注入守卫
+- 新增纯函数 `normalize_message_id(raw: &str) -> Option<String>`：
+  - 去除首尾空白及外层 `<` `>`；
+  - 严格校验长度 `1..=255`、包含 `@`、不包含任何控制字符（`\r`、`\n`、`\0`）、空白字符或 `<` `>`（彻底杜绝邮件头注入）；
+  - 库内与前后端统一流转**规范化裸 ID**（与现有 `emails.message_id` 存储格式 100% 一致）；写入 SMTP 邮件头时统一包裹尖括号 `<id>`。
+- 新增 `extract_header_message_ids(value: &mail_parser::HeaderValue<'_>) -> Vec<String>`：
+  - 兼容 `HeaderValue::Text`（按空白分割多个 `<id>`）与 `HeaderValue::TextList`（逐项解析并去重）；
+  - 在收信解析循环中同步提取 `message_id`、`in_reply_to`（取首条有效 ID）、`references`（有序去重列表，最多保留 30 条）并写入 `EmailItem` 入库。
+
+#### 2.2 发信标准写入 `Message-ID` / `In-Reply-To` / `References`
+- 在 `send_email_blocking` 中为每封发出邮件生成显式规范裸 ID：
+  - `generated_msg_id = format!("{}.{}.linenmail@{}", now_ms, Uuid::new_v4().simple(), sender_domain)`（`sender_domain` 取发件邮箱 `@` 后域名，兜底 `linenmail.local`）；
+- 在 `build_outgoing_mime_message` 中：
+  - 写入 `builder = builder.message_id(Some(format!("<{}>", outgoing_msg_id)))`；
+  - 若 `payload.in_reply_to` 经 `normalize_message_id` 有效：写入 `builder = builder.in_reply_to(format!("<{}>", clean_reply_to))`；
+  - 汇总规范化的 `references` 列表（若 `in_reply_to` 有效且未出现在末尾则自动补齐；超过 20 条时按 RFC 推荐策略**保留第 1 条根 ID + 最近 19 条**，防超 998 字节 SMTP 行长限制），非空时循环调用 `builder = builder.references(format!("<{}>", r))`（或以单条空格拼接，需通过单元测试验证 `lettre 0.11` 输出合法标准头 `References: <id1> <id2>` 且不含重复头或非法换行！）；
+- 发信成功入库本地「已发送」`EmailItem` 时，将 `message_id: Some(generated_msg_id)`、`in_reply_to`、`references` 一并写入 `emails` 表，让刚发出的回复立刻能与收件箱原邮件精准串成同一会话！
+- **强制 Rust 单元测试（`mail_protocol.rs` `#[cfg(test)]`）**：
+  1. 验证回复邮件生成的原始 MIME（`msg.formatted()`）包含 `Message-ID: <...>`、`In-Reply-To: <parent@...>`、`References: <root@...> <parent@...>`；
+  2. 验证超长 References（>20 条）自动保留根 ID + 最近 19 条；
+  3. 验证包含 `\r\nBcc:` 注入字符的恶意 `in_reply_to` / `references` 被过滤丢弃（零 panic、零头注入）。
+
+---
+
+### 3. 前端回复链路透传与会话归并引擎
+
+#### 3.1 新建零依赖会话归并工具 `src/utils/emailThreading.ts`
+1. **`buildReplyThreadHeaders(mail: EmailItem): { inReplyTo: string | null; references: string[] }`**
+   - 基于原邮件的 `messageId`、`inReplyTo`、`references` 严格构造 RFC 5322 回复链：
+     - `inReplyTo = mail.messageId || null`；
+     - `references` = 原 `mail.references`（若为空且有 `mail.inReplyTo` 则先纳入 `mail.inReplyTo`）+ 追加 `mail.messageId`，有序去重并按需裁剪至 20 条（保留根 ID + 最近 19 条）。
+2. **`normalizeThreadSubject(subject: string): string`**
+   - 递归剥离开头 `Re:`、`Fwd:`、`Fw:`、`回复:`/`回复：`、`答复:`/`答复：`、`转发:`/`转发：`、`[外部邮件]` 等常见前缀并折叠空白；
+   - 对空字符串、长度 `< 2` 或通用无意义主题（`（无主题）`、`无主题`、`通知`、`提醒`、`验证码`、`你好`、`测试`）返回空串，**禁止做主题兜底归并**，避免不同人无关邮件误串！
+3. **`buildEmailThreads(allEmails: EmailItem[], visibleEmails: EmailItem[]): EmailThreadGroup[]`**
+   - **算法（Union-Find 并查集，确保传递闭合）**：
+     - 仅纳入非 `deleted`、且（除当前浏览 `trash`/`junk` 外）排除 `trash`/`junk` 的邮件构建会话上下文池（跨 `inbox` + `sent` + `archive` + 自定义文件夹，使「收到 + 我回复」完整串联！）；
+     - **第一级（协议链精准归并）**：共享任意规范化 `messageId` / `inReplyTo` / `references` 的邮件合并至同一会话；
+     - **第二级（老邮件无头兜底）**：仅对**缺少 `inReplyTo` 与 `references` 的旧邮件**，在**同一 `accountId`**、归一化主题非空且一致、且相邻邮件时间差 `<= 30 天` 时合并至同主题会话；
+   - 为每个在 `visibleEmails` 中有命中的会话生成 `EmailThreadGroup`：
+     - `threadId`（稳定标识）、`messages`（按 `timestampMs` 升序排列的完整会话时间线）、`latestMessage`（最新一封，若在当前文件夹有匹配则用于列表摘要）、`unreadCount`、`hasUnread`、`hasStarred`、`hasAttachment`、`participantSummary`（如 `林晨曦、我`）、`messageCount`。
+4. **全链路回复入口透传**：
+   - `MainInboxView.tsx:handleReplyMail`（完整回复 / 全部回复）调用 `buildReplyThreadHeaders(mail)` 透传 `inReplyTo` / `references` 给 `ComposePrefill`；
+   - `MainInboxView.tsx:handleSendReply`（底栏快速回复）同样透传 `inReplyTo` / `references` 给 `onSendQuickReply` → `App.tsx:handleSendEmail`；
+   - **转发（`handleForwardMail`）绝不携带 `inReplyTo` / `references`**；
+   - `ComposeView.tsx` 从 `prefill` 初始化 `replyThreadHeadersRef`（或在草稿续编/定时发信/丢弃草稿时保持同步），发信、存草稿、定时发送均透传 `inReplyTo` 与 `references`；
+   - `DraftsView.tsx` 续编草稿时透传 `inReplyTo` 与 `references`。
+
+#### 3.2 可选「会话串」开关与素笺阅读 UI
+1. **双入口轻松开关（默认关闭 `false`，关闭时 100% 保持现有一切单封视觉零变动！）**：
+   - **入口 1（设置持久化）**：`src/views/AccountSettingsView.tsx` `#preferences-section` 新增开关「会话串阅读模式」（副标题：「将同一回复往来的收件与已发送邮件归并为对话时间线，可随时切换回单封列表」）；
+   - **入口 2（收件箱快捷切换）**：`src/views/MainInboxView.tsx` 筛选条右侧增加一枚克制的图标/小胶囊切换按钮（图标 `forum`，`aria-pressed={conversationThreading}`，桌面端带提示「会话串视图」，移动端以紧凑小图标按钮放于筛选条末，一键秒切无需跳页！）。
+2. **开启会话串模式时的列表表现（`MainInboxView.tsx`，草稿/已删除/垃圾邮件保持单封不合并）**：
+   - 同一会话折叠为 1 条卡片：展示最新一封的发件人（多轮往来显示 `参与人汇总`，如 `林晨曦、我`）、主题、摘要与最新时间；
+   - 若 `messageCount >= 2`，在发件人行/时间旁展示一枚素笺风格紧凑数字角标（如 `3`），且任一封未读即显示未读圆点、任一封标星即显示星标；
+   - 点击会话卡片选中该会话，右侧（或移动端详情页）进入会话串时间线阅读。
+3. **开启会话串模式时的阅读页时间线（`MainInboxView.tsx`，单封会话保持原单封视图不变！）**：
+   - 当选中会话包含 `>= 2` 封邮件时：
+     - 顶部展示会话共享主题 + `共 N 封往来` 徽章 + 「全部展开 / 折叠历史」按钮；
+     - 正文区按**从旧到新**垂直渲染每一封信笺卡片：
+       - **默认折叠态**（非最新且已读的历史邮件）：单行柔和卡片（头像 + 发件人 + 「我发出」轻标签 + 单行摘要 + 时间），点击卡片头丝滑展开/收起；
+       - **默认展开态**（最新一封 + 所有未读邮件）：完整展示发件/收件头、正文的 `EmailBodyRenderer`（含内联截图、附件下载）、以及每封独立的轻量操作（翻译、回复此封、转发、标星）；
+     - 底部快速回复栏默认回复该会话最新一封（自动携带整条 `References` 链），发送成功后新回复立刻以最新一条信笺出现在时间线底部！
+
+---
+
+### 4. QA 排雷与边缘场景清单
+1. **关闭会话串（默认）100% 零回归**：默认 `conversationThreading === false`，列表与阅读页与改造前完全一致，但所有回复邮件底层依然自动发出标准 `In-Reply-To` / `References` 协议头。
+2. **绝不误串无关邮件**：两个不同收件人的「（无主题）」/「验证码」/「通知」邮件绝不会因主题兜底被合并到一起；跨不同邮箱账户的同主题邮件也不会误合。
+3. **转发不带旧线程头**：点「转发」进入写信后发出的邮件不得包含原邮件的 `In-Reply-To` / `References`。
+4. **会话内批量操作安全**：会话卡片上的归档/标星/已读/删除操作逻辑清晰（例如点开会话时将选中会话内未读邮件标已读或仅标展开项已读，避免未读红点消不掉！推荐：在会话串模式下点开会话自动清除该会话未读数或允许对展开邮件独立标已读/删除）。
+5. **移动端与编译安全**：移动端阅读详情页渲染多封折叠/展开信笺流畅不卡顿、返回键正常退出；`npx tsc --noEmit`、`npm run build`、`cargo check`、`cargo test --lib` 全部通过，Rust 生产路径零 `.unwrap()` / `.expect()`。
+
+---
+
+### 5. 改动文件范围
+- `src-tauri/src/models.rs`（`EmailItem`、`SendEmailPayload`、`DraftItem`、`ScheduledEmailItem`、`UserProfile` 扩展字段）
+- `src-tauri/src/db.rs`（6 条幂等 `ALTER TABLE` + 索引，同步更新 `emails` / `drafts` / `scheduled_emails` 读写）
+- `src-tauri/src/mail_protocol.rs`（RFC 5322 `Message-ID` / `In-Reply-To` / `References` 解析、防头注入、发信写入、已发送入库 `message_id` 与 3 项单元测试）
+- `src-tauri/src/lib.rs`（定时发信透传 `in_reply_to` 与 `references`）
+- `src/types/mail.ts`（同步 TypeScript 类型）
+- `src/utils/emailThreading.ts`（新建：零依赖 RFC 5322 回复头构建、主题归一化、并查集会话归并算法）
+- `src/views/ComposeView.tsx`、`src/views/DraftsView.tsx`、`src/App.tsx`（全链路透传 `inReplyTo` / `references` 与 `conversationThreading` 开关）
+- `src/views/AccountSettingsView.tsx`（阅读偏好区新增「会话串阅读模式」开关）
+- `src/views/MainInboxView.tsx`（收件箱快捷切换开关 + 会话串合并列表卡片 + 多封往来折叠/展开时间线阅读页 + 快速回复与完整回复协议头透传）
+
+### 6. 给施工 AI 的可直接复制指令
+> 请严格参照本规格书及仓库根目录 `GEMINI.md` 施工，完整 Prompt 见本次架构师对话输出《AI Studio 施工专用 Prompt》。
