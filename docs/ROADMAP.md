@@ -1395,3 +1395,98 @@ LinenMail 当前存在 **Windows NSIS 安装版**、**Windows 便携版 (`portab
 
 ### 6. 给施工 AI 的可直接复制指令
 > 请严格参照本规格书及仓库根目录 `GEMINI.md` 施工，完整 Prompt 见本次架构师对话输出《AI Studio 施工专用 Prompt》。
+
+
+---
+
+## 功能规格书：手机端收件箱顶部极简双层紧致重构 (Mobile Inbox Compact Header & FAB Spec)
+
+> **制定日期**：2026-12-14
+> **架构基线**：`908510d`（v1.1.3+）
+> **问题现状**：手机端（`< md`）收件箱顶部存在严重的「五层叠罗汉」问题——`AppHeader` 悬浮白胶囊（~72px）+ `AccountSwitcher` 整行胶囊（~56px）+ `MailFolderStrip` 整行胶囊（~56px）+ 重复的 `收件箱 · 共6封` 大标题行（~44px）+ 筛选条（~48px）+ 顶部边距，总计吃掉 **~305px**（近半个屏幕！），导致列表区仅能露出 2–3 封邮件，且「收件箱 / 封数」与「同步/刷新」均重复出现两次。
+> **核心目标**：仅针对移动端（`< md`），将顶部五层叠罗汉合并压缩为 **「2 层紧致顶栏（总高 ~86px）+ 右下角悬浮写信 FAB + 统一账户/文件夹底部抽屉」**，直接释放 **>215px** 纵向空间，首屏流畅展示 **6–7 封完整邮件**；**桌面端（`>= md`）100% 保持原貌零变动**。
+
+---
+
+### 1. 移动端收件箱全新双层结构设计（仅 `< md`，桌面 `>= md` 零改动）
+
+#### 1.1 第 1 层：单行极简主顶栏（高度 ~44px，通栏轻底，取消笨重厚白浮卡）
+- **由 `MainInboxView` 在 `< md` 独立接管收件箱主顶栏**（`App.tsx` 在 `activeRoute === 'inbox'` 时将外层 `<AppHeader>` 包裹器设为 `hidden md:block`，`drafts`/`contacts` 路由继续保留 `AppHeader`）：
+- **常态模式（单行 `h-11`）**：
+  - **左侧（统一导航抽屉触发器）**：
+    - 点击直接打开合并后的移动端底部抽屉（顶部切换邮箱账户 + 下方切换/新建/刷新全部文件夹）；
+    - 显示内容：`[菜单/文件夹图标]` + **当前文件夹名**（如 `收件箱`，粗体 `text-title-lg truncate`）+ 下拉箭头 `expand_more` + 紧凑灰字数量（如 `6` 或 `3 未读`，搜索态显示匹配数）；
+    - 若用户多账户且当前选中了某个单账户（`selectedAccountId !== 'all'`），在文件夹名旁以超紧凑胶囊或副标（`text-[11px]`）显示该账户简名（如首字徽章或短备注），不另起新行！
+  - **右侧（仅 2 个紧凑图标按钮，`w-9 h-9 linen-touch-compact`）**：
+    - **`🔍 搜索`**：点击后第 1 层原地切换为单行圆角搜索输入框（自动 focus、支持清除按钮与关闭按钮，并注册 `useMobileBackHandler` 按 Android 物理返回键关闭并清空搜索），**不额外增加一行高度**；
+    - **`🔄 同步`**：合并原先顶栏与文件夹条上重复的两个刷新图标（点击执行 `onSyncNow` 或当前文件夹同步，带旋转态）。
+- **搜索激活态（`mobileSearchOpen || searchQuery.trim().length > 0`）**：
+  - 第 1 层整行变为紧凑圆角搜索框（`h-10`），含搜索图标、`<input type="search">`、清空按钮与「取消」关闭按钮；
+  - 若需要切换「全部文件夹 / 仅当前文件夹」搜索范围，仅在输入关键词有结果时于第 2 层紧凑呈现（平时零占位）。
+
+#### 1.2 第 2 层：紧凑单行横向筛选条（高度 ~34px，单行不换行）
+- 采用 `flex items-center justify-between gap-1.5`（左侧横向可滑 `overflow-x-auto no-scrollbar` 绝不折行成两行！）：
+  - **左侧筛选胶囊**：`全部` / `未读` / `星标` / `附件`（高度压缩至 `h-7 px-2.5 text-label-sm rounded-full linen-touch-compact`，告别臃肿大按钮）；
+  - **右侧轻量上下文操作（按需出现，不另起一行）**：
+    - 有 `tagFilter` 时：显示可点击 `×` 清除的紧凑标签胶囊；
+    - 在 `trash` 文件夹且非空时：显示紧凑红色「清空」胶囊按钮；
+    - 多账户（`accounts.length > 1`）且无上述互斥占用时：显示一枚极轻的账户快切小徽章（如 `全部 2 账户 ▾` 或单账户首字徽章，点击同样打开统一抽屉，方便一眼识别当前账户范围）。
+
+#### 1.3 统一账户与文件夹底部抽屉（复用升级 `MailFolderStrip`）
+- 改造 `src/components/MailFolderStrip.tsx` 的 `layout="mobile-inline"` 模式：
+  - 新增可选受控 Props：
+    - `mobileOpenControlled?: boolean`、`onMobileOpenChange?: (open: boolean) => void`（允许外部主顶栏触发打开抽屉，且保留既有非受控回退，不破坏 `DraftsView` 等其他调用方！）；
+    - `hideMobileTriggerBar?: boolean`（收件箱移动端传入 `true`，彻底隐藏原来占 52px 的独立横条）；
+    - `mobileDrawerHeader?: React.ReactNode`（抽屉顶部插槽：在收件箱移动端，将多账户 `<AccountSwitcher>` 或紧致内联账户列表直接渲染在抽屉顶部，点击账户即可切换并关闭抽屉或联动刷新文件夹列表！）。
+- **原有完整能力 100% 保留在抽屉内**：
+  - 账户切换（全部邮箱 / 单个邮箱 / 管理邮箱账户）；
+  - 全部核心文件夹（收件箱 / 已发送 / 草稿箱 / 归档 / 已删除 / 垃圾邮件）与自定义 IMAP 文件夹；
+  - 文件夹搜索（自定义文件夹 >= 6 个时显示）、新建邮箱文件夹、刷新文件夹列表；
+  - 完整保留 `useMobileBackHandler` 支持 Android 系统物理返回键关闭抽屉。
+
+#### 1.4 移动端右下角悬浮写信按钮（FAB）
+- 在 `MainInboxView.tsx` 中，当处于移动端列表态（`md:hidden`、`!mobileDetailOpen`、且当前未打开文件夹抽屉/操作菜单/清空确认弹窗）时，于右下角渲染一枚精致的素笺赤陶色悬浮写信按钮（FAB）：
+  - 定位：`fixed right-4 bottom-[calc(4.5rem+env(safe-area-inset-bottom,0px))] z-30`（刚好悬于 `MobileBottomNav` 上方，单手大拇指轻松触达）；
+  - 造型：`w-13 h-13` 圆形或 `h-12 px-4 rounded-full` 紧凑胶囊（`bg-light-primary text-light-on-primary shadow-[0_8px_24px_-4px_rgba(144,63,0,0.42)] active:scale-95 transition-transform`），含 `edit_square` 图标（圆形推荐更省遮挡面积，`aria-label="写信"`）；
+  - 邮件列表底部预留 `pb-24 md:pb-0`，保证滚动到最底部时最后一封邮件也能完整避开 FAB 与底栏。
+
+#### 1.5 移动端容器留白与邮件卡片适度紧致化（仅 `< md`）
+- **`src/App.tsx` 外容器（`L2135`）**：
+  - 移动端在 `activeRoute === 'inbox'` 时将顶部留白与间隙收紧：`px-2.5 pt-[calc(0.25rem+env(safe-area-inset-top,0px))] pb-0 gap-1.5 md:px-6 md:gap-5`（`drafts`/`contacts` 亦将 `gap-4` 适度收紧为 `gap-2.5 md:gap-5`）；
+  - 当新版本横幅 `UpdateNoticeBanner` 出现时，紧凑衔接不留巨大空白。
+- **`src/views/MainInboxView.tsx` 邮件列表与卡片（仅 `< md`）**：
+  - 列表外层 `gap-2.5 md:gap-3` 收紧为 `gap-1.5 md:gap-3`；
+  - 列表项间距 `gap-1 md:gap-1.5`；
+  - 单个邮件行（`L1626`）：`px-2.5 py-2 md:p-gutter-md`、`gap-2.5 md:gap-gutter-md`、`flex-col gap-0.5 md:gap-gutter-xs`；
+  - 发件人+时间（1 行）+ 主题（1 行 `truncate`）+ 预览摘要（1 行 `truncate`），单封邮件移动端高度控制在 **~76–82px**；
+  - 桌面端（`md:` 及以上）所有 padding、字体与间距 100% 保持原样！
+
+---
+
+### 2. QA 排雷与边缘场景清单
+1. **桌面端（`>= md`）与平板宽屏零回归**：
+   - 桌面端 `<AppHeader>`、`<AccountSwitcher>`、`<MailFolderStrip layout="sidebar">`、大标题 `<h1>`、`p-gutter-md` 卡片与无 FAB 状态必须 100% 与改造前一致。
+2. **其他路由（`drafts`、`contacts`、`account`、`system-settings`）不受影响**：
+   - `App.tsx` 仅在 `activeRoute === 'inbox'` 时于 `< md` 隐藏 `<AppHeader>`；切到草稿箱或联系人时顶部导航搜索栏仍正常工作。
+   - `MailFolderStrip` 新增 Props 全部为可选，不破坏 `DraftsView.tsx` 中既有的调用。
+3. **Android 物理返回键优先级无冲突**：
+   - 手机端收件箱主顶栏展开搜索态时，按返回键关闭搜索并清空 `searchQuery`；
+   - 展开统一账户/文件夹底部抽屉时，按返回键先关闭抽屉；
+   - 进入邮件详情（`mobileDetailOpen === true`）时，隐藏移动端主顶栏与悬浮写信 FAB，按返回键回到邮件列表。
+4. **单账户 vs 多账户兼容**：
+   - 单账户用户打开底部抽屉时，不显示多余的账户切换区（直接展示文件夹列表）；
+   - 多账户用户打开底部抽屉时，顶部清晰展示「全部邮箱」与各已关联邮箱切换项，切换账户后立即更新收件箱列表与顶部当前账户提示。
+5. **移动端触摸与防遮挡**：
+   - 顶栏按钮与筛选胶囊添加 `linen-touch-compact` 防止全局 `44px` 规则撑爆高度；
+   - 悬浮 FAB 不遮挡邮件详情页、底部抽屉、操作菜单或新建文件夹表单，且列表底部 `pb-24` 确保末条邮件可完整滑出。
+
+---
+
+### 3. 改动文件范围（纯前端改造，不改 Rust / SQLite）
+- `src/App.tsx`（收件箱路由 `< md` 隐藏 `<AppHeader>` 并收紧移动端顶部外容器 padding/gap；向 `MainInboxView` 透传 `onSearchChange` 与 `onCompose`）
+- `src/components/MailFolderStrip.tsx`（`mobile-inline` 模式新增可选受控开关 `mobileOpenControlled` / `onMobileOpenChange`、`hideMobileTriggerBar` 与 `mobileDrawerHeader` 插槽）
+- `src/components/AccountSwitcher.tsx`（可选支持在移动端抽屉内以紧凑内联列表模式展示，或直接复用下拉/卡片态，确保在抽屉内点击顺滑无 `z-index` 裁剪问题）
+- `src/views/MainInboxView.tsx`（移动端新增 44px 单行主顶栏 + 34px 紧凑单行筛选条 + 右下角悬浮写信 FAB；隐藏移动端独立的 `AccountSwitcher` 行与重复 `h1` 大标题行；收紧移动端邮件卡片内边距与行距；完整接入统一账户/文件夹抽屉与移动端搜索返回键拦截）
+
+### 4. 给施工 AI 的可直接复制指令
+> 请严格参照本规格书及仓库根目录 `GEMINI.md` 施工，完整 Prompt 见本次架构师对话输出《AI Studio 施工专用 Prompt》。
