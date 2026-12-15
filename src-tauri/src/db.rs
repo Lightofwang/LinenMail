@@ -1192,19 +1192,38 @@ impl Database {
             return false;
         }
 
-        let matched_id: Option<String> = self
-            .conn
-            .query_row(
-                "SELECT id FROM emails
-                 WHERE deleted = 0 AND account_id = ?1 AND folder = 'sent' AND remote_uid IS NULL
-                   AND subject = ?2 AND ABS(timestamp_ms - ?3) <= 180000
-                 ORDER BY ABS(timestamp_ms - ?3) ASC LIMIT 1",
-                params![account_id, subject, ts_ms],
-                |row| row.get(0),
-            )
-            .optional()
-            .ok()
-            .flatten();
+        let matched_by_mid: Option<String> = msg_id
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .and_then(|mid| {
+                self.conn
+                    .query_row(
+                        "SELECT id FROM emails
+                         WHERE deleted = 0 AND account_id = ?1 AND folder = 'sent' AND remote_uid IS NULL
+                           AND message_id = ?2
+                         LIMIT 1",
+                        params![account_id, mid],
+                        |row| row.get(0),
+                    )
+                    .optional()
+                    .ok()
+                    .flatten()
+            });
+
+        let matched_id: Option<String> = matched_by_mid.or_else(|| {
+            self.conn
+                .query_row(
+                    "SELECT id FROM emails
+                     WHERE deleted = 0 AND account_id = ?1 AND folder = 'sent' AND remote_uid IS NULL
+                       AND subject = ?2 AND ABS(timestamp_ms - ?3) <= 180000
+                     ORDER BY ABS(timestamp_ms - ?3) ASC LIMIT 1",
+                    params![account_id, subject, ts_ms],
+                    |row| row.get(0),
+                )
+                .optional()
+                .ok()
+                .flatten()
+        });
 
         if let Some(local_id) = matched_id {
             let _ = self.conn.execute(

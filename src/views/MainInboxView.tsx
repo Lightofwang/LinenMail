@@ -740,68 +740,6 @@ export const MainInboxView: React.FC<MainInboxViewProps> = ({
     };
   }, []);
 
-  const handleForwardMail = useCallback(
-    (mail: EmailItem) => {
-      const cleanSubject = cleanMailText(mail.subject);
-      const forwardSubject = FORWARD_SUBJECT_RE.test(cleanSubject)
-        ? cleanSubject
-        : `转发：${cleanSubject}`;
-
-      let bodyParagraphs = getCleanEmailParagraphs(mail.paragraphs, mail.bodyHtml, false)
-        .map(cleanMailText)
-        .filter((p) => p.length > 0);
-      if (bodyParagraphs.length === 0 && mail.bodyHtml) {
-        bodyParagraphs = stripHtmlToCleanParagraphs(mail.bodyHtml);
-      }
-
-      const headerLines: string[] = [
-        `发件人：${mail.sender}${mail.email ? ` <${mail.email}>` : ''}`,
-        `发送时间：${formatEmailFullTime(mail.timestampMs, mail.fullTime || mail.time)}`,
-      ];
-      const recipientText = cleanMailText(mail.recipient || '');
-      if (recipientText) {
-        headerLines.push(`收件人：${recipientText}`);
-      } else {
-        const mailAcc = mail.accountId ? accountById.get(mail.accountId) : null;
-        const fallbackRecipient = mailAcc?.email || userEmail;
-        if (fallbackRecipient) {
-          headerLines.push(`收件人：${fallbackRecipient}`);
-        }
-      }
-      const ccText = cleanMailText(mail.cc || '');
-      if (ccText) {
-        headerLines.push(`抄送：${ccText}`);
-      }
-      if (cleanSubject) {
-        headerLines.push(`主题：${cleanSubject}`);
-      }
-
-      const bodyText = bodyParagraphs.join('\n\n');
-      const signoffText = cleanMailText(mail.signoff || '');
-      const fullOriginalBody =
-        signoffText && !bodyText.includes(signoffText)
-          ? `${bodyText}${bodyText ? '\n\n' : ''}${signoffText}`
-          : bodyText;
-
-      const forwardedAttachments =
-        mail.attachments && mail.attachments.length > 0
-          ? mail.attachments
-          : mail.attachment
-          ? [mail.attachment]
-          : [];
-
-      onForwardEmail({
-        accountId: mail.accountId || null,
-        recipients: [],
-        subject: forwardSubject,
-        body: `\n\n---------- 转发邮件 ----------\n${headerLines.join('\n')}\n\n${fullOriginalBody}`,
-        attachment: forwardedAttachments[0] || null,
-        attachments: forwardedAttachments,
-      });
-    },
-    [accountById, onForwardEmail, userEmail]
-  );
-
   const ownEmailsLower = useMemo(() => {
     const set = new Set<string>();
     for (const acc of accounts) {
@@ -865,6 +803,61 @@ export const MainInboxView: React.FC<MainInboxViewProps> = ({
       getEmailFolderBadgeLabel,
       currentFolderTitle,
     ]
+  );
+
+  const handleForwardMail = useCallback(
+    (mail: EmailItem) => {
+      const cleanSubject = cleanMailText(mail.subject);
+      const forwardSubject = FORWARD_SUBJECT_RE.test(cleanSubject)
+        ? cleanSubject
+        : `转发：${cleanSubject}`;
+
+      let bodyParagraphs = getCleanEmailParagraphs(mail.paragraphs, mail.bodyHtml, false)
+        .map(cleanMailText)
+        .filter((p) => p.length > 0);
+      if (bodyParagraphs.length === 0 && mail.bodyHtml) {
+        bodyParagraphs = stripHtmlToCleanParagraphs(mail.bodyHtml);
+      }
+
+      const quotedHeader = resolveHeaderForMail(mail);
+      const headerLines: string[] = [
+        `发件人：${quotedHeader.fromName}${quotedHeader.showFromEmail ? ` <${quotedHeader.fromEmail}>` : ''}`,
+        `发送时间：${formatEmailFullTime(mail.timestampMs, mail.fullTime || mail.time)}`,
+      ];
+      if (quotedHeader.toDisplay) {
+        headerLines.push(`收件人：${quotedHeader.toDisplay}`);
+      }
+      if (quotedHeader.ccDisplay) {
+        headerLines.push(`抄送：${quotedHeader.ccDisplay}`);
+      }
+      if (cleanSubject) {
+        headerLines.push(`主题：${cleanSubject}`);
+      }
+
+      const bodyText = bodyParagraphs.join('\n\n');
+      const signoffText = cleanMailText(mail.signoff || '');
+      const fullOriginalBody =
+        signoffText && !bodyText.includes(signoffText)
+          ? `${bodyText}${bodyText ? '\n\n' : ''}${signoffText}`
+          : bodyText;
+
+      const forwardedAttachments =
+        mail.attachments && mail.attachments.length > 0
+          ? mail.attachments
+          : mail.attachment
+          ? [mail.attachment]
+          : [];
+
+      onForwardEmail({
+        accountId: mail.accountId || null,
+        recipients: [],
+        subject: forwardSubject,
+        body: `\n\n---------- 转发邮件 ----------\n${headerLines.join('\n')}\n\n${fullOriginalBody}`,
+        attachment: forwardedAttachments[0] || null,
+        attachments: forwardedAttachments,
+      });
+    },
+    [resolveHeaderForMail, onForwardEmail]
   );
 
   const emailThreads = useMemo<EmailThreadGroup[]>(() => {
@@ -983,17 +976,16 @@ export const MainInboxView: React.FC<MainInboxViewProps> = ({
         bodyParagraphs = stripHtmlToCleanParagraphs(mail.bodyHtml);
       }
 
+      const quotedHeader = resolveHeaderForMail(mail);
       const headerLines: string[] = [
-        `发件人：${mail.sender}${mail.email ? ` <${mail.email}>` : ''}`,
+        `发件人：${quotedHeader.fromName}${quotedHeader.showFromEmail ? ` <${quotedHeader.fromEmail}>` : ''}`,
         `时间：${formatEmailFullTime(mail.timestampMs, mail.fullTime || mail.time)}`,
       ];
-      const recipientText = cleanMailText(mail.recipient || '');
-      if (recipientText) {
-        headerLines.push(`收件人：${recipientText}`);
+      if (quotedHeader.toDisplay) {
+        headerLines.push(`收件人：${quotedHeader.toDisplay}`);
       }
-      const ccText = cleanMailText(mail.cc || '');
-      if (ccText) {
-        headerLines.push(`抄送：${ccText}`);
+      if (quotedHeader.ccDisplay) {
+        headerLines.push(`抄送：${quotedHeader.ccDisplay}`);
       }
       if (cleanSubject) {
         headerLines.push(`主题：${cleanSubject}`);
@@ -1033,7 +1025,7 @@ export const MainInboxView: React.FC<MainInboxViewProps> = ({
         references: threadHeaders.references,
       });
     },
-    [ownEmailsLower, isMailInSentFolder, onReplyEmail, onForwardEmail]
+    [ownEmailsLower, isMailInSentFolder, resolveHeaderForMail, onReplyEmail, onForwardEmail]
   );
 
   // Auto-grow inline quick reply textarea (desktop up to 180px ~7 lines, mobile up to 136px ~5-6 lines)

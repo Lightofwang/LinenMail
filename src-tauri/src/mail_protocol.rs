@@ -1619,8 +1619,13 @@ fn build_outgoing_mime_message(
     if let Some(ref reply_id) = clean_in_reply_to {
         builder = builder.in_reply_to(format!("<{}>", reply_id));
     }
-    for ref_id in &clean_references {
-        builder = builder.references(format!("<{}>", ref_id));
+    if !clean_references.is_empty() {
+        let joined_refs = clean_references
+            .iter()
+            .map(|r| format!("<{}>", r))
+            .collect::<Vec<_>>()
+            .join(" ");
+        builder = builder.references(joined_refs);
     }
 
     for rcpt in &payload.recipients {
@@ -4044,6 +4049,46 @@ mod compose_mime_tests {
         assert!(!raw.contains("X-Injected"));
         assert!(!raw.contains("In-Reply-To:"));
         assert!(raw.contains("<good-root@example.com>"));
+    }
+
+    #[test]
+    fn roundtrips_multi_id_folded_references_header_in_order() {
+        let expected_refs: Vec<String> = vec![
+            "thread-01-alpha-20261215-abcdef12@linenmail.example".into(),
+            "thread-02-bravo-20261215-bcdef234@linenmail.example".into(),
+            "thread-03-charlie-20261215-cdef3456@linenmail.example".into(),
+            "thread-04-delta-20261215-def45678@linenmail.example".into(),
+            "thread-05-echo-20261215-ef567890@linenmail.example".into(),
+            "thread-06-foxtrot-20261215-f67890ab@linenmail.example".into(),
+        ];
+        let payload = SendEmailPayload {
+            account_id: None,
+            recipients: vec!["bob@example.com".into()],
+            cc: String::new(),
+            subject: "Re: 长会话多跳引用链测试".into(),
+            body: "确认 RFC 5322 References 自动折行后顺序与数量完整保留。".into(),
+            body_html: None,
+            attachments: vec![],
+            inline_images: vec![],
+            in_reply_to: Some(format!("<{}>", expected_refs[5])),
+            references: expected_refs.clone(),
+        };
+        let from_mb: Mailbox = "Alice <alice@example.com>".parse().expect("valid from");
+        let msg = build_outgoing_mime_message(
+            from_mb,
+            &payload,
+            &[],
+            &[],
+            Some("thread-07-golf-20261215-7890abcd@linenmail.example"),
+        )
+        .expect("mime build ok");
+
+        let raw_bytes = msg.formatted();
+        let parsed_reply_to = extract_raw_header_message_ids(&raw_bytes, "in-reply-to");
+        let parsed_refs = extract_raw_header_message_ids(&raw_bytes, "references");
+        assert_eq!(parsed_reply_to, vec![expected_refs[5].clone()]);
+        assert_eq!(parsed_refs.len(), expected_refs.len());
+        assert_eq!(parsed_refs, expected_refs);
     }
 }
 
