@@ -16,6 +16,7 @@
 - [ ] **P1 - 富文本 HTML 邮件安全渲染**：保留原始 HTML 字段，前端引入 `iframe sandbox` + 远程追踪像素默认拦截开关
 - [ ] **P1 - SQLite 并发与搜索优化**：确认开启 `WAL` 模式，引入 FTS5 全文检索索引提升万级邮件搜索速度
 - [ ] **P2 - README 产品介绍升级与真实脱敏截图体系**：基于脱敏演示数据生成桌面/移动端/弹窗样式真实截图至 `docs/screenshots/`，清理 `public/assets/aistudio/` 冗余调试图片并同步更新 `README.md`
+- [ ] **P1 - AI 助手按需长邮件 3 行提炼（结论 / 待办 / 截止时间）**：支持单封长邮件与会话串整串按需提炼，强制结构化 3 行输出（兼容推理模型 `<think>` 剥离与 JSON 容错）、智能裁剪省 Token、SQLite 按 `cache_key + content_hash` 本地缓存与防竞态渲染
 - [ ] **P2 - 现代邮箱 OAuth2 认证**：支持 Gmail / Outlook XOAUTH2 授权流与自动续期
 
 ---
@@ -2040,4 +2041,126 @@ LinenMail 当前存在 **Windows NSIS 安装版**、**Windows 便携版 (`portab
 - `src/views/MainInboxView.tsx`（修复单封阅读页及会话串卡片头部的收发件人展示、补齐抄送 `CC` 展示与可展开完整信头详情卡片）
 
 ### 5. 给施工 AI 的可直接复制指令
+> 请严格参照本规格书及仓库根目录 `GEMINI.md` 施工，完整 Prompt 见本次架构师对话输出《AI Studio 施工专用 Prompt》。
+
+---
+
+## 功能规格书：AI 助手按需「长邮件 3 行提炼（结论 / 待办 / 截止时间）」 (AI 3-Line Email Summary Spec)
+
+> **制定日期**：2026-12-15
+> **架构基线**：`204d457`（v1.1.4+）
+> **核心目标**：在不破坏素笺极简阅读体验、绝不自动烧 Token 的前提下，为单封长邮件与多封往来「会话串」提供**按需触发**的 AI 3 行结构化提炼，一眼看清 **结论 / 待办 / 截止时间**，并本地落盘缓存复用。
+
+---
+
+### 1. 产品原则与交互体验规范
+
+1. **严格按需触发（零自动调用、零打扰）**
+   - 打开邮件或浏览列表时**严禁自动请求大模型**，仅允许在用户主动点击「3 行提炼」/「提炼整串」按钮时触发 API 请求。
+   - 若该邮件或会话串已有有效本地缓存（且 `contentHash` 匹配），切换到该邮件时**不自动展开遮挡正文**，仅将按钮文案切换为轻量「查看提炼（已缓存）」，点击即可秒开；用户可一键「收起」「复制要点」或「重新提炼（跳过缓存）」。
+2. **长邮件友好提示 + 短邮件不阻断**
+   - 当清洗后的正文长度 `>= 320` 字符（或换行 `>= 6` 行），或处于多封往来会话串模式（`messageCount >= 2`）时，视为长邮件/长讨论，视觉上可更清晰呈现提炼入口；
+   - 普通短邮件同样允许用户手动点击提炼，但若主题 + 清洗正文总有效字数 `< 12` 字（如空正文或纯图片邮件），则拦截调用并轻提示「邮件正文过短或仅含图片，无需提炼」，避免浪费 Token。
+3. **全端克制入口（桌面 + 手机端零挤压）**
+   - **桌面端单封阅读页（`MainInboxView.tsx`）**：在阅读顶栏紧邻「翻译邮件」处新增同款暖色胶囊按钮（图标 `summarize`）：
+     - 未缓存：`3 行提炼`（窄屏 `提炼`）；
+     - 提炼中：旋转 `progress_activity` + `提炼中...`；
+     - 已展开：`收起提炼`；
+     - 有缓存但未展开：`查看提炼`（`2xl` 宽屏可显示 `查看提炼（已缓存）`）。
+   - **桌面端会话串阅读（`isMultiMessageThreadView`）**：
+     - 顶部会话标题栏「全部展开 / 折叠历史」左侧新增 **「提炼整串」**（图标 `summarize`），一键提炼整场多封往来的最终结论/待办/截止时间；
+     - 会话串内每封展开卡片顶部操作区（紧邻单封翻译图标 `translate`）同步增加紧凑 `w-7 h-7` 单封提炼图标（`summarize`），满足按需提炼其中某一封长邮件的场景。
+   - **手机端（`< md`）**：
+     - **严禁撑爆 44px 极简顶栏**：不向手机端详情顶栏硬塞新图标，将「AI 3 行提炼」（会话串下为「提炼整串要点」）放入详情页 `more_vert` 更多菜单的靠前位置（紧邻「翻译邮件」）；
+     - 对于满足长邮件阈值（`>= 320` 字）或已有本地缓存的邮件，可在正文区域最上方（邮件头下方）放一枚轻盈单行触发胶囊（`linen-touch-compact`，高 `<= 30px`，如「长邮件 · 点击 AI 3 行提炼」或「查看已缓存的 3 行提炼」），展开后原地切换为 3 行提炼卡片。
+4. **结构化 3 行结果卡片（纯文本防 XSS）**
+   - 置于单封邮件正文最上方（或会话串时间线最上方），采用素笺暖纸张柔和容器（`rounded-xl bg-light-surface-container-low/85 border border-light-primary/15 px-4 py-3`）：
+     - **头部一行**：`summarize` 图标 + `AI 3 行提炼`（会话串显示 `AI 整串 3 行提炼`）+ 轻灰模型与缓存标记（如 `AI · deepseek-chat · 已缓存`）+ 右侧紧凑操作按钮：「复制」（复制标准 3 行纯文本）、「重新提炼」（图标 `refresh`）、「收起」（图标 `close`）。
+     - **严格 3 行要点**（全部使用 React 纯文本渲染，**严禁 `dangerouslySetInnerHTML`**）：
+       1. **结论**（主色微标 `bg-light-primary/12 text-light-primary`）：一句话概括核心信息或最终拍板结论；
+       2. **待办**（青绿微标 `bg-light-secondary/12 text-light-secondary`）：清晰列出需跟进的行动项（1–3 项精炼分点或分号分隔；为空时柔灰显示 `暂无明确待办`）；
+       3. **截止时间**（有明确截止时间时用暖琥珀色高亮标出，如 `本周五 15:00 前`；未提及时柔灰显示 `未提及明确截止时间`）。
+     - **错误与未配置 AI 兜底**：复用 `NO_AI_KEY` 引导态，展示清晰提示与「前往配置 AI 大模型」直达按钮（调用 `onOpenAiSettings`）；网络/模型异常展示可读错误与「重试」按钮。
+
+---
+
+### 2. AI 提示词、正文智能裁剪与容错解析 (`src/utils/emailSummary.ts`)
+
+1. **安全与凭证红线（零新增依赖）**
+   - **100% 复用 `mailService.invokeLlmChat`**（走 Rust 后端 `commands.rs:invoke_llm_chat` 解密 API Key 并发起请求），前端绝不直接持明文 API Key 或发起外部直连请求；
+   - 复用 `isLlmProfileConfigured(llmProfile)` 校验配置可用性（同时兼容无需 Key 的本地 Ollama / `localhost` 网关）。
+2. **正文清洗与智能防爆 Token 裁剪**
+   - **单封模式**：复用 `getCleanEmailParagraphs(email.paragraphs, email.bodyHtml, false)`（为空回退 `stripHtmlToCleanParagraphs(email.bodyHtml)`），自动剥离 HTML 标签、`<style>` / `<script>` 与 `data:` Base64 内联图片噪音；
+   - **首尾兼顾裁剪**：单封正文上限 `6,000` 字符；超过时保留前 `4,800` 字符 + `\n...[中间内容已省略]...\n` + 末尾 `1,000` 字符（避免丢失写在邮件末尾的截止时间与行动要求）；
+   - **会话串整串模式**：按时间升序拼接 `[第 i 封 | 发件人 | 时间]` + 邮件纯文本，总输入上限 `8,000` 字符；超限时优先保留首封根邮件首段与最新 3 封完整正文，确保大模型捕捉**最新反转决策**而非过时旧讨论；
+   - **附带上下文元信息**：传入 `subject`、`sender`、`sentAt`（用于辅助理解“明天 / 本周五”等相对时间）以及附件文件名列表（仅文件名，不传内容）。
+3. **严格 3 行 System Prompt 与推理模型兼容**
+   - 要求大模型以**简体中文**（外文长邮件也直接用简体中文输出 3 行要点，便于一眼扫读）返回**纯 JSON**，无 Markdown 代码块与额外寒暄：
+     ```json
+     {"conclusion":"一句话核心结论（不超过80字）","actionItems":["具体待办1","具体待办2"],"deadline":"原文提及的明确截止时间，未提及则填null"}
+     ```
+   - 明确防幻觉规则：**严禁编造邮件中未出现的日期、人名或待办**；若原文未提及明确时间节点，`deadline` 必须为 `null`；待办最多提炼 3 条最关键事项，每条不超过 40 字。
+   - **健壮容错解析 `parseEmailSummaryResponse(raw: string)`**：
+     1. 先正则剥离推理模型（DeepSeek-R1 / QwQ 等）可能输出的 `<think>[\s\S]*?</think>` 思考块，再去除 ```` ```json ... ``` ```` 围栏；
+     2. 尝试匹配首个 `{...}` 并 `JSON.parse`，兼容字段别名（`actionItems` / `todos` / `todo` / `actions`，兼容单字符串或数组）；
+     3. 若小模型未按 JSON 输出，降级按行解析 `结论[:：]`、`待办[:：]`、`截止时间[:：]`；若仍无法匹配，则取清洗后的首 1–2 句作为 `conclusion`，确保永不白屏崩溃；
+     4. 归一化清洗：剔除 `deadline` 中的 `"无"` / `"暂无"` / `"未提及"` / `"N/A"` / `"none"` / `"null"` 统一规整为 `null`，避免 UI 出现“高亮显示‘无’”的尴尬。
+4. **内容指纹 `contentHash`（防旧缓存误导）**
+   - 单封邮件：`cacheKey = "single:" + email.id`，`contentHash` 基于清洗后的正文 + 主题 + 附件名计算轻量确定性哈希（如 FNV-1a 32-bit Hex）；当按需拉取远端 HTML 补全了原本空白的正文时，自动失效重算。
+   - 会话串整串：`cacheKey = "thread:" + thread.threadId`，`contentHash` 纳入会话内所有按序排列的 `msg.id` 与最新消息时间戳；**一旦会话来了新回复或发了新回复，缓存自动失效**，绝不展示过时结论。
+
+---
+
+### 3. 前后端数据模型、SQLite 迁移与 IPC 契约
+
+1. **统一数据结构 (`src-tauri/src/models.rs` & `src/types/mail.ts`)**
+   - 新增 `EmailSummaryRecord`（前后端字段严格 `camelCase` 对齐）：
+     - `cacheKey: string` (`cache_key: String`)
+     - `emailId: string` (`email_id: String`)
+     - `scope: 'single' | 'thread'` (`scope: String`，`#[serde(default = "default_summary_scope")]`)
+     - `contentHash: string` (`content_hash: String`，`#[serde(default)]`)
+     - `conclusion: string` (`conclusion: String`)
+     - `actionItems: string[]` (`action_items: Vec<String>`，`#[serde(default)]`)
+     - `deadline: string | null` (`deadline: Option<String>`，`#[serde(default)]`)
+     - `providerLabel: string` (`provider_label: String`，`#[serde(default)]`)
+     - `updatedAt: string` (`updated_at: String`，`#[serde(default)]`)
+2. **SQLite 幂等建表与维护 (`src-tauri/src/db.rs`)**
+   - 在 `run_migrations()` 中使用 `CREATE TABLE IF NOT EXISTS email_summaries (...)` 幂等建表并创建 `idx_email_summaries_email` 索引（兼容老库与 `portable.flag` 便携目录，零破坏性改表）：
+     ```sql
+     CREATE TABLE IF NOT EXISTS email_summaries (
+         cache_key TEXT PRIMARY KEY,
+         email_id TEXT NOT NULL,
+         scope TEXT NOT NULL DEFAULT 'single',
+         content_hash TEXT NOT NULL DEFAULT '',
+         conclusion TEXT NOT NULL,
+         action_items_json TEXT NOT NULL DEFAULT '[]',
+         deadline TEXT,
+         provider_label TEXT NOT NULL DEFAULT '',
+         updated_at TEXT NOT NULL
+     );
+     CREATE INDEX IF NOT EXISTS idx_email_summaries_email ON email_summaries(email_id);
+     ```
+   - 新增 `get_email_summary(&self, cache_key: &str) -> Result<Option<EmailSummaryRecord>, String>` 与 `save_email_summary(&self, rec: &EmailSummaryRecord) -> Result<(), String>`；
+   - 永久删除单封邮件（`delete_email_permanently`）或清空已删除时，同步 `DELETE FROM email_summaries WHERE email_id = ?1`，避免孤儿缓存堆积。
+   - 新增 Rust 单元测试 `test_email_summary_cache_upsert_and_lookup`，覆盖幂等建表、保存、覆盖更新与按 `cache_key` 查询。
+3. **Tauri IPC 与前端服务 (`src-tauri/src/commands.rs`、`src-tauri/src/lib.rs`、`src/services/mailService.ts`)**
+   - 暴露并注册 2 个 Tauri Commands：`get_email_summary`、`save_email_summary`；
+   - `mailService.ts` 封装 `getEmailSummary(cacheKey)` 与 `saveEmailSummary(record)`，Web 预览模式优雅降级至 `localStorage`（`linenmail_summaries_v1`，上限 80 条按 `updatedAt` 淘汰旧记录，防止配额溢出）。
+
+---
+
+### 4. QA 排雷与并发安全红线
+
+1. **快速切换邮件防异步竞态**：`MainInboxView.tsx` 与 `ThreadConversationReader.tsx` 必须通过递增请求序号 `reqSeqRef` 或对比当前激活目标 `cacheKey`，确保切走邮件后才返回的旧 AI 请求绝不覆盖新邮件 UI（允许静默写入本地缓存供下次秒开）。
+2. **Rust 零 Panic 红线**：`db.rs` 与 `commands.rs` 新增代码严禁出现 `.unwrap()` / `.expect()`，统一使用 `?` 或 `map_err`。
+3. **纯文本安全渲染**：提炼卡片内绝不插入原始 HTML，复制功能附带清晰 toast 反馈（`已复制 3 行要点`），定时器在组件卸载时正确清理。
+4. **全端编译与单测验收**：`npx tsc --noEmit`、`npm run build`、`cargo check --manifest-path src-tauri/Cargo.toml` 零错误零新增 warning，`cargo test --manifest-path src-tauri/Cargo.toml --lib` 全部通过（含新增 SQLite 摘要缓存单测）。
+
+---
+
+### 5. 改动文件范围
+- **Rust 后端**：`src-tauri/src/models.rs`、`src-tauri/src/db.rs`、`src-tauri/src/commands.rs`、`src-tauri/src/lib.rs`
+- **前端**：`src/types/mail.ts`、`src/services/mailService.ts`、`src/utils/emailSummary.ts`（新建）、`src/components/EmailSummaryCard.tsx`（新建）、`src/components/ThreadConversationReader.tsx`、`src/views/MainInboxView.tsx`
+
+### 6. 给施工 AI 的可直接复制指令
 > 请严格参照本规格书及仓库根目录 `GEMINI.md` 施工，完整 Prompt 见本次架构师对话输出《AI Studio 施工专用 Prompt》。
