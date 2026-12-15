@@ -16,7 +16,8 @@
 - [ ] **P1 - 富文本 HTML 邮件安全渲染**：保留原始 HTML 字段，前端引入 `iframe sandbox` + 远程追踪像素默认拦截开关
 - [ ] **P1 - SQLite 并发与搜索优化**：确认开启 `WAL` 模式，引入 FTS5 全文检索索引提升万级邮件搜索速度
 - [ ] **P2 - README 产品介绍升级与真实脱敏截图体系**：基于脱敏演示数据生成桌面/移动端/弹窗样式真实截图至 `docs/screenshots/`，清理 `public/assets/aistudio/` 冗余调试图片并同步更新 `README.md`
-- [ ] **P1 - AI 助手按需长邮件 3 行提炼（结论 / 待办 / 截止时间）**：支持单封长邮件与会话串整串按需提炼，强制结构化 3 行输出（兼容推理模型 `<think>` 剥离与 JSON 容错）、智能裁剪省 Token、SQLite 按 `cache_key + content_hash` 本地缓存与防竞态渲染
+- [x] **P1 - AI 助手按需长邮件 3 行提炼（结论 / 待办 / 截止时间）**：支持单封长邮件与会话串整串按需提炼，强制结构化 3 行输出（兼容推理模型 `<think>` 剥离与 JSON 容错）、智能裁剪省 Token、SQLite 按 `cache_key + content_hash` 本地缓存与防竞态渲染
+- [ ] **P1 - 「大道至简」8 项产品减法与信息架构精简重构**：移除空壳转发休假/伪 AI 回复/极简阅读套娃开关，偏好开关统一归位设置页，黑名单并入过滤与拦截（7 块变 5 块），桌面阅读顶栏合并「AI 助手 ⌄」，撤回发送精简为 5 秒单开关，清理智能文件夹幽灵文案
 - [ ] **P2 - 现代邮箱 OAuth2 认证**：支持 Gmail / Outlook XOAUTH2 授权流与自动续期
 
 ---
@@ -2163,4 +2164,129 @@ LinenMail 当前存在 **Windows NSIS 安装版**、**Windows 便携版 (`portab
 - **前端**：`src/types/mail.ts`、`src/services/mailService.ts`、`src/utils/emailSummary.ts`（新建）、`src/components/EmailSummaryCard.tsx`（新建）、`src/components/ThreadConversationReader.tsx`、`src/views/MainInboxView.tsx`
 
 ### 6. 给施工 AI 的可直接复制指令
+> 请严格参照本规格书及仓库根目录 `GEMINI.md` 施工，完整 Prompt 见本次架构师对话输出《AI Studio 施工专用 Prompt》。
+
+---
+
+## 功能规格书：「大道至简」8 项产品减法与信息架构精简重构 (Minimalist Simplification Spec)
+
+> **制定日期**：2026-12-15
+> **架构基线**：`3e997c3`（v1.1.4+）
+> **核心目标**：全面清理早期原型残留的空壳/伪 AI 功能、收拢割裂的设置与偏好入口、给桌面端阅读顶栏减负，在 **100% 兼容旧版 `linenmail.db` 与 `.linenbackup` 加密备份、零新增依赖、零破坏核心护城河功能** 的前提下，让素笺回归“极简温润、一眼到底”的产品气质。
+
+---
+
+### 0. 向后兼容红线（必守）
+- **零数据库破坏性变更**：本次重构**严禁删除** Rust `src-tauri/src/models.rs` 中已落盘的旧字段（`SystemSettingsState.vacation_responder` / `auto_forward`、`UserProfile.minimal_reading` / `undo_seconds`、`BackupCounts.smart_folders_count`），继续保留 `#[serde(default)]`，确保既有 `linenmail.db` 与跨版本 `.linenbackup` 加密备份无损加载。
+- **零新增依赖**：不新增任何 npm 或 Cargo 依赖；Rust 生产路径严禁新增 `.unwrap()` / `.expect()`。
+
+---
+
+### 1. 八项减法精准改造规格
+
+#### 减法 1：移除空壳「自动转发与休假回复」区块
+- **文件**：`src/views/SystemSettingsView.tsx`
+- **做法**：
+  - 从左侧导航数组移除 `{ id: 'forwarding-section', ... }`；
+  - 删除主内容区整个 `id="forwarding-section"` 区块（`开启休假自动回复`、`自动转发邮件副本` 两个无后端实现的空开关）。
+
+#### 减法 2：移除快捷回复框伪 AI 按钮（`handleAiSuggestReply`）
+- **文件**：`src/views/MainInboxView.tsx`
+- **做法**：
+  - 删除硬编码固定回复模板的 `handleAiSuggestReply` 函数；
+  - 移除快捷回复工具栏中挂着 `auto_awesome` 星星图标、标注“AI 一键拟定回复”的伪 AI 按钮，使底部快捷回复栏回归纯粹（输入 + 展开完整信纸 + 发送）。
+
+#### 减法 3：移除「极简阅读模式（`minimalReading`）」套娃开关，确立唯一默认清爽信头
+- **文件**：`src/views/AccountSettingsView.tsx`、`src/components/EmailHeaderDetailsPanel.tsx`、`src/components/ThreadConversationReader.tsx`、`src/views/MainInboxView.tsx`
+- **做法**：
+  - 从设置界面移除「极简阅读模式」开关；
+  - 将 `EmailHeaderDetailsPanel` 收敛为**唯一一套默认最舒服的清爽信头**（不再依赖 `minimalReading` 开关在两套样式间切换，`minimalReading` prop 可变为可选兼容项或移除）：
+    1. 第一行：真实发件人 `fromName` +（与邮箱不同时）`<fromEmail>`；
+    2. 第二行：`发送至 {toDisplay}`（多位收件人简洁显示首收件人 + `等 N 人`）+ `· {folderLabel}` + 若有抄送（`ccList.length > 0`），行末直接展示清晰可点击抄送徽章（1 位直接显示 `· 抄送 {首个抄送人} ⌄`，多位显示 `· 抄送 {N} 人 ⌄`）；无抄送但有多位收件人时显示 `详情 ⌄`；
+    3. 点击展开后的浅暖底详情卡片（`expanded`）中完整展示：发件人、全部收件人、全部抄送人、完整时间、文件夹与 `TLS 已加密`（平时不再把冗长的 `· TLS 已加密` 堆在信头主行）。
+
+#### 减法 4：偏好全面归位「系统设置」，「账户与资料」职责纯粹化
+- **文件**：`src/App.tsx`、`src/views/SystemSettingsView.tsx`、`src/views/AccountSettingsView.tsx`
+- **做法**：
+  - **「账户与资料」页彻底瘦身**，只保留“我是谁 + 我的账号数据” 4 个核心块：
+    1. 个人资料卡（显示名称、头像首字、编辑资料）；
+    2. 默认发件落款签名（移除签名卡底部的撤回发送三档选择器）；
+    3. 关联邮箱账户（IMAP/SMTP）；
+    4. 通讯录同步与导入（CardDAV / CSV / VCF）；
+    5. 安全与设备管理（含 `.linenbackup` 配置一键加密备份与恢复）。
+    - **彻底删除**账户页的 `preferences-section`（极简阅读、会话串阅读、单键快捷键、夜间免打扰）及其左侧对应导航项。
+  - **「系统设置」页统一承接所有应用偏好**：
+    - `App.tsx` 向 `SystemSettingsView` 传入 `profile`（或所需偏好字段）与 `onUpdateProfile`；
+    - 在 `sync-section`（见减法 5，更名为 **「偏好、通知与同步」**）中直接内联以下开关：
+      1. **会话串阅读模式**（`profile.conversationThreading`）
+      2. **启用单键快捷键**（`profile.enableShortcuts`，保持 `{!isMobileNative && ...}` 仅桌面端显示）
+      3. **发信后允许 5 秒撤回**（见减法 7）
+      4. **新邮件提醒开关**正下方直接内联 **「夜间静默免打扰（21:00–08:00）」** 开关（`profile.quietNightMode`），**彻底删除**原来那条「前往账户与资料调整」的跨页跳转提示条！
+
+#### 减法 5：设置页 7 大区块瘦身为极简 5 块（「黑名单」并入「过滤与拦截」）
+- **文件**：`src/views/SystemSettingsView.tsx`
+- **做法**：
+  - 将原独立的 `blocklist-section`（「发件人黑名单」）合并入 `filters-section`，区块标题更新为 **「过滤与拦截」**；
+  - 卡片顶部提供轻量二选一分段标签：`自动过滤规则 (activeRuleCount)` / `发件人黑名单 (blocklist.length)`，点击流畅切换展示内容，保留各自完整增删改与历史追溯能力；
+  - 兼容兜底：若外部通过 `initialSection="blocklist-section"` 或 `scrollToSection('blocklist-section')` 定位，自动切换到「发件人黑名单」子标签并平滑滚动至 `filters-section`；
+  - 左侧导航栏从 7 项精简为 **5 项**：
+    1. `过滤与拦截`（`filters-section`）
+    2. `个人标签`（`labels-section`）
+    3. `AI 大模型配置`（`llm-section`）
+    4. `偏好、通知与同步`（`sync-section`）
+    5. `软件更新与关于`（`about-section`）
+
+#### 减法 6：桌面端阅读页顶栏大瘦身（合并「AI 助手 ⌄」下拉菜单）
+- **文件**：`src/views/MainInboxView.tsx`
+- **做法**：
+  - 桌面端单封阅读页顶栏中，将原来并排占位的「3 行提炼」与「翻译邮件」两个长胶囊按钮，合并为一个温润克制的 **`AI 助手 ⌄`**（图标 `auto_awesome`）下拉按钮（新增 `aiMenuOpen` 状态，点击页面空白或按 `Escape` 自动关闭，与 `tagPickerOpen` 互斥）：
+    - 按钮状态清晰可见：
+      - 请求中（`summaryLoading || translating`）：旋转 `progress_activity` + `AI 处理中...`；
+      - 已展开提炼或译文：柔和主/辅色轻高亮（如 `AI 助手 · 提炼` / `AI 助手 · 译文`）；
+      - 有缓存但未展开：默认胶囊 + 细微圆点提示；
+    - 下拉菜单（`w-56 rounded-xl shadow-[0_16px_40px_-8px_rgba(35,25,20,0.18)]`）仅含 2 项清晰动作：
+      1. `summarize` — **3 行要点提炼**（支持动态显示 `3 行提炼` / `查看 3 行提炼（已缓存）` / `收起 3 行提炼`）；
+      2. `translate` — **翻译整封邮件**（支持动态显示 `翻译邮件` / `查看译文（已缓存）` / `查看原文`）；
+  - 移动端阅读页保持现行极简体验不变（`more_vert` 底部菜单内维持「AI 3 行提炼」与「翻译邮件」独立入口 + 正文顶部轻量长邮件/缓存触发胶囊）；会话串标题栏保持「提炼整串」与「全部展开/折叠历史」。
+
+#### 减法 7：「撤回发送 5s / 10s / 30s 三档」精简为「发信后允许 5 秒撤回」单开关（含假值 Bug 防护）
+- **文件**：`src/types/mail.ts`、`src/views/SystemSettingsView.tsx`、`src/views/ComposeView.tsx`
+- **做法**：
+  - `src/types/mail.ts` 将 `UserProfile.undoSeconds` 类型放宽为 `number`（兼容 `0 | 5 | 10 | 30`）；
+  - 在系统设置偏好区用单个 `SwitchToggle` 控制 **「发信后允许 5 秒撤回」**：
+    - `checked={(profile.undoSeconds ?? 5) > 0}`；
+    - 开启写入 `undoSeconds: 5`，关闭写入 `undoSeconds: 0`；
+  - **关键逻辑修复（`src/views/ComposeView.tsx:914`）**：
+    - 原代码 `const delaySec = profile.undoSeconds || 5;` 会把合法的 `0` 错误回退为 `5`！
+    - 必须改为：`const delaySec = typeof profile.undoSeconds === 'number' ? profile.undoSeconds : 5;`
+    - 当 `delaySec <= 0` 时，点击发送跳过倒计时缓冲条，直接调用 `void dispatchRealSend(payload)` 立即发送！
+
+#### 减法 8：清理「智能文件夹」幽灵残留文案与空态降噪
+- **文件**：`src/views/AccountSettingsView.tsx`
+- **做法**：
+  - 在加密备份导出成功摘要与恢复预检/恢复结果弹窗中（原 `AccountSettingsView.tsx:1866, 1981`），仅在 `smartFoldersCount > 0` 时显示旧备份兼容计数，避免默认永远展示无对应界面的 `智能文件夹：0 个` 迷惑用户；
+  - 确认 `MailFolderStrip.tsx` 在自定义文件夹为空时不渲染多余分组，侧边栏保持极净。
+
+---
+
+### 2. QA 排雷与验收清单
+1. **关闭 5 秒撤回后立即真发**：在设置关闭「发信后允许 5 秒撤回」→ 去写信点击发送，必须**直接发送成功**而不弹 5 秒倒计时条；开启后正常缓冲 5 秒且可点击撤回恢复草稿。
+2. **老数据 / 老备份零回归**：老配置里 `undoSeconds: 10` 或 `30` 加载后开关显示为开启；旧版 `.linenbackup` 加密文件可正常预检并恢复，无反序列化报错。
+3. **偏好即时生效**：在「系统设置 → 偏好、通知与同步」切换夜间免打扰、会话串阅读模式、单键快捷键、5 秒撤回开关后刷新/重启仍保持，且夜间免打扰开启时通知提示即时联动。
+4. **桌面顶栏 `AI 助手 ⌄` 交互**：点击展开菜单、点击「3 行提炼」或「翻译邮件」立即触发并自动收起菜单；点击标签按钮时自动关闭 `AI 助手` 菜单（互斥不重叠）；按 `Escape` 或点击页面空白自动关闭。
+5. **移动端与桌面端构建全绿**：`npx tsc --noEmit`、`npm run build`、`cargo check --manifest-path src-tauri/Cargo.toml`、`cargo test --manifest-path src-tauri/Cargo.toml --lib` 全部 0 错误通过。
+
+---
+
+### 3. 改动文件范围（纯前端精简为主，Rust 零破坏）
+- `src/types/mail.ts`
+- `src/App.tsx`
+- `src/components/EmailHeaderDetailsPanel.tsx`
+- `src/components/ThreadConversationReader.tsx`
+- `src/views/MainInboxView.tsx`
+- `src/views/ComposeView.tsx`
+- `src/views/SystemSettingsView.tsx`
+- `src/views/AccountSettingsView.tsx`
+
+### 4. 给施工 AI 的可直接复制指令
 > 请严格参照本规格书及仓库根目录 `GEMINI.md` 施工，完整 Prompt 见本次架构师对话输出《AI Studio 施工专用 Prompt》。
