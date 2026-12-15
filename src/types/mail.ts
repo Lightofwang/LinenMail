@@ -289,6 +289,20 @@ export interface EmailTranslationRecord {
   updatedAt: string;
 }
 
+export type EmailSummaryScope = 'single' | 'thread';
+
+export interface EmailSummaryRecord {
+  cacheKey: string;
+  emailId: string;
+  scope: EmailSummaryScope;
+  contentHash: string;
+  conclusion: string;
+  actionItems: string[];
+  deadline: string | null;
+  providerLabel: string;
+  updatedAt: string;
+}
+
 export interface SystemSettingsState {
   vacationResponder: boolean;
   autoForward: boolean;

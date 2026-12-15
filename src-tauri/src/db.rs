@@ -351,6 +351,20 @@ impl Database {
                 );
 
                 CREATE INDEX IF NOT EXISTS idx_email_translations_email ON email_translations(email_id);
+
+                CREATE TABLE IF NOT EXISTS email_summaries (
+                    cache_key TEXT PRIMARY KEY,
+                    email_id TEXT NOT NULL,
+                    scope TEXT NOT NULL DEFAULT 'single',
+                    content_hash TEXT NOT NULL DEFAULT '',
+                    conclusion TEXT NOT NULL,
+                    action_items_json TEXT NOT NULL DEFAULT '[]',
+                    deadline TEXT,
+                    provider_label TEXT NOT NULL DEFAULT '',
+                    updated_at TEXT NOT NULL
+                );
+
+                CREATE INDEX IF NOT EXISTS idx_email_summaries_email ON email_summaries(email_id);
                 ",
             )
             .map_err(|e| format!("数据库表结构迁移失败: {}", e))?;
@@ -815,6 +829,80 @@ impl Database {
                 ],
             )
             .map_err(|e| format!("保存本地译文缓存失败: {}", e))?;
+        Ok(())
+    }
+
+    pub fn get_email_summary(
+        &self,
+        cache_key: &str,
+    ) -> Result<Option<EmailSummaryRecord>, String> {
+        self.conn
+            .query_row(
+                "SELECT cache_key, email_id, scope, content_hash, conclusion, action_items_json, deadline, provider_label, updated_at
+                 FROM email_summaries
+                 WHERE cache_key = ?1",
+                params![cache_key],
+                |row| {
+                    let items_json: String = row.get(5)?;
+                    let action_items: Vec<String> =
+                        serde_json::from_str(&items_json).unwrap_or_default();
+                    let raw_deadline: Option<String> = row.get(6)?;
+                    let deadline = raw_deadline
+                        .map(|s| s.trim().to_string())
+                        .filter(|s| !s.is_empty());
+                    Ok(EmailSummaryRecord {
+                        cache_key: row.get(0)?,
+                        email_id: row.get(1)?,
+                        scope: row.get(2)?,
+                        content_hash: row.get(3)?,
+                        conclusion: row.get(4)?,
+                        action_items,
+                        deadline,
+                        provider_label: row.get(7)?,
+                        updated_at: row.get(8)?,
+                    })
+                },
+            )
+            .optional()
+            .map_err(|e| format!("读取本地要点提炼缓存失败: {}", e))
+    }
+
+    pub fn save_email_summary(&self, rec: &EmailSummaryRecord) -> Result<(), String> {
+        let items_json =
+            serde_json::to_string(&rec.action_items).unwrap_or_else(|_| "[]".into());
+        let scope = if rec.scope.trim().is_empty() {
+            "single"
+        } else {
+            rec.scope.trim()
+        };
+        let deadline = rec
+            .deadline
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty());
+        let ts = if rec.updated_at.trim().is_empty() {
+            Local::now().format("%Y-%m-%d %H:%M:%S").to_string()
+        } else {
+            rec.updated_at.clone()
+        };
+        self.conn
+            .execute(
+                "INSERT OR REPLACE INTO email_summaries
+                 (cache_key, email_id, scope, content_hash, conclusion, action_items_json, deadline, provider_label, updated_at)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
+                params![
+                    rec.cache_key,
+                    rec.email_id,
+                    scope,
+                    rec.content_hash,
+                    rec.conclusion,
+                    items_json,
+                    deadline,
+                    rec.provider_label,
+                    ts,
+                ],
+            )
+            .map_err(|e| format!("保存本地要点提炼缓存失败: {}", e))?;
         Ok(())
     }
 
@@ -1716,6 +1804,10 @@ impl Database {
         self.conn
             .execute("UPDATE emails SET deleted = 1 WHERE id = ?1", params![email_id])
             .map_err(|e| format!("删除邮件失败: {}", e))?;
+        let _ = self.conn.execute(
+            "DELETE FROM email_summaries WHERE email_id = ?1",
+            params![email_id],
+        );
         Ok(())
     }
 
@@ -1773,6 +1865,10 @@ impl Database {
             self.conn
                 .execute("UPDATE emails SET deleted = 1 WHERE id = ?1", params![id])
                 .map_err(|e| format!("彻底删除邮件失败: {}", e))?;
+            let _ = self.conn.execute(
+                "DELETE FROM email_summaries WHERE email_id = ?1",
+                params![id],
+            );
         }
         Ok(())
     }
@@ -4804,6 +4900,103 @@ mod tests {
         let after_all_deleted = db.delete_llm_profile("llm-a").expect("delete last A");
         assert_eq!(after_all_deleted, None);
         assert!(db.list_llm_profiles().expect("list empty").is_empty());
+
+        drop(db);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn test_email_summary_cache_upsert_and_lookup() {
+        let dir = make_temp_test_dir("email-summary-cache");
+        let db = Database::open_in_test_dir(dir.clone()).expect("open db");
+
+        // 1. Missing cache key returns None cleanly
+        assert!(db
+            .get_email_summary("single:mail-100")
+            .expect("lookup missing")
+            .is_none());
+
+        // 2. Save initial single-mail summary and read back
+        let initial = EmailSummaryRecord {
+            cache_key: "single:mail-100".into(),
+            email_id: "mail-100".into(),
+            scope: "single".into(),
+            content_hash: "deadbeef".into(),
+            conclusion: "客户已确认 V2 方案，可进入排期开发。".into(),
+            action_items: vec![
+                "整理接口联调清单并同步研发".into(),
+                "确认测试环境账号权限".into(),
+            ],
+            deadline: Some("本周五 18:00 前".into()),
+            provider_label: "AI · deepseek-chat".into(),
+            updated_at: "2026-12-15T10:00:00Z".into(),
+        };
+        db.save_email_summary(&initial).expect("save initial summary");
+
+        let loaded = db
+            .get_email_summary("single:mail-100")
+            .expect("lookup saved")
+            .expect("summary exists");
+        assert_eq!(loaded.cache_key, "single:mail-100");
+        assert_eq!(loaded.email_id, "mail-100");
+        assert_eq!(loaded.scope, "single");
+        assert_eq!(loaded.content_hash, "deadbeef");
+        assert_eq!(loaded.conclusion, initial.conclusion);
+        assert_eq!(loaded.action_items, initial.action_items);
+        assert_eq!(loaded.deadline.as_deref(), Some("本周五 18:00 前"));
+        assert_eq!(loaded.provider_label, "AI · deepseek-chat");
+
+        // 3. Upsert with new content_hash and empty deadline overwrites cleanly
+        let refreshed = EmailSummaryRecord {
+            cache_key: "single:mail-100".into(),
+            email_id: "mail-100".into(),
+            scope: "single".into(),
+            content_hash: "cafebabe".into(),
+            conclusion: "补充：法务已签字通过，直接安排上线。".into(),
+            action_items: vec![],
+            deadline: None,
+            provider_label: "AI · gpt-4o-mini".into(),
+            updated_at: "2026-12-15T11:30:00Z".into(),
+        };
+        db.save_email_summary(&refreshed).expect("upsert summary");
+
+        let reloaded = db
+            .get_email_summary("single:mail-100")
+            .expect("lookup upserted")
+            .expect("upserted exists");
+        assert_eq!(reloaded.content_hash, "cafebabe");
+        assert_eq!(reloaded.conclusion, refreshed.conclusion);
+        assert!(reloaded.action_items.is_empty());
+        assert_eq!(reloaded.deadline, None);
+        assert_eq!(reloaded.provider_label, "AI · gpt-4o-mini");
+
+        // 4. Thread-scoped summary coexists and permanent delete cleans up summaries for email_id
+        let thread_rec = EmailSummaryRecord {
+            cache_key: "thread:t-mail-100".into(),
+            email_id: "mail-100".into(),
+            scope: "thread".into(),
+            content_hash: "11223344".into(),
+            conclusion: "整串讨论最终定稿上线时间。".into(),
+            action_items: vec!["发布变更公告".into()],
+            deadline: Some("下周一 10:00".into()),
+            provider_label: "AI · gpt-4o-mini".into(),
+            updated_at: "2026-12-15T12:00:00Z".into(),
+        };
+        db.save_email_summary(&thread_rec).expect("save thread summary");
+        assert!(db
+            .get_email_summary("thread:t-mail-100")
+            .expect("lookup thread summary")
+            .is_some());
+
+        db.delete_email("mail-100").expect("delete email");
+        assert!(db
+            .get_email_summary("single:mail-100")
+            .expect("lookup after delete")
+            .is_none());
+        assert!(db
+            .get_email_summary("thread:t-mail-100")
+            .expect("lookup thread after delete")
+            .is_none());
 
         drop(db);
         let _ = fs::remove_dir_all(&dir);

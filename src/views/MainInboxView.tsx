@@ -3,6 +3,7 @@ import { AccountSwitcher } from '../components/AccountSwitcher';
 import { Avatar } from '../components/Avatar';
 import { EmailBodyRenderer } from '../components/EmailBodyRenderer';
 import { EmailHeaderMetadataLines } from '../components/EmailHeaderDetailsPanel';
+import { EmailSummaryCard, EmailSummaryErrorState } from '../components/EmailSummaryCard';
 import { HighlightText } from '../components/HighlightText';
 import { MailFolderStrip } from '../components/MailFolderStrip';
 import { ThreadConversationReader } from '../components/ThreadConversationReader';
@@ -14,6 +15,7 @@ import {
   EmailItem,
   EmailSearchMatch,
   EmailSearchResult,
+  EmailSummaryRecord,
   EmailTranslationRecord,
   ImapFolderItem,
   InboxFilter,
@@ -25,6 +27,14 @@ import {
 } from '../types/mail';
 import { AccountScope, getAccountCompactLabel } from '../utils/accountScope';
 import { formatEmailFullTime, formatEmailShortTime } from '../utils/dateFormat';
+import {
+  buildSingleSummaryDescriptor,
+  buildThreadSummaryDescriptor,
+  EmailSummaryError,
+  getCachedEmailSummary,
+  summarizeEmailUnified,
+  summarizeThreadUnified,
+} from '../utils/emailSummary';
 import {
   buildEmailThreads,
   buildReplyThreadHeaders,
@@ -321,6 +331,14 @@ export const MainInboxView: React.FC<MainInboxViewProps> = ({
     message: string;
     code: 'NO_AI_KEY' | 'TRANSLATE_FAILED';
   } | null>(null);
+
+  const [summaryLoading, setSummaryLoading] = useState(false);
+  const [showSummary, setShowSummary] = useState(false);
+  const [summaryRecord, setSummaryRecord] = useState<EmailSummaryRecord | null>(null);
+  const [summaryFromCache, setSummaryFromCache] = useState(false);
+  const [summaryError, setSummaryError] = useState<EmailSummaryErrorState | null>(null);
+  const summaryReqSeqRef = useRef<number>(0);
+  const activeSummaryKeyRef = useRef<string>('');
 
   const [ctxMenu, setCtxMenu] = useState<{
     open: boolean;
@@ -1207,6 +1225,134 @@ export const MainInboxView: React.FC<MainInboxViewProps> = ({
       return;
     }
     void runTranslate(selectedTargetLang, false);
+  };
+
+  const activeSummaryDescriptor = useMemo(() => {
+    if (isMultiMessageThreadView && activeThread) {
+      return buildThreadSummaryDescriptor(activeThread);
+    }
+    if (activeMail) {
+      return buildSingleSummaryDescriptor(activeMail);
+    }
+    return null;
+  }, [isMultiMessageThreadView, activeThread, activeMail]);
+
+  const activeSummaryCompositeKey = activeSummaryDescriptor
+    ? `${activeSummaryDescriptor.cacheKey}::${activeSummaryDescriptor.contentHash}`
+    : '';
+  activeSummaryKeyRef.current = activeSummaryCompositeKey;
+
+  // Silently check local summary cache on email/thread change (never auto-calls LLM, never auto-expands)
+  useEffect(() => {
+    summaryReqSeqRef.current += 1;
+    setShowSummary(false);
+    setSummaryRecord(null);
+    setSummaryFromCache(false);
+    setSummaryError(null);
+    setSummaryLoading(false);
+
+    if (!activeSummaryDescriptor) return;
+    const { cacheKey, contentHash } = activeSummaryDescriptor;
+    let cancelled = false;
+    void (async () => {
+      try {
+        const cached = await getCachedEmailSummary(cacheKey, contentHash);
+        if (!cancelled && cached) {
+          setSummaryRecord(cached);
+          setSummaryFromCache(true);
+        }
+      } catch {
+        // Ignore silent cache lookup failures
+      }
+    })();
+
+    return () => {
+      cancelled = true;
+    };
+  }, [activeSummaryCompositeKey]);
+
+  const runSummary = async (forceRefresh = false) => {
+    if (!activeSummaryDescriptor) return;
+    const targetKey = `${activeSummaryDescriptor.cacheKey}::${activeSummaryDescriptor.contentHash}`;
+    const reqSeq = ++summaryReqSeqRef.current;
+
+    if (activeSummaryDescriptor.isTooShort) {
+      const shortMsg =
+        activeSummaryDescriptor.scope === 'thread'
+          ? '会话正文过短或仅含图片，无需提炼'
+          : '邮件正文过短或仅含图片，无需提炼';
+      setSummaryError({ message: shortMsg, code: 'TOO_SHORT' });
+      setShowSummary(true);
+      showNotice(shortMsg);
+      return;
+    }
+
+    setSummaryError(null);
+    setSummaryLoading(true);
+    setShowSummary(true);
+
+    try {
+      const res =
+        activeSummaryDescriptor.scope === 'thread' && activeThread
+          ? await summarizeThreadUnified({
+              thread: activeThread,
+              llmProfile: activeLlm,
+              forceRefresh,
+            })
+          : activeMail
+          ? await summarizeEmailUnified({
+              email: activeMail,
+              llmProfile: activeLlm,
+              forceRefresh,
+            })
+          : null;
+
+      if (!res) return;
+      if (summaryReqSeqRef.current !== reqSeq || activeSummaryKeyRef.current !== targetKey) {
+        return;
+      }
+      setSummaryRecord(res.record);
+      setSummaryFromCache(res.fromCache);
+      setShowSummary(true);
+    } catch (err) {
+      if (summaryReqSeqRef.current !== reqSeq || activeSummaryKeyRef.current !== targetKey) {
+        return;
+      }
+      if (err instanceof EmailSummaryError) {
+        setSummaryError({ message: err.message, code: err.code });
+        if (err.code === 'TOO_SHORT') {
+          showNotice(err.message);
+        }
+      } else {
+        setSummaryError({
+          message: err instanceof Error ? err.message : String(err),
+          code: 'SUMMARY_FAILED',
+        });
+      }
+    } finally {
+      if (summaryReqSeqRef.current === reqSeq && activeSummaryKeyRef.current === targetKey) {
+        setSummaryLoading(false);
+      }
+    }
+  };
+
+  const handleToggleSummary = () => {
+    if (!activeSummaryDescriptor || summaryLoading) return;
+    if (showSummary && (summaryRecord || summaryError)) {
+      setShowSummary(false);
+      setSummaryError(null);
+      return;
+    }
+    if (
+      summaryRecord &&
+      summaryRecord.cacheKey === activeSummaryDescriptor.cacheKey &&
+      summaryRecord.contentHash === activeSummaryDescriptor.contentHash
+    ) {
+      setSummaryError(null);
+      setShowSummary(true);
+      return;
+    }
+    void runSummary(false);
   };
 
   const quickReplySourceMail = useMemo(
@@ -2824,53 +2970,105 @@ export const MainInboxView: React.FC<MainInboxViewProps> = ({
 
               <div className="relative flex flex-wrap items-center justify-end gap-1 2xl:gap-gutter-xs ml-auto">
                 {!isMultiMessageThreadView && (
-                  <button
-                    type="button"
-                    onClick={handleToggleTranslate}
-                    disabled={translating}
-                    title={
-                      translating
-                        ? '正在翻译...'
-                        : showTranslation && translation
-                        ? '查看原文'
-                        : translation
-                        ? '查看译文（已缓存）'
-                        : '翻译邮件'
-                    }
-                    className={`inline-flex items-center gap-1 2xl:gap-gutter-xs px-2.5 py-1 2xl:px-gutter-md 2xl:py-gutter-xs rounded-full font-label text-label-sm 2xl:text-label-md transition-colors duration-state-change whitespace-nowrap shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-light-primary cursor-pointer disabled:opacity-60 ${
-                      showTranslation && translation
-                        ? 'bg-light-secondary-container text-light-on-secondary-container hover:bg-light-secondary-container/80'
-                        : translation
-                        ? 'bg-light-surface-container-low text-light-primary hover:bg-light-secondary-container/60'
-                        : 'bg-light-surface-container-low text-light-on-surface hover:bg-light-secondary-container hover:text-light-on-secondary-container'
-                    }`}
-                  >
-                    <span
-                      className={`material-symbols-outlined text-title-md ${
-                        translating ? 'animate-spin' : ''
+                  <>
+                    <button
+                      type="button"
+                      onClick={handleToggleSummary}
+                      disabled={summaryLoading}
+                      title={
+                        summaryLoading
+                          ? '正在提炼 3 行要点...'
+                          : showSummary && summaryRecord
+                          ? '收起提炼'
+                          : summaryRecord
+                          ? '查看提炼（已缓存）'
+                          : 'AI 3 行提炼（结论 / 待办 / 截止时间）'
+                      }
+                      className={`inline-flex items-center gap-1 2xl:gap-gutter-xs px-2.5 py-1 2xl:px-gutter-md 2xl:py-gutter-xs rounded-full font-label text-label-sm 2xl:text-label-md transition-colors duration-state-change whitespace-nowrap shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-light-primary cursor-pointer disabled:opacity-60 ${
+                        showSummary && summaryRecord
+                          ? 'bg-light-primary/16 text-light-primary hover:bg-light-primary/22'
+                          : summaryRecord
+                          ? 'bg-light-surface-container-low text-light-primary hover:bg-light-primary/12'
+                          : activeSummaryDescriptor?.isLong
+                          ? 'bg-light-primary/10 text-light-primary hover:bg-light-primary/16'
+                          : 'bg-light-surface-container-low text-light-on-surface hover:bg-light-surface-container'
                       }`}
-                      aria-hidden="true"
                     >
-                      {translating ? 'progress_activity' : 'translate'}
-                    </span>
-                    <span>
-                      {translating ? (
-                        '翻译中...'
-                      ) : showTranslation && translation ? (
-                        '查看原文'
-                      ) : translation ? (
-                        <>
-                          <span className="2xl:hidden">查看译文</span>
-                          <span className="hidden 2xl:inline">查看译文（已缓存）</span>
-                        </>
-                      ) : (
-                        <>
-                          <span className="2xl:hidden">翻译</span>
-                          <span className="hidden 2xl:inline">翻译邮件</span>
-                        </>
-                      )}
-                    </span>
-                  </button>
+                      <span
+                        className={`material-symbols-outlined text-title-md ${
+                          summaryLoading ? 'animate-spin' : ''
+                        }`}
+                        aria-hidden="true"
+                      >
+                        {summaryLoading ? 'progress_activity' : 'summarize'}
+                      </span>
+                      <span>
+                        {summaryLoading ? (
+                          '提炼中...'
+                        ) : showSummary && summaryRecord ? (
+                          '收起提炼'
+                        ) : summaryRecord ? (
+                          <>
+                            <span className="2xl:hidden">查看提炼</span>
+                            <span className="hidden 2xl:inline">查看提炼（已缓存）</span>
+                          </>
+                        ) : (
+                          <>
+                            <span className="2xl:hidden">提炼</span>
+                            <span className="hidden 2xl:inline">3 行提炼</span>
+                          </>
+                        )}
+                      </span>
+                    </button>
+
+                    <button
+                      type="button"
+                      onClick={handleToggleTranslate}
+                      disabled={translating}
+                      title={
+                        translating
+                          ? '正在翻译...'
+                          : showTranslation && translation
+                          ? '查看原文'
+                          : translation
+                          ? '查看译文（已缓存）'
+                          : '翻译邮件'
+                      }
+                      className={`inline-flex items-center gap-1 2xl:gap-gutter-xs px-2.5 py-1 2xl:px-gutter-md 2xl:py-gutter-xs rounded-full font-label text-label-sm 2xl:text-label-md transition-colors duration-state-change whitespace-nowrap shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-light-primary cursor-pointer disabled:opacity-60 ${
+                        showTranslation && translation
+                          ? 'bg-light-secondary-container text-light-on-secondary-container hover:bg-light-secondary-container/80'
+                          : translation
+                          ? 'bg-light-surface-container-low text-light-primary hover:bg-light-secondary-container/60'
+                          : 'bg-light-surface-container-low text-light-on-surface hover:bg-light-secondary-container hover:text-light-on-secondary-container'
+                      }`}
+                    >
+                      <span
+                        className={`material-symbols-outlined text-title-md ${
+                          translating ? 'animate-spin' : ''
+                        }`}
+                        aria-hidden="true"
+                      >
+                        {translating ? 'progress_activity' : 'translate'}
+                      </span>
+                      <span>
+                        {translating ? (
+                          '翻译中...'
+                        ) : showTranslation && translation ? (
+                          '查看原文'
+                        ) : translation ? (
+                          <>
+                            <span className="2xl:hidden">查看译文</span>
+                            <span className="hidden 2xl:inline">查看译文（已缓存）</span>
+                          </>
+                        ) : (
+                          <>
+                            <span className="2xl:hidden">翻译</span>
+                            <span className="hidden 2xl:inline">翻译邮件</span>
+                          </>
+                        )}
+                      </span>
+                    </button>
+                  </>
                 )}
 
                 <button
@@ -3105,16 +3303,56 @@ export const MainInboxView: React.FC<MainInboxViewProps> = ({
                     共 {activeThread.messageCount} 封往来
                   </span>
                 </div>
-                <button
-                  type="button"
-                  onClick={handleToggleExpandAllThread}
-                  className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full bg-light-surface-container-low hover:bg-light-surface-container text-light-on-surface-variant hover:text-light-on-surface font-label text-label-sm whitespace-nowrap shrink-0 transition-colors cursor-pointer"
-                >
-                  <span className="material-symbols-outlined text-body-lg" aria-hidden="true">
-                    {allThreadMessagesExpanded ? 'unfold_less' : 'unfold_more'}
-                  </span>
-                  <span>{allThreadMessagesExpanded ? '折叠历史' : '全部展开'}</span>
-                </button>
+                <div className="flex items-center gap-1.5 shrink-0">
+                  <button
+                    type="button"
+                    onClick={handleToggleSummary}
+                    disabled={summaryLoading}
+                    title={
+                      summaryLoading
+                        ? '正在提炼整串要点...'
+                        : showSummary && summaryRecord
+                        ? '收起提炼'
+                        : summaryRecord
+                        ? '查看整串提炼（已缓存）'
+                        : 'AI 3 行提炼整串往来'
+                    }
+                    className={`linen-touch-compact inline-flex items-center gap-1 px-2.5 py-1 rounded-full font-label text-label-sm whitespace-nowrap shrink-0 transition-colors cursor-pointer disabled:opacity-60 ${
+                      showSummary && summaryRecord
+                        ? 'bg-light-primary/16 text-light-primary hover:bg-light-primary/22'
+                        : 'bg-light-primary/10 text-light-primary hover:bg-light-primary/16'
+                    }`}
+                  >
+                    <span
+                      className={`material-symbols-outlined text-body-lg ${
+                        summaryLoading ? 'animate-spin' : ''
+                      }`}
+                      aria-hidden="true"
+                    >
+                      {summaryLoading ? 'progress_activity' : 'summarize'}
+                    </span>
+                    <span>
+                      {summaryLoading
+                        ? '提炼中...'
+                        : showSummary && summaryRecord
+                        ? '收起提炼'
+                        : summaryRecord
+                        ? '查看提炼'
+                        : '提炼整串'}
+                    </span>
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={handleToggleExpandAllThread}
+                    className="linen-touch-compact inline-flex items-center gap-1 px-2.5 py-1 rounded-full bg-light-surface-container-low hover:bg-light-surface-container text-light-on-surface-variant hover:text-light-on-surface font-label text-label-sm whitespace-nowrap shrink-0 transition-colors cursor-pointer"
+                  >
+                    <span className="material-symbols-outlined text-body-lg" aria-hidden="true">
+                      {allThreadMessagesExpanded ? 'unfold_less' : 'unfold_more'}
+                    </span>
+                    <span>{allThreadMessagesExpanded ? '折叠历史' : '全部展开'}</span>
+                  </button>
+                </div>
               </div>
             ) : (
               <>
@@ -3242,31 +3480,90 @@ export const MainInboxView: React.FC<MainInboxViewProps> = ({
             >
               <div className="w-full max-w-[840px] mx-auto flex flex-col gap-5 md:gap-6">
               {isMultiMessageThreadView && activeThread ? (
-                <ThreadConversationReader
-                  thread={activeThread}
-                  expandedMap={expandedThreadMap}
-                  onToggleExpand={handleToggleThreadMessageExpand}
-                  ownEmailsLower={ownEmailsLower}
-                  imapFolders={imapFolders}
-                  minimalReading={minimalReading}
-                  userName={userName}
-                  userEmail={userEmail}
-                  accountEmailById={accountEmailById}
-                  searchTerms={searchTerms}
-                  activeLlm={activeLlm}
-                  translationTargetLang={translationTargetLang}
-                  onReplyMessage={(msg, mode) => handleReplyMail(msg, mode)}
-                  onForwardMessage={(msg) => handleForwardMail(msg)}
-                  canReplyAll={canReplyAllForMail}
-                  onToggleStar={onToggleStar}
-                  onDownloadAttachment={onDownloadAttachment}
-                  onShowNotice={showNotice}
-                  onFetchEmailHtml={onFetchEmailHtml}
-                  onOpenAiSettings={onOpenAiSettings}
-                  getFolderLabel={getEmailFolderBadgeLabel}
-                />
+                <>
+                  {(showSummary || summaryLoading || summaryError) && (
+                    <EmailSummaryCard
+                      scope="thread"
+                      record={summaryRecord}
+                      fromCache={summaryFromCache}
+                      loading={summaryLoading}
+                      error={summaryError}
+                      onRefresh={() => void runSummary(true)}
+                      onClose={() => {
+                        setShowSummary(false);
+                        setSummaryError(null);
+                      }}
+                      onOpenAiSettings={onOpenAiSettings}
+                      onShowNotice={showNotice}
+                    />
+                  )}
+                  <ThreadConversationReader
+                    thread={activeThread}
+                    expandedMap={expandedThreadMap}
+                    onToggleExpand={handleToggleThreadMessageExpand}
+                    ownEmailsLower={ownEmailsLower}
+                    imapFolders={imapFolders}
+                    minimalReading={minimalReading}
+                    userName={userName}
+                    userEmail={userEmail}
+                    accountEmailById={accountEmailById}
+                    searchTerms={searchTerms}
+                    activeLlm={activeLlm}
+                    translationTargetLang={translationTargetLang}
+                    onReplyMessage={(msg, mode) => handleReplyMail(msg, mode)}
+                    onForwardMessage={(msg) => handleForwardMail(msg)}
+                    canReplyAll={canReplyAllForMail}
+                    onToggleStar={onToggleStar}
+                    onDownloadAttachment={onDownloadAttachment}
+                    onShowNotice={showNotice}
+                    onFetchEmailHtml={onFetchEmailHtml}
+                    onOpenAiSettings={onOpenAiSettings}
+                    getFolderLabel={getEmailFolderBadgeLabel}
+                  />
+                </>
               ) : (
                 <>
+              {/* Mobile Compact Long-Email / Cached 3-Line Summary Trigger Capsule */}
+              {!showSummary &&
+                !summaryLoading &&
+                !summaryError &&
+                (activeSummaryDescriptor?.isLong || Boolean(summaryRecord)) && (
+                  <div className="md:hidden flex items-center">
+                    <button
+                      type="button"
+                      onClick={handleToggleSummary}
+                      className="linen-touch-compact inline-flex items-center gap-1.5 h-[30px] px-3 rounded-full bg-light-surface-container-low/90 hover:bg-light-primary/12 border border-light-primary/20 text-light-primary font-label text-label-sm whitespace-nowrap transition-colors cursor-pointer"
+                    >
+                      <span className="material-symbols-outlined text-body-md" aria-hidden="true">
+                        summarize
+                      </span>
+                      <span>
+                        {summaryRecord
+                          ? '查看已缓存的 3 行提炼'
+                          : '长邮件 · 点击 AI 3 行提炼'}
+                      </span>
+                    </button>
+                  </div>
+                )}
+
+              {/* Structured AI 3-Line Email Summary Card (On-Demand Only) */}
+              {(showSummary || summaryLoading || summaryError) && (
+                <EmailSummaryCard
+                  scope="single"
+                  record={summaryRecord}
+                  fromCache={summaryFromCache}
+                  loading={summaryLoading}
+                  error={summaryError}
+                  onRefresh={() => void runSummary(true)}
+                  onClose={() => {
+                    setShowSummary(false);
+                    setSummaryError(null);
+                  }}
+                  onOpenAiSettings={onOpenAiSettings}
+                  onShowNotice={showNotice}
+                />
+              )}
+
               {/* Quiet Whole-Email Translation Control Strip */}
               {showTranslation && translation && (
                 <div className="flex flex-wrap items-center justify-between gap-3 px-4 py-2.5 rounded-lg bg-light-surface-container-low/80 border border-light-outline-variant/25">
@@ -4183,33 +4480,69 @@ export const MainInboxView: React.FC<MainInboxViewProps> = ({
                 </button>
 
                 {activeMail && mobileSheetMail.id === activeMail.id && (
-                  <button
-                    type="button"
-                    disabled={translating}
-                    onClick={() => {
-                      closeMobileSheet();
-                      handleToggleTranslate();
-                    }}
-                    className="w-full min-h-[48px] flex items-center gap-3 px-3 rounded-xl text-light-on-surface active:bg-light-surface-container-low font-body text-body-lg cursor-pointer disabled:opacity-60"
-                  >
-                    <span
-                      className={`material-symbols-outlined text-title-lg ${
-                        showTranslation && translation
-                          ? 'text-light-secondary'
-                          : 'text-light-on-surface-variant'
-                      }`}
-                      aria-hidden="true"
+                  <>
+                    <button
+                      type="button"
+                      disabled={summaryLoading}
+                      onClick={() => {
+                        closeMobileSheet();
+                        handleToggleSummary();
+                      }}
+                      className="w-full min-h-[48px] flex items-center gap-3 px-3 rounded-xl text-light-on-surface active:bg-light-surface-container-low font-body text-body-lg cursor-pointer disabled:opacity-60"
                     >
-                      translate
-                    </span>
-                    <span>
-                      {translating
-                        ? '正在翻译...'
-                        : showTranslation && translation
-                        ? '查看原文'
-                        : '翻译邮件'}
-                    </span>
-                  </button>
+                      <span
+                        className={`material-symbols-outlined text-title-lg ${
+                          showSummary && summaryRecord
+                            ? 'text-light-primary'
+                            : 'text-light-on-surface-variant'
+                        }`}
+                        aria-hidden="true"
+                      >
+                        summarize
+                      </span>
+                      <span>
+                        {summaryLoading
+                          ? '正在提炼要点...'
+                          : showSummary && summaryRecord
+                          ? '收起 3 行提炼'
+                          : isMultiMessageThreadView
+                          ? summaryRecord
+                            ? '查看整串提炼（已缓存）'
+                            : '提炼整串要点'
+                          : summaryRecord
+                          ? '查看 3 行提炼（已缓存）'
+                          : 'AI 3 行提炼'}
+                      </span>
+                    </button>
+
+                    <button
+                      type="button"
+                      disabled={translating}
+                      onClick={() => {
+                        closeMobileSheet();
+                        handleToggleTranslate();
+                      }}
+                      className="w-full min-h-[48px] flex items-center gap-3 px-3 rounded-xl text-light-on-surface active:bg-light-surface-container-low font-body text-body-lg cursor-pointer disabled:opacity-60"
+                    >
+                      <span
+                        className={`material-symbols-outlined text-title-lg ${
+                          showTranslation && translation
+                            ? 'text-light-secondary'
+                            : 'text-light-on-surface-variant'
+                        }`}
+                        aria-hidden="true"
+                      >
+                        translate
+                      </span>
+                      <span>
+                        {translating
+                          ? '正在翻译...'
+                          : showTranslation && translation
+                          ? '查看原文'
+                          : '翻译邮件'}
+                      </span>
+                    </button>
+                  </>
                 )}
 
                 <button

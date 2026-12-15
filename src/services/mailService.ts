@@ -21,6 +21,7 @@ import {
   EmailItem,
   EmailSearchMatch,
   EmailSearchResult,
+  EmailSummaryRecord,
   EmailTranslationRecord,
   FilterRuleItem,
   FilterToastItem,
@@ -1055,6 +1056,42 @@ export const mailService = {
         localStorage.setItem('linenmail_translations_v1', JSON.stringify(trimmed));
       } else {
         localStorage.setItem('linenmail_translations_v1', JSON.stringify(map));
+      }
+    } catch {
+      // Ignore storage quota errors in preview
+    }
+  },
+
+  async getEmailSummary(cacheKey: string): Promise<EmailSummaryRecord | null> {
+    if (isTauriRuntime()) {
+      return invoke<EmailSummaryRecord | null>('get_email_summary', { cacheKey });
+    }
+    try {
+      const raw = localStorage.getItem('linenmail_summaries_v1');
+      if (!raw) return null;
+      const map = JSON.parse(raw) as Record<string, EmailSummaryRecord>;
+      return map[cacheKey] || null;
+    } catch {
+      return null;
+    }
+  },
+
+  async saveEmailSummary(record: EmailSummaryRecord): Promise<void> {
+    if (isTauriRuntime()) {
+      await invoke('save_email_summary', { record });
+      return;
+    }
+    try {
+      const raw = localStorage.getItem('linenmail_summaries_v1');
+      const map: Record<string, EmailSummaryRecord> = raw ? JSON.parse(raw) : {};
+      map[record.cacheKey] = record;
+      const entries = Object.entries(map);
+      if (entries.length > 80) {
+        entries.sort((a, b) => (b[1].updatedAt || '').localeCompare(a[1].updatedAt || ''));
+        const trimmed = Object.fromEntries(entries.slice(0, 80));
+        localStorage.setItem('linenmail_summaries_v1', JSON.stringify(trimmed));
+      } else {
+        localStorage.setItem('linenmail_summaries_v1', JSON.stringify(map));
       }
     } catch {
       // Ignore storage quota errors in preview

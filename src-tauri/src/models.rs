@@ -627,6 +627,30 @@ pub struct EmailTranslationRecord {
     pub updated_at: String,
 }
 
+fn default_summary_scope() -> String {
+    "single".to_string()
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct EmailSummaryRecord {
+    pub cache_key: String,
+    pub email_id: String,
+    #[serde(default = "default_summary_scope")]
+    pub scope: String,
+    #[serde(default)]
+    pub content_hash: String,
+    pub conclusion: String,
+    #[serde(default)]
+    pub action_items: Vec<String>,
+    #[serde(default)]
+    pub deadline: Option<String>,
+    #[serde(default)]
+    pub provider_label: String,
+    #[serde(default)]
+    pub updated_at: String,
+}
+
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct BackupCounts {

@@ -2,6 +2,7 @@ import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   EmailAttachment,
   EmailItem,
+  EmailSummaryRecord,
   EmailTranslationRecord,
   ImapFolderItem,
   LlmProfile,
@@ -15,12 +16,18 @@ import {
   TranslationError,
 } from '../utils/aiClient';
 import { formatEmailFullTime, formatEmailShortTime } from '../utils/dateFormat';
+import {
+  buildSingleSummaryDescriptor,
+  EmailSummaryError,
+  summarizeEmailUnified,
+} from '../utils/emailSummary';
 import { EmailThreadGroup, isEmailSentBySelf } from '../utils/emailThreading';
 import { resolveDisplayEmailHeader } from '../utils/mailHeaderDisplay';
 import { getCleanEmailPreview } from '../utils/textClean';
 import { Avatar } from './Avatar';
 import { EmailBodyRenderer } from './EmailBodyRenderer';
 import { EmailHeaderMetadataLines } from './EmailHeaderDetailsPanel';
+import { EmailSummaryCard, EmailSummaryErrorState } from './EmailSummaryCard';
 import { HighlightText } from './HighlightText';
 
 interface ThreadConversationReaderProps {
@@ -53,6 +60,15 @@ interface CardTranslationState {
   record: EmailTranslationRecord | null;
   fromCache: boolean;
   error: { message: string; code: 'NO_AI_KEY' | 'TRANSLATE_FAILED' } | null;
+}
+
+interface CardSummaryState {
+  loading: boolean;
+  open: boolean;
+  record: EmailSummaryRecord | null;
+  fromCache: boolean;
+  contentHash: string;
+  error: EmailSummaryErrorState | null;
 }
 
 export const ThreadConversationReader: React.FC<ThreadConversationReaderProps> = ({
@@ -91,14 +107,20 @@ export const ThreadConversationReader: React.FC<ThreadConversationReaderProps> =
   const [translationsById, setTranslationsById] = useState<Record<string, CardTranslationState>>(
     {}
   );
+  const [summariesById, setSummariesById] = useState<Record<string, CardSummaryState>>({});
+  const activeThreadIdRef = useRef<string>(thread.threadId);
+  const summaryReqSeqByIdRef = useRef<Record<string, number>>({});
   const [headerDetailsById, setHeaderDetailsById] = useState<Record<string, boolean>>({});
   const latestCardRef = useRef<HTMLDivElement>(null);
   const prevCountRef = useRef<number>(thread.messages.length);
   const prevThreadIdRef = useRef<string>(thread.threadId);
 
-  // Reset per-card header details expansion when switching threads
+  // Reset per-card transient panels when switching threads & invalidate in-flight summary requests
   useEffect(() => {
+    activeThreadIdRef.current = thread.threadId;
+    summaryReqSeqByIdRef.current = {};
     setHeaderDetailsById({});
+    setSummariesById({});
   }, [thread.threadId]);
 
   // Smoothly bring newly appended reply into view when user sends a quick reply in-thread
@@ -216,6 +238,114 @@ export const ThreadConversationReader: React.FC<ThreadConversationReaderProps> =
     }
   };
 
+  const runCardSummary = async (msg: EmailItem, forceRefresh: boolean) => {
+    const descriptor = buildSingleSummaryDescriptor(msg);
+    const threadSnapshot = thread.threadId;
+    const reqSeq = (summaryReqSeqByIdRef.current[msg.id] || 0) + 1;
+    summaryReqSeqByIdRef.current[msg.id] = reqSeq;
+
+    if (descriptor.isTooShort) {
+      setSummariesById((prev) => ({
+        ...prev,
+        [msg.id]: {
+          loading: false,
+          open: true,
+          record: prev[msg.id]?.record || null,
+          fromCache: false,
+          contentHash: descriptor.contentHash,
+          error: { message: '邮件正文过短或仅含图片，无需提炼', code: 'TOO_SHORT' },
+        },
+      }));
+      return;
+    }
+
+    setSummariesById((prev) => ({
+      ...prev,
+      [msg.id]: {
+        loading: true,
+        open: true,
+        record: prev[msg.id]?.record || null,
+        fromCache: prev[msg.id]?.fromCache || false,
+        contentHash: descriptor.contentHash,
+        error: null,
+      },
+    }));
+
+    try {
+      const res = await summarizeEmailUnified({
+        email: msg,
+        llmProfile: activeLlm,
+        forceRefresh,
+      });
+      if (
+        activeThreadIdRef.current !== threadSnapshot ||
+        summaryReqSeqByIdRef.current[msg.id] !== reqSeq
+      ) {
+        return;
+      }
+      setSummariesById((prev) => ({
+        ...prev,
+        [msg.id]: {
+          loading: false,
+          open: true,
+          record: res.record,
+          fromCache: res.fromCache,
+          contentHash: res.record.contentHash,
+          error: null,
+        },
+      }));
+    } catch (err) {
+      if (
+        activeThreadIdRef.current !== threadSnapshot ||
+        summaryReqSeqByIdRef.current[msg.id] !== reqSeq
+      ) {
+        return;
+      }
+      const errorState: EmailSummaryErrorState =
+        err instanceof EmailSummaryError
+          ? { message: err.message, code: err.code }
+          : {
+              message: err instanceof Error ? err.message : String(err),
+              code: 'SUMMARY_FAILED',
+            };
+      setSummariesById((prev) => ({
+        ...prev,
+        [msg.id]: {
+          loading: false,
+          open: true,
+          record: prev[msg.id]?.record || null,
+          fromCache: false,
+          contentHash: descriptor.contentHash,
+          error: errorState,
+        },
+      }));
+    }
+  };
+
+  const handleToggleCardSummary = (msg: EmailItem) => {
+    const existing = summariesById[msg.id];
+    if (existing?.loading) return;
+    const descriptor = buildSingleSummaryDescriptor(msg);
+
+    if (existing?.open && (existing.record || existing.error)) {
+      setSummariesById((prev) => ({
+        ...prev,
+        [msg.id]: { ...existing, open: false, error: null },
+      }));
+      return;
+    }
+
+    if (existing?.record && existing.contentHash === descriptor.contentHash) {
+      setSummariesById((prev) => ({
+        ...prev,
+        [msg.id]: { ...existing, open: true, error: null },
+      }));
+      return;
+    }
+
+    void runCardSummary(msg, false);
+  };
+
   return (
     <div className="flex flex-col gap-3" aria-label="会话往来时间线">
       {thread.messages.map((msg, idx) => {
@@ -231,6 +361,8 @@ export const ThreadConversationReader: React.FC<ThreadConversationReaderProps> =
         const hasAtt = mailAttachments.length > 0;
         const trState = translationsById[msg.id];
         const showTr = Boolean(trState?.showTranslation && trState?.record);
+        const sumState = summariesById[msg.id];
+        const showSum = Boolean(sumState && (sumState.open || sumState.loading || sumState.error));
         const mailAccEmail = (msg.accountId && accountEmailById.get(msg.accountId)) || userEmail;
         const folderLabel =
           getFolderLabel?.(msg) || (sentBySelf ? '已发送' : '收件箱');
@@ -349,6 +481,28 @@ export const ThreadConversationReader: React.FC<ThreadConversationReaderProps> =
 
                 <button
                   type="button"
+                  onClick={() => handleToggleCardSummary(msg)}
+                  disabled={sumState?.loading}
+                  title={showSum ? '收起此封提炼' : 'AI 3 行提炼此封邮件'}
+                  aria-label={showSum ? '收起此封提炼' : 'AI 3 行提炼此封邮件'}
+                  className={`linen-touch-compact inline-flex items-center justify-center w-7 h-7 rounded-full transition-colors cursor-pointer disabled:opacity-60 ${
+                    showSum
+                      ? 'bg-light-primary/14 text-light-primary'
+                      : 'text-light-on-surface-variant hover:bg-light-surface-container hover:text-light-primary'
+                  }`}
+                >
+                  <span
+                    className={`material-symbols-outlined text-title-md ${
+                      sumState?.loading ? 'animate-spin' : ''
+                    }`}
+                    aria-hidden="true"
+                  >
+                    {sumState?.loading ? 'progress_activity' : 'summarize'}
+                  </span>
+                </button>
+
+                <button
+                  type="button"
                   onClick={() => void handleToggleCardTranslate(msg)}
                   disabled={trState?.translating}
                   title={showTr ? '查看原文' : '翻译此封邮件'}
@@ -442,6 +596,26 @@ export const ThreadConversationReader: React.FC<ThreadConversationReaderProps> =
 
             {/* Card Body */}
             <div className="px-4 py-4 md:px-6 md:py-5 flex flex-col gap-4">
+              {showSum && sumState && (
+                <EmailSummaryCard
+                  scope="single"
+                  compact
+                  record={sumState.record}
+                  fromCache={sumState.fromCache}
+                  loading={sumState.loading}
+                  error={sumState.error}
+                  onRefresh={() => void runCardSummary(msg, true)}
+                  onClose={() =>
+                    setSummariesById((prev) => ({
+                      ...prev,
+                      [msg.id]: { ...sumState, open: false, error: null },
+                    }))
+                  }
+                  onOpenAiSettings={onOpenAiSettings}
+                  onShowNotice={onShowNotice}
+                />
+              )}
+
               {showTr && trState?.record && (
                 <div className="flex flex-wrap items-center justify-between gap-2 px-3 py-2 rounded-lg bg-light-surface-container-low/80 border border-light-outline-variant/25 text-body-sm text-light-on-surface-variant">
                   <div className="flex items-center gap-1.5 min-w-0">

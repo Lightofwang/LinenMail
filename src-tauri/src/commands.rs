@@ -1365,6 +1365,24 @@ pub fn save_email_translation(
 }
 
 #[tauri::command]
+pub fn get_email_summary(
+    state: State<'_, AppState>,
+    cache_key: String,
+) -> Result<Option<EmailSummaryRecord>, String> {
+    let db = state.db.lock().map_err(|_| "数据库锁异常".to_string())?;
+    db.get_email_summary(&cache_key)
+}
+
+#[tauri::command]
+pub fn save_email_summary(
+    state: State<'_, AppState>,
+    record: EmailSummaryRecord,
+) -> Result<(), String> {
+    let db = state.db.lock().map_err(|_| "数据库锁异常".to_string())?;
+    db.save_email_summary(&record)
+}
+
+#[tauri::command]
 pub async fn fetch_email_html(
     state: State<'_, AppState>,
     email_id: String,
