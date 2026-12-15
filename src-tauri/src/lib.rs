@@ -405,6 +405,8 @@ pub fn run() {
                             body_html: item.body_html.clone(),
                             attachments: item.attachments.clone(),
                             inline_images: item.inline_images.clone(),
+                            in_reply_to: item.in_reply_to.clone(),
+                            references: item.references.clone(),
                         };
                         let send_res = tokio::task::spawn_blocking(move || {
                             send_email_blocking(&db_send, &payload)

@@ -54,6 +54,12 @@ pub struct EmailItem {
     #[serde(default)]
     pub body_html: Option<String>,
     pub signoff: String,
+    #[serde(default)]
+    pub message_id: Option<String>,
+    #[serde(default)]
+    pub in_reply_to: Option<String>,
+    #[serde(default)]
+    pub references: Vec<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -244,6 +250,8 @@ pub struct UserProfile {
     pub minimal_reading: bool,
     pub enable_shortcuts: bool,
     pub quiet_night_mode: bool,
+    #[serde(default)]
+    pub conversation_threading: bool,
 }
 
 impl Default for UserProfile {
@@ -257,6 +265,7 @@ impl Default for UserProfile {
             minimal_reading: true,
             enable_shortcuts: true,
             quiet_night_mode: false,
+            conversation_threading: false,
         }
     }
 }
@@ -361,6 +370,10 @@ pub struct SendEmailPayload {
     pub attachments: Vec<EmailAttachment>,
     #[serde(default)]
     pub inline_images: Vec<InlineImageAttachment>,
+    #[serde(default)]
+    pub in_reply_to: Option<String>,
+    #[serde(default)]
+    pub references: Vec<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -377,6 +390,10 @@ pub struct ScheduledEmailItem {
     pub attachments: Vec<EmailAttachment>,
     #[serde(default)]
     pub inline_images: Vec<InlineImageAttachment>,
+    #[serde(default)]
+    pub in_reply_to: Option<String>,
+    #[serde(default)]
+    pub references: Vec<String>,
     pub scheduled_at_ms: i64,
     pub scheduled_label: String,
     pub status: String,
@@ -395,6 +412,10 @@ pub struct DraftItem {
     pub attachments: Vec<EmailAttachment>,
     #[serde(default)]
     pub inline_images: Vec<InlineImageAttachment>,
+    #[serde(default)]
+    pub in_reply_to: Option<String>,
+    #[serde(default)]
+    pub references: Vec<String>,
     pub updated_at: String,
 }
 

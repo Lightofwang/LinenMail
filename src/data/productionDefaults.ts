@@ -28,6 +28,7 @@ export const DEFAULT_USER_PROFILE: UserProfile = {
   minimalReading: true,
   enableShortcuts: true,
   quietNightMode: false,
+  conversationThreading: false,
 };
 
 export const DEFAULT_SYSTEM_SETTINGS: SystemSettingsState = {

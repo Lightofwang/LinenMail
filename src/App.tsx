@@ -1166,6 +1166,18 @@ export default function App() {
     }
   };
 
+  const handleMarkEmailsRead = useCallback((ids: string[]) => {
+    const uniqueIds = Array.from(new Set(ids.filter(Boolean)));
+    if (uniqueIds.length === 0) return;
+    const idSet = new Set(uniqueIds);
+    setEmails((prev) =>
+      prev.map((m) => (idSet.has(m.id) && m.unread ? { ...m, unread: false } : m))
+    );
+    for (const id of uniqueIds) {
+      void mailService.updateEmailFlags(id, { unread: false });
+    }
+  }, []);
+
   const handleToggleStar = (id: string) => {
     const target = emails.find((m) => m.id === id);
     const nextStar = !(target?.starred ?? false);
@@ -1347,6 +1359,8 @@ export default function App() {
       bodyHtml?: string | null;
       attachments: EmailAttachment[];
       inlineImages?: InlineImageAttachment[];
+      inReplyTo?: string | null;
+      references?: string[];
     }): Promise<{ ok: boolean; sentId?: string; error?: string }> => {
       const resolvedAccountId =
         resolveComposeAccountId(selectedAccountId, accounts, payload.accountId) || null;
@@ -1361,6 +1375,8 @@ export default function App() {
             bodyHtml: payload.bodyHtml ?? null,
             attachments: payload.attachments,
             inlineImages: payload.inlineImages ?? [],
+            inReplyTo: payload.inReplyTo ?? null,
+            references: payload.references ?? [],
           });
           if (sentMail) {
             setEmails((prev) => [sentMail, ...prev]);
@@ -1372,7 +1388,9 @@ export default function App() {
         }
       }
 
-      const sentId = `mail-sent-${Date.now()}`;
+      const nowMs = Date.now();
+      const sentId = `mail-sent-${nowMs}`;
+      const syntheticMsgId = `${nowMs}.${Math.random().toString(36).slice(2, 8)}.linenmail@linenmail.local`;
       const recipientLabel = payload.recipients.join(', ');
       const lines = payload.body.split('\n').filter(Boolean);
       const hasExplicitSignature = /\r?\n--\r?\n/.test(payload.body);
@@ -1393,7 +1411,7 @@ export default function App() {
         preview: lines[0] || (hasInline ? '[图片]' : payload.body.slice(0, 64)),
         time: '刚刚',
         fullTime: '今天 刚刚',
-        timestampMs: Date.now(),
+        timestampMs: nowMs,
         unread: false,
         starred: false,
         folder: 'sent',
@@ -1406,6 +1424,9 @@ export default function App() {
           localBodyHtml || hasExplicitSignature
             ? ''
             : profile.signature || `祝好，${profile.name}`,
+        messageId: syntheticMsgId,
+        inReplyTo: payload.inReplyTo ?? null,
+        references: payload.references ?? [],
       };
       setEmails((prev) => [newMail, ...prev]);
       return { ok: true, sentId };
@@ -1417,7 +1438,8 @@ export default function App() {
     toEmail: string,
     subject: string,
     body: string,
-    accountId?: string | null
+    accountId?: string | null,
+    threadHeaders?: { inReplyTo?: string | null; references?: string[] }
   ) => {
     void handleSendFullEmail({
       accountId: accountId || undefined,
@@ -1426,6 +1448,8 @@ export default function App() {
       subject,
       body,
       attachments: [],
+      inReplyTo: threadHeaders?.inReplyTo ?? null,
+      references: threadHeaders?.references ?? [],
     });
   };
 
@@ -2229,6 +2253,11 @@ export default function App() {
           translationTargetLang={systemSettings.translationTargetLang || 'auto'}
           enableShortcuts={profile.enableShortcuts}
           minimalReading={profile.minimalReading}
+          conversationThreading={Boolean(profile.conversationThreading)}
+          onToggleConversationThreading={(next) =>
+            handleUpdateProfile({ conversationThreading: next })
+          }
+          onMarkEmailsRead={handleMarkEmailsRead}
           undoSeconds={profile.undoSeconds}
           userName={profile.name}
           userEmail={activeScopeAccount?.email || defaultAccount?.email || profile.primaryEmail}
@@ -2337,6 +2366,8 @@ export default function App() {
               bodyHtml: draft.bodyHtml ?? null,
               attachments: draft.attachments,
               inlineImages: draft.inlineImages ?? [],
+              inReplyTo: draft.inReplyTo ?? null,
+              references: draft.references ?? [],
             })
           }
           onDeleteDraft={(draft) => void handleDeleteUnifiedDraft(draft)}

@@ -392,6 +392,31 @@ impl Database {
             "ALTER TABLE scheduled_emails ADD COLUMN inline_images_json TEXT NOT NULL DEFAULT '[]'",
             [],
         );
+        let _ = self
+            .conn
+            .execute("ALTER TABLE emails ADD COLUMN in_reply_to TEXT", []);
+        let _ = self.conn.execute(
+            "ALTER TABLE emails ADD COLUMN references_json TEXT NOT NULL DEFAULT '[]'",
+            [],
+        );
+        let _ = self.conn.execute(
+            "CREATE INDEX IF NOT EXISTS idx_emails_in_reply_to ON emails(in_reply_to)",
+            [],
+        );
+        let _ = self
+            .conn
+            .execute("ALTER TABLE drafts ADD COLUMN in_reply_to TEXT", []);
+        let _ = self.conn.execute(
+            "ALTER TABLE drafts ADD COLUMN references_json TEXT NOT NULL DEFAULT '[]'",
+            [],
+        );
+        let _ = self
+            .conn
+            .execute("ALTER TABLE scheduled_emails ADD COLUMN in_reply_to TEXT", []);
+        let _ = self.conn.execute(
+            "ALTER TABLE scheduled_emails ADD COLUMN references_json TEXT NOT NULL DEFAULT '[]'",
+            [],
+        );
         Ok(())
     }
 
@@ -1194,16 +1219,21 @@ impl Database {
     pub fn insert_email(&self, email: &EmailItem, message_id: Option<&str>) -> Result<(), String> {
         let paragraphs_json =
             serde_json::to_string(&email.paragraphs).unwrap_or_else(|_| "[]".into());
+        let references_json =
+            serde_json::to_string(&email.references).unwrap_or_else(|_| "[]".into());
+        let effective_message_id = message_id.or(email.message_id.as_deref());
         self.conn
             .execute(
                 "INSERT OR REPLACE INTO emails
-                 (id, account_id, remote_uid, message_id, sender, email, recipient, cc, avatar_img, initials, subject, preview, time_label, full_time, timestamp_ms, unread, starred, archived, deleted, folder, tag, paragraphs_json, body_html, signoff)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, 0, ?19, ?20, ?21, ?22, ?23)",
+                 (id, account_id, remote_uid, message_id, in_reply_to, references_json, sender, email, recipient, cc, avatar_img, initials, subject, preview, time_label, full_time, timestamp_ms, unread, starred, archived, deleted, folder, tag, paragraphs_json, body_html, signoff)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20, 0, ?21, ?22, ?23, ?24, ?25)",
                 params![
                     email.id,
                     email.account_id,
                     email.remote_uid.map(|u| u as i64),
-                    message_id,
+                    effective_message_id,
+                    email.in_reply_to,
+                    references_json,
                     email.sender,
                     email.email,
                     email.recipient,
@@ -1258,7 +1288,7 @@ impl Database {
         let mut stmt = self
             .conn
             .prepare(
-                "SELECT id, account_id, remote_uid, sender, email, recipient, cc, avatar_img, initials, subject, preview, time_label, full_time, timestamp_ms, unread, starred, archived, folder, tag, paragraphs_json, body_html, signoff
+                "SELECT id, account_id, remote_uid, sender, email, recipient, cc, avatar_img, initials, subject, preview, time_label, full_time, timestamp_ms, unread, starred, archived, folder, tag, paragraphs_json, body_html, signoff, message_id, in_reply_to, COALESCE(references_json, '[]')
                  FROM emails WHERE deleted = 0 ORDER BY timestamp_ms DESC",
             )
             .map_err(|e| format!("查询邮件列表失败: {}", e))?;
@@ -1267,6 +1297,8 @@ impl Database {
             .query_map([], |row| {
                 let p_json: String = row.get(19)?;
                 let paragraphs: Vec<String> = serde_json::from_str(&p_json).unwrap_or_default();
+                let refs_json: String = row.get(24)?;
+                let references: Vec<String> = serde_json::from_str(&refs_json).unwrap_or_default();
                 let ts_ms: i64 = row.get(13)?;
                 Ok(EmailItem {
                     id: row.get(0)?,
@@ -1293,6 +1325,9 @@ impl Database {
                     paragraphs,
                     body_html: row.get(20)?,
                     signoff: row.get(21)?,
+                    message_id: row.get(22)?,
+                    in_reply_to: row.get(23)?,
+                    references,
                 })
             })
             .map_err(|e| format!("读取邮件行失败: {}", e))?;
@@ -1370,7 +1405,7 @@ impl Database {
         }
 
         let mut sql = String::from(
-            "SELECT id, account_id, remote_uid, sender, email, recipient, cc, avatar_img, initials, subject, preview, time_label, full_time, timestamp_ms, unread, starred, archived, folder, tag, paragraphs_json, body_html, signoff
+            "SELECT id, account_id, remote_uid, sender, email, recipient, cc, avatar_img, initials, subject, preview, time_label, full_time, timestamp_ms, unread, starred, archived, folder, tag, paragraphs_json, body_html, signoff, message_id, in_reply_to, COALESCE(references_json, '[]')
              FROM emails
              WHERE deleted = 0",
         );
@@ -1424,6 +1459,8 @@ impl Database {
             .query_map(params_from_iter(sql_params.iter()), |row| {
                 let p_json: String = row.get(19)?;
                 let paragraphs: Vec<String> = serde_json::from_str(&p_json).unwrap_or_default();
+                let refs_json: String = row.get(24)?;
+                let references: Vec<String> = serde_json::from_str(&refs_json).unwrap_or_default();
                 let ts_ms: i64 = row.get(13)?;
                 Ok(EmailItem {
                     id: row.get(0)?,
@@ -1450,6 +1487,9 @@ impl Database {
                     paragraphs,
                     body_html: row.get(20)?,
                     signoff: row.get(21)?,
+                    message_id: row.get(22)?,
+                    in_reply_to: row.get(23)?,
+                    references,
                 })
             })
             .map_err(|e| format!("执行全文搜索失败: {}", e))?;
@@ -2422,11 +2462,12 @@ impl Database {
         let r_json = serde_json::to_string(&draft.recipients).unwrap_or_else(|_| "[]".into());
         let a_json = serde_json::to_string(&draft.attachments).unwrap_or_else(|_| "[]".into());
         let i_json = serde_json::to_string(&draft.inline_images).unwrap_or_else(|_| "[]".into());
+        let refs_json = serde_json::to_string(&draft.references).unwrap_or_else(|_| "[]".into());
         self.conn
             .execute(
                 "INSERT OR REPLACE INTO drafts
-                 (id, recipients_json, cc, subject, body, body_html, attachments_json, inline_images_json, updated_at)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
+                 (id, recipients_json, cc, subject, body, body_html, attachments_json, inline_images_json, in_reply_to, references_json, updated_at)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)",
                 params![
                     draft.id,
                     r_json,
@@ -2436,6 +2477,8 @@ impl Database {
                     draft.body_html,
                     a_json,
                     i_json,
+                    draft.in_reply_to,
+                    refs_json,
                     draft.updated_at
                 ],
             )
@@ -2454,7 +2497,7 @@ impl Database {
         let mut stmt = self
             .conn
             .prepare(
-                "SELECT id, recipients_json, cc, subject, body, body_html, attachments_json, COALESCE(inline_images_json, '[]'), updated_at
+                "SELECT id, recipients_json, cc, subject, body, body_html, attachments_json, COALESCE(inline_images_json, '[]'), in_reply_to, COALESCE(references_json, '[]'), updated_at
                  FROM drafts ORDER BY rowid DESC",
             )
             .map_err(|e| format!("读取草稿箱失败: {}", e))?;
@@ -2463,6 +2506,7 @@ impl Database {
                 let r_json: String = row.get(1)?;
                 let a_json: String = row.get(6)?;
                 let i_json: String = row.get(7)?;
+                let refs_json: String = row.get(9)?;
                 Ok(DraftItem {
                     id: row.get(0)?,
                     recipients: serde_json::from_str(&r_json).unwrap_or_default(),
@@ -2472,7 +2516,9 @@ impl Database {
                     body_html: row.get(5)?,
                     attachments: serde_json::from_str(&a_json).unwrap_or_default(),
                     inline_images: serde_json::from_str(&i_json).unwrap_or_default(),
-                    updated_at: row.get(8)?,
+                    in_reply_to: row.get(8)?,
+                    references: serde_json::from_str(&refs_json).unwrap_or_default(),
+                    updated_at: row.get(10)?,
                 })
             })
             .map_err(|e| format!("解析草稿箱失败: {}", e))?;
@@ -2483,11 +2529,12 @@ impl Database {
         let r_json = serde_json::to_string(&item.recipients).unwrap_or_else(|_| "[]".into());
         let a_json = serde_json::to_string(&item.attachments).unwrap_or_else(|_| "[]".into());
         let i_json = serde_json::to_string(&item.inline_images).unwrap_or_else(|_| "[]".into());
+        let refs_json = serde_json::to_string(&item.references).unwrap_or_else(|_| "[]".into());
         self.conn
             .execute(
                 "INSERT OR REPLACE INTO scheduled_emails
-                 (id, account_id, recipients_json, cc, subject, body, body_html, attachments_json, inline_images_json, scheduled_at_ms, scheduled_label, status)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)",
+                 (id, account_id, recipients_json, cc, subject, body, body_html, attachments_json, inline_images_json, in_reply_to, references_json, scheduled_at_ms, scheduled_label, status)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14)",
                 params![
                     item.id,
                     item.account_id,
@@ -2498,6 +2545,8 @@ impl Database {
                     item.body_html,
                     a_json,
                     i_json,
+                    item.in_reply_to,
+                    refs_json,
                     item.scheduled_at_ms,
                     item.scheduled_label,
                     item.status
@@ -2511,7 +2560,7 @@ impl Database {
         let mut stmt = self
             .conn
             .prepare(
-                "SELECT id, account_id, recipients_json, cc, subject, body, body_html, attachments_json, COALESCE(inline_images_json, '[]'), scheduled_at_ms, scheduled_label, status
+                "SELECT id, account_id, recipients_json, cc, subject, body, body_html, attachments_json, COALESCE(inline_images_json, '[]'), in_reply_to, COALESCE(references_json, '[]'), scheduled_at_ms, scheduled_label, status
                  FROM scheduled_emails WHERE status = 'pending' ORDER BY scheduled_at_ms ASC",
             )
             .map_err(|e| format!("查询定时发送队列失败: {}", e))?;
@@ -2520,6 +2569,7 @@ impl Database {
                 let r_json: String = row.get(2)?;
                 let a_json: String = row.get(7)?;
                 let i_json: String = row.get(8)?;
+                let refs_json: String = row.get(10)?;
                 Ok(ScheduledEmailItem {
                     id: row.get(0)?,
                     account_id: row.get(1)?,
@@ -2530,9 +2580,11 @@ impl Database {
                     body_html: row.get(6)?,
                     attachments: serde_json::from_str(&a_json).unwrap_or_default(),
                     inline_images: serde_json::from_str(&i_json).unwrap_or_default(),
-                    scheduled_at_ms: row.get(9)?,
-                    scheduled_label: row.get(10)?,
-                    status: row.get(11)?,
+                    in_reply_to: row.get(9)?,
+                    references: serde_json::from_str(&refs_json).unwrap_or_default(),
+                    scheduled_at_ms: row.get(11)?,
+                    scheduled_label: row.get(12)?,
+                    status: row.get(13)?,
                 })
             })
             .map_err(|e| format!("解析定时队列失败: {}", e))?;
@@ -4443,6 +4495,9 @@ mod tests {
             paragraphs: vec!["正文内容".to_string()],
             body_html: None,
             signoff: String::new(),
+            message_id: None,
+            in_reply_to: None,
+            references: vec![],
         }
     }
 

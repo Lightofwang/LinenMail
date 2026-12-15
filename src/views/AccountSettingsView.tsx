@@ -1157,6 +1157,26 @@ export const AccountSettingsView: React.FC<AccountSettingsViewProps> = ({
                 </div>
               </div>
 
+              <div className="h-px bg-light-surface-container-high" aria-hidden="true" />
+
+              <div className="flex items-center justify-between gap-3">
+                <div className="flex flex-col min-w-0 flex-1">
+                  <span className="font-title text-title-md text-light-on-surface">
+                    会话串阅读模式
+                  </span>
+                  <span className="font-body text-body-sm text-light-on-surface-variant">
+                    将同一回复往来的收件与已发送邮件归并为对话时间线，可随时切换回单封列表
+                  </span>
+                </div>
+                <div className="shrink-0">
+                  <SwitchToggle
+                    checked={Boolean(profile.conversationThreading)}
+                    onChange={(next) => onUpdateProfile({ conversationThreading: next })}
+                    ariaLabel="切换会话串阅读模式"
+                  />
+                </div>
+              </div>
+
               {!isMobileNative && (
                 <>
                   <div className="h-px bg-light-surface-container-high" aria-hidden="true" />

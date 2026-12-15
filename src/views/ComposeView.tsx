@@ -81,6 +81,8 @@ interface ComposeViewProps {
     bodyHtml?: string | null;
     attachments: EmailAttachment[];
     inlineImages?: InlineImageAttachment[];
+    inReplyTo?: string | null;
+    references?: string[];
   }) => Promise<{ ok: boolean; sentId?: string; error?: string }>;
   onScheduleEmail: (item: ScheduledEmailItem) => Promise<void>;
   onSaveDraft: (draft: DraftItem) => Promise<void>;
@@ -124,6 +126,8 @@ export const ComposeView: React.FC<ComposeViewProps> = ({
   const [inlineImages, setInlineImages] = useState<InlineImageAttachment[]>(
     () => prefill?.inlineImages ?? []
   );
+  const [inReplyTo, setInReplyTo] = useState<string | null>(prefill?.inReplyTo ?? null);
+  const [references, setReferences] = useState<string[]>(() => prefill?.references ?? []);
   const [selectedImageCid, setSelectedImageCid] = useState<string | null>(null);
   const [linkBarOpen, setLinkBarOpen] = useState(false);
   const [linkUrlInput, setLinkUrlInput] = useState('');
@@ -182,6 +186,8 @@ export const ComposeView: React.FC<ComposeViewProps> = ({
     bodyHtml?: string | null;
     attachments: EmailAttachment[];
     inlineImages?: InlineImageAttachment[];
+    inReplyTo?: string | null;
+    references?: string[];
   } | null>(null);
 
   const addAttachmentsAndSyncSubject = useCallback((incoming: EmailAttachment[]) => {
@@ -846,6 +852,8 @@ export const ComposeView: React.FC<ComposeViewProps> = ({
     bodyHtml?: string | null;
     attachments: EmailAttachment[];
     inlineImages?: InlineImageAttachment[];
+    inReplyTo?: string | null;
+    references?: string[];
   }) => {
     setSendingNow(true);
     setSendError(null);
@@ -898,6 +906,8 @@ export const ComposeView: React.FC<ComposeViewProps> = ({
       bodyHtml: serialized.bodyHtml,
       attachments,
       inlineImages: serialized.activeInlineImages,
+      inReplyTo,
+      references,
     };
     setSendError(null);
 
@@ -967,6 +977,8 @@ export const ComposeView: React.FC<ComposeViewProps> = ({
       bodyHtml: serialized.draftHtml,
       attachments,
       inlineImages: serialized.activeInlineImages,
+      inReplyTo,
+      references,
       updatedAt: new Date().toLocaleTimeString('zh-CN', { hour: '2-digit', minute: '2-digit' }),
     });
     setSaveStatus('已保存至草稿箱 · 刚刚');
@@ -995,6 +1007,8 @@ export const ComposeView: React.FC<ComposeViewProps> = ({
       bodyHtml: serialized.bodyHtml,
       attachments,
       inlineImages: serialized.activeInlineImages,
+      inReplyTo,
+      references,
       scheduledAtMs: targetDate.getTime(),
       scheduledLabel: `${label} ${timeStr}`,
       status: 'pending',
@@ -1027,6 +1041,8 @@ export const ComposeView: React.FC<ComposeViewProps> = ({
       editorRef.current.innerHTML = '';
     }
     setAttachments([]);
+    setInReplyTo(null);
+    setReferences([]);
     setOriginalDraftBeforePolish(null);
     setPolishModel(null);
     setSentBannerInfo(null);

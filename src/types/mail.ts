@@ -47,6 +47,9 @@ export interface EmailItem {
   paragraphs: string[];
   bodyHtml?: string | null;
   signoff: string;
+  messageId?: string | null;
+  inReplyTo?: string | null;
+  references?: string[];
 }
 
 export interface ContactAttachment {
@@ -267,6 +270,7 @@ export interface UserProfile {
   minimalReading: boolean;
   enableShortcuts: boolean;
   quietNightMode: boolean;
+  conversationThreading?: boolean;
 }
 
 export type TranslationEngine = 'ai';
@@ -321,6 +325,8 @@ export interface SendEmailPayload {
   bodyHtml?: string | null;
   attachments: EmailAttachment[];
   inlineImages?: InlineImageAttachment[];
+  inReplyTo?: string | null;
+  references?: string[];
 }
 
 export interface ScheduledEmailItem {
@@ -333,6 +339,8 @@ export interface ScheduledEmailItem {
   bodyHtml?: string | null;
   attachments: EmailAttachment[];
   inlineImages?: InlineImageAttachment[];
+  inReplyTo?: string | null;
+  references?: string[];
   scheduledAtMs: number;
   scheduledLabel: string;
   status: string;
@@ -347,6 +355,8 @@ export interface DraftItem {
   bodyHtml?: string | null;
   attachments: EmailAttachment[];
   inlineImages?: InlineImageAttachment[];
+  inReplyTo?: string | null;
+  references?: string[];
   updatedAt: string;
   source?: 'local' | 'remote';
   remoteEmailId?: string;
@@ -420,6 +430,8 @@ export interface ComposePrefill {
   attachment?: EmailAttachment | null;
   attachments?: EmailAttachment[];
   inlineImages?: InlineImageAttachment[];
+  inReplyTo?: string | null;
+  references?: string[];
 }
 
 export type SearchMatchField = 'sender' | 'subject' | 'body' | 'attachment';

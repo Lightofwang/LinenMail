@@ -930,7 +930,11 @@ fn fetch_and_store_uids<T: std::io::Read + std::io::Write>(
             continue;
         };
 
-        let msg_id = parsed.message_id().map(|s| s.to_string());
+        let msg_id = parsed.message_id().and_then(normalize_message_id);
+        let in_reply_to = extract_raw_header_message_ids(&*repaired_raw, "in-reply-to")
+            .into_iter()
+            .next();
+        let references = extract_raw_header_message_ids(&*repaired_raw, "references");
         let is_seen = fetch.flags().iter().any(|f| matches!(f, Flag::Seen));
         let is_flagged = fetch.flags().iter().any(|f| matches!(f, Flag::Flagged));
 
@@ -1145,6 +1149,9 @@ fn fetch_and_store_uids<T: std::io::Read + std::io::Write>(
             paragraphs,
             body_html: Some(body_html.unwrap_or_default()),
             signoff: String::new(),
+            message_id: msg_id.clone(),
+            in_reply_to,
+            references,
         };
 
         // Run blocklist & filter rules only for INBOX messages so custom folder emails stay in place
@@ -1465,15 +1472,156 @@ fn prepare_validated_inline_images(
     Ok(validated)
 }
 
+const MAX_PARSED_REFERENCES: usize = 30;
+const MAX_OUTGOING_REFERENCES: usize = 20;
+const MAX_RAW_HEADER_SCAN_BYTES: usize = 65_536;
+
+/// Strictly normalize and validate an RFC 5322 Message-ID (without angle brackets).
+/// Rejects empty values, values over 255 bytes, values lacking `@`, or any ASCII control /
+/// whitespace / `<` / `>` / non-ASCII character to prevent SMTP/MIME header injection.
+fn normalize_message_id(raw: &str) -> Option<String> {
+    let trimmed = raw
+        .trim()
+        .trim_start_matches('<')
+        .trim_end_matches('>')
+        .trim();
+    if trimmed.is_empty() || trimmed.len() > 255 || !trimmed.contains('@') {
+        return None;
+    }
+    if !trimmed
+        .bytes()
+        .all(|b| b > 0x20 && b < 0x7f && b != b'<' && b != b'>')
+    {
+        return None;
+    }
+    Some(trimmed.to_string())
+}
+
+/// Extract normalized RFC 5322 Message-IDs from raw email header bytes for a given field
+/// name (e.g. `"in-reply-to"` or `"references"`), handling RFC 5322 header folding and
+/// preserving order while deduplicating up to `MAX_PARSED_REFERENCES`.
+fn extract_raw_header_message_ids(raw: &[u8], header_name: &str) -> Vec<String> {
+    let scan_len = raw.len().min(MAX_RAW_HEADER_SCAN_BYTES);
+    let slice = &raw[..scan_len];
+    let text = String::from_utf8_lossy(slice);
+    let mut unfolded_values: Vec<String> = Vec::new();
+    let mut current_matches = false;
+
+    for raw_line in text.split('\n') {
+        let line = raw_line.trim_end_matches('\r');
+        if line.is_empty() {
+            break;
+        }
+        if line.starts_with(' ') || line.starts_with('\t') {
+            if current_matches {
+                if let Some(last) = unfolded_values.last_mut() {
+                    last.push(' ');
+                    last.push_str(line.trim());
+                }
+            }
+            continue;
+        }
+        if let Some((name, val)) = line.split_once(':') {
+            if name.trim().eq_ignore_ascii_case(header_name) {
+                current_matches = true;
+                unfolded_values.push(val.trim().to_string());
+            } else {
+                current_matches = false;
+            }
+        } else {
+            current_matches = false;
+        }
+    }
+
+    let mut seen = std::collections::HashSet::new();
+    let mut result = Vec::new();
+    for val in unfolded_values {
+        let separated = val.replace("><", "> <");
+        for token in separated.split(|c: char| c.is_ascii_whitespace() || c == ',' || c == ';') {
+            if let Some(clean) = normalize_message_id(token) {
+                if seen.insert(clean.clone()) {
+                    result.push(clean);
+                    if result.len() >= MAX_PARSED_REFERENCES {
+                        return result;
+                    }
+                }
+            }
+        }
+    }
+    result
+}
+
+/// Sanitize, deduplicate, and bound outgoing RFC 5322 `In-Reply-To` and `References` headers.
+/// Keeps the root message ID (index 0) plus the latest 19 IDs when exceeding 20 entries.
+fn build_sanitized_outgoing_references(
+    in_reply_to: Option<&str>,
+    references: &[String],
+) -> (Option<String>, Vec<String>) {
+    let clean_in_reply_to = in_reply_to.and_then(normalize_message_id);
+    let mut seen = std::collections::HashSet::new();
+    let mut clean_refs: Vec<String> = Vec::new();
+
+    for raw_ref in references {
+        if let Some(clean) = normalize_message_id(raw_ref) {
+            if seen.insert(clean.clone()) {
+                clean_refs.push(clean);
+            }
+        }
+    }
+
+    if let Some(ref parent_id) = clean_in_reply_to {
+        if seen.insert(parent_id.clone()) {
+            clean_refs.push(parent_id.clone());
+        }
+    }
+
+    if clean_refs.len() > MAX_OUTGOING_REFERENCES {
+        let tail_start = clean_refs.len() - (MAX_OUTGOING_REFERENCES - 1);
+        let mut trimmed = Vec::with_capacity(MAX_OUTGOING_REFERENCES);
+        trimmed.push(clean_refs[0].clone());
+        trimmed.extend_from_slice(&clean_refs[tail_start..]);
+        clean_refs = trimmed;
+    }
+
+    (clean_in_reply_to, clean_refs)
+}
+
+fn generate_outgoing_message_id(sender_email: Option<&str>, now_ms: i64) -> String {
+    let domain = sender_email
+        .and_then(|addr| addr.rsplit_once('@').map(|(_, d)| d.trim()))
+        .filter(|d| {
+            !d.is_empty()
+                && d.len() <= 128
+                && d.bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || b == b'.' || b == b'-')
+        })
+        .unwrap_or("linenmail.local");
+    format!("{}.{}.linenmail@{}", now_ms, Uuid::new_v4().simple(), domain)
+}
+
 fn build_outgoing_mime_message(
     from_mailbox: Mailbox,
     payload: &SendEmailPayload,
     prepared_attachments: &[(EmailAttachment, Vec<u8>)],
     validated_inline_images: &[ValidatedInlineImage],
+    outgoing_message_id: Option<&str>,
 ) -> Result<Message, String> {
     let mut builder = Message::builder()
         .from(from_mailbox)
         .subject(&payload.subject);
+
+    if let Some(clean_mid) = outgoing_message_id.and_then(normalize_message_id) {
+        builder = builder.message_id(Some(format!("<{}>", clean_mid)));
+    }
+
+    let (clean_in_reply_to, clean_references) =
+        build_sanitized_outgoing_references(payload.in_reply_to.as_deref(), &payload.references);
+    if let Some(ref reply_id) = clean_in_reply_to {
+        builder = builder.in_reply_to(format!("<{}>", reply_id));
+    }
+    for ref_id in &clean_references {
+        builder = builder.references(format!("<{}>", ref_id));
+    }
 
     for rcpt in &payload.recipients {
         let cleaned = rcpt.trim();
@@ -1623,6 +1771,15 @@ pub fn send_email_blocking(
         prepared_attachments.push((cloned, bytes));
     }
 
+    // Prepare RFC 5322 threading headers and explicit outgoing Message-ID before SMTP send
+    let now_ms = Local::now().timestamp_millis();
+    let generated_msg_id = generate_outgoing_message_id(
+        secret_rec_opt.as_ref().map(|r| r.account.email.as_str()),
+        now_ms,
+    );
+    let (clean_in_reply_to, clean_references) =
+        build_sanitized_outgoing_references(payload.in_reply_to.as_deref(), &payload.references);
+
     // If a configured SMTP account with credentials exists, send via real SMTP TLS!
     let mut used_account_id = None;
     if let Some(rec) = secret_rec_opt {
@@ -1640,6 +1797,7 @@ pub fn send_email_blocking(
                 payload,
                 &prepared_attachments,
                 &validated_inline_images,
+                Some(&generated_msg_id),
             )?;
 
             let mailer = build_smtp_transport(smtp_host, smtp_port, &rec.account.email, &rec.auth_code)?;
@@ -1650,7 +1808,6 @@ pub fn send_email_blocking(
     }
 
     // Store sent email + cached attachments in local SQLite
-    let now_ms = Local::now().timestamp_millis();
     let sent_id = format!("mail-sent-{}", Uuid::new_v4());
     let db = db_mutex.lock().map_err(|_| "数据库锁异常".to_string())?;
 
@@ -1752,9 +1909,12 @@ pub fn send_email_blocking(
         } else {
             format!("祝好，{}", profile.name)
         },
+        message_id: Some(generated_msg_id.clone()),
+        in_reply_to: clean_in_reply_to,
+        references: clean_references,
     };
 
-    db.insert_email(&mail, None)?;
+    db.insert_email(&mail, Some(&generated_msg_id))?;
 
     // Harvest sent recipients & cc into directory_contacts for instant autocomplete
     let now_contact_ts = Local::now().format("%Y-%m-%d %H:%M").to_string();
@@ -3716,6 +3876,8 @@ mod compose_mime_tests {
                     content_base64: sample_png_b64(),
                 },
             ],
+            in_reply_to: None,
+            references: vec![],
         };
 
         let validated =
@@ -3740,6 +3902,7 @@ mod compose_mime_tests {
             &payload,
             &[(att, b"%PDF".to_vec())],
             &validated,
+            Some("test-msg-1@linenmail.local"),
         )
         .expect("mime build ok");
 
@@ -3785,6 +3948,102 @@ mod compose_mime_tests {
             content_base64: B64.encode(vec![0u8; MAX_SINGLE_INLINE_IMAGE_BYTES + 1]),
         }];
         assert!(prepare_validated_inline_images(html, &huge).is_err());
+    }
+
+    #[test]
+    fn writes_rfc5322_message_id_in_reply_to_and_references_headers() {
+        let payload = SendEmailPayload {
+            account_id: None,
+            recipients: vec!["bob@example.com".into()],
+            cc: String::new(),
+            subject: "Re: 项目进度对齐".into(),
+            body: "收到，下午同步。".into(),
+            body_html: None,
+            attachments: vec![],
+            inline_images: vec![],
+            in_reply_to: Some("<parent-2@example.com>".into()),
+            references: vec![
+                "<root-1@example.com>".into(),
+                "parent-2@example.com".into(),
+            ],
+        };
+        let from_mb: Mailbox = "Alice <alice@example.com>".parse().expect("valid from");
+        let msg = build_outgoing_mime_message(
+            from_mb,
+            &payload,
+            &[],
+            &[],
+            Some("reply-3.linenmail@example.com"),
+        )
+        .expect("mime build ok");
+
+        let raw_bytes = msg.formatted();
+        let raw = String::from_utf8_lossy(&raw_bytes).to_string();
+        assert!(raw.contains("Message-ID: <reply-3.linenmail@example.com>"));
+        assert!(raw.contains("In-Reply-To: <parent-2@example.com>"));
+        assert!(raw.contains("References:"));
+        assert!(raw.contains("<root-1@example.com>"));
+        assert!(raw.contains("<parent-2@example.com>"));
+
+        let parsed_reply_to = extract_raw_header_message_ids(&raw_bytes, "in-reply-to");
+        let parsed_refs = extract_raw_header_message_ids(&raw_bytes, "references");
+        assert_eq!(parsed_reply_to, vec!["parent-2@example.com".to_string()]);
+        assert_eq!(
+            parsed_refs,
+            vec![
+                "root-1@example.com".to_string(),
+                "parent-2@example.com".to_string()
+            ]
+        );
+    }
+
+    #[test]
+    fn trims_long_references_keeping_root_and_latest_nineteen() {
+        let refs: Vec<String> = (0..25)
+            .map(|i| format!("ref-{}@example.com", i))
+            .collect();
+        let (clean_reply_to, clean_refs) =
+            build_sanitized_outgoing_references(Some("ref-24@example.com"), &refs);
+        assert_eq!(clean_reply_to.as_deref(), Some("ref-24@example.com"));
+        assert_eq!(clean_refs.len(), 20);
+        assert_eq!(clean_refs[0], "ref-0@example.com");
+        assert_eq!(clean_refs[1], "ref-6@example.com");
+        assert_eq!(clean_refs[19], "ref-24@example.com");
+    }
+
+    #[test]
+    fn filters_malicious_crlf_header_injection_in_reply_headers() {
+        let payload = SendEmailPayload {
+            account_id: None,
+            recipients: vec!["bob@example.com".into()],
+            cc: String::new(),
+            subject: "Re: 安全测试".into(),
+            body: "安全边界验证".into(),
+            body_html: None,
+            attachments: vec![],
+            inline_images: vec![],
+            in_reply_to: Some("bad@example.com>\r\nBcc: attacker@evil.com".into()),
+            references: vec![
+                "good-root@example.com".into(),
+                "evil@example.com\nX-Injected: 1".into(),
+                "no-at-sign".into(),
+            ],
+        };
+        let from_mb: Mailbox = "Alice <alice@example.com>".parse().expect("valid from");
+        let msg = build_outgoing_mime_message(
+            from_mb,
+            &payload,
+            &[],
+            &[],
+            Some("safe-out@example.com"),
+        )
+        .expect("mime build ok without panic");
+
+        let raw = String::from_utf8_lossy(&msg.formatted()).to_string();
+        assert!(!raw.contains("attacker@evil.com"));
+        assert!(!raw.contains("X-Injected"));
+        assert!(!raw.contains("In-Reply-To:"));
+        assert!(raw.contains("<good-root@example.com>"));
     }
 }
 
