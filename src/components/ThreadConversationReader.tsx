@@ -16,9 +16,11 @@ import {
 } from '../utils/aiClient';
 import { formatEmailFullTime, formatEmailShortTime } from '../utils/dateFormat';
 import { EmailThreadGroup, isEmailSentBySelf } from '../utils/emailThreading';
-import { cleanMailText, getCleanEmailPreview } from '../utils/textClean';
+import { resolveDisplayEmailHeader } from '../utils/mailHeaderDisplay';
+import { getCleanEmailPreview } from '../utils/textClean';
 import { Avatar } from './Avatar';
 import { EmailBodyRenderer } from './EmailBodyRenderer';
+import { EmailHeaderMetadataLines } from './EmailHeaderDetailsPanel';
 import { HighlightText } from './HighlightText';
 
 interface ThreadConversationReaderProps {
@@ -42,6 +44,7 @@ interface ThreadConversationReaderProps {
   onShowNotice: (msg: string) => void;
   onFetchEmailHtml?: (emailId: string) => Promise<string | null>;
   onOpenAiSettings?: () => void;
+  getFolderLabel?: (mail: EmailItem) => string | null;
 }
 
 interface CardTranslationState {
@@ -73,6 +76,7 @@ export const ThreadConversationReader: React.FC<ThreadConversationReaderProps> =
   onShowNotice,
   onFetchEmailHtml,
   onOpenAiSettings,
+  getFolderLabel,
 }) => {
   const sentFolderIds = useMemo(() => {
     const set = new Set<string>(['sent']);
@@ -87,9 +91,15 @@ export const ThreadConversationReader: React.FC<ThreadConversationReaderProps> =
   const [translationsById, setTranslationsById] = useState<Record<string, CardTranslationState>>(
     {}
   );
+  const [headerDetailsById, setHeaderDetailsById] = useState<Record<string, boolean>>({});
   const latestCardRef = useRef<HTMLDivElement>(null);
   const prevCountRef = useRef<number>(thread.messages.length);
   const prevThreadIdRef = useRef<string>(thread.threadId);
+
+  // Reset per-card header details expansion when switching threads
+  useEffect(() => {
+    setHeaderDetailsById({});
+  }, [thread.threadId]);
 
   // Smoothly bring newly appended reply into view when user sends a quick reply in-thread
   useEffect(() => {
@@ -221,7 +231,18 @@ export const ThreadConversationReader: React.FC<ThreadConversationReaderProps> =
         const hasAtt = mailAttachments.length > 0;
         const trState = translationsById[msg.id];
         const showTr = Boolean(trState?.showTranslation && trState?.record);
-        const displaySender = sentBySelf ? userName || '我' : msg.sender;
+        const mailAccEmail = (msg.accountId && accountEmailById.get(msg.accountId)) || userEmail;
+        const folderLabel =
+          getFolderLabel?.(msg) || (sentBySelf ? '已发送' : '收件箱');
+        const resolvedHeader = resolveDisplayEmailHeader(msg, {
+          ownEmailsLower,
+          userName,
+          fallbackMailboxEmail: mailAccEmail,
+          isSentFolder: sentBySelf,
+          folderLabel,
+        });
+        const displaySender = resolvedHeader.fromName;
+        const fullTimeLabel = formatEmailFullTime(msg.timestampMs, msg.fullTime);
 
         if (!isExpanded) {
           return (
@@ -237,7 +258,7 @@ export const ThreadConversationReader: React.FC<ThreadConversationReaderProps> =
                 <span className="font-title text-title-sm text-light-on-surface truncate shrink-0 max-w-[140px] sm:max-w-[180px]">
                   <HighlightText text={displaySender} terms={searchTerms} />
                 </span>
-                {sentBySelf && (
+                {resolvedHeader.isSentByMe && (
                   <span className="px-1.5 py-0.5 rounded bg-light-primary/10 text-light-primary font-label text-[10px] leading-none shrink-0">
                     我发出
                   </span>
@@ -277,13 +298,6 @@ export const ThreadConversationReader: React.FC<ThreadConversationReaderProps> =
           );
         }
 
-        const mailAccEmail = (msg.accountId && accountEmailById.get(msg.accountId)) || userEmail;
-        const recipientLine = sentBySelf
-          ? `发送至 ${cleanMailText(msg.recipient || msg.email)}`
-          : minimalReading
-          ? `发送至 我`
-          : `发送至 ${cleanMailText(msg.recipient || `${userName} <${mailAccEmail}>`)}`;
-
         return (
           <article
             key={msg.id}
@@ -311,27 +325,18 @@ export const ThreadConversationReader: React.FC<ThreadConversationReaderProps> =
             >
               <div className="flex items-start gap-3 min-w-0 flex-1">
                 <Avatar src={msg.avatarImg} initials={msg.initials} alt={displaySender} />
-                <div className="flex flex-col min-w-0 flex-1">
-                  <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 min-w-0">
-                    <span className="font-title text-title-md text-light-on-surface truncate">
-                      <HighlightText text={displaySender} terms={searchTerms} />
-                    </span>
-                    {sentBySelf && (
-                      <span className="px-1.5 py-0.5 rounded bg-light-primary/10 text-light-primary font-label text-[10px] leading-none shrink-0">
-                        我发出
-                      </span>
-                    )}
-                    {!sentBySelf && msg.email && (
-                      <span className="font-body text-body-sm text-light-on-surface-variant truncate">
-                        &lt;<HighlightText text={msg.email} terms={searchTerms} />&gt;
-                      </span>
-                    )}
-                  </div>
-                  <span className="font-body text-body-sm text-light-on-surface-variant truncate">
-                    {recipientLine}
-                    {msg.cc && !minimalReading ? ` · 抄送 ${cleanMailText(msg.cc)}` : ''}
-                  </span>
-                </div>
+                <EmailHeaderMetadataLines
+                  header={resolvedHeader}
+                  fullTimeLabel={fullTimeLabel}
+                  minimalReading={minimalReading}
+                  expanded={Boolean(headerDetailsById[msg.id])}
+                  onToggleExpanded={(e) => {
+                    e.stopPropagation();
+                    setHeaderDetailsById((prev) => ({ ...prev, [msg.id]: !prev[msg.id] }));
+                  }}
+                  searchTerms={searchTerms}
+                  showSelfBadge={true}
+                />
               </div>
 
               <div
@@ -339,7 +344,7 @@ export const ThreadConversationReader: React.FC<ThreadConversationReaderProps> =
                 onClick={(e) => e.stopPropagation()}
               >
                 <time className="font-mono text-mono-sm text-light-on-surface-variant tabular-nums mr-1">
-                  {formatEmailFullTime(msg.timestampMs, msg.fullTime)}
+                  {fullTimeLabel}
                 </time>
 
                 <button

@@ -2,6 +2,7 @@ import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { AccountSwitcher } from '../components/AccountSwitcher';
 import { Avatar } from '../components/Avatar';
 import { EmailBodyRenderer } from '../components/EmailBodyRenderer';
+import { EmailHeaderMetadataLines } from '../components/EmailHeaderDetailsPanel';
 import { HighlightText } from '../components/HighlightText';
 import { MailFolderStrip } from '../components/MailFolderStrip';
 import { ThreadConversationReader } from '../components/ThreadConversationReader';
@@ -29,6 +30,7 @@ import {
   buildReplyThreadHeaders,
   EmailThreadGroup,
 } from '../utils/emailThreading';
+import { resolveDisplayEmailHeader } from '../utils/mailHeaderDisplay';
 import { useMobileBackHandler } from '../utils/mobileBackHandler';
 import {
   detectDefaultTargetLang,
@@ -308,6 +310,7 @@ export const MainInboxView: React.FC<MainInboxViewProps> = ({
   const [replyToast, setReplyToast] = useState<string | null>(null);
   const [readerNotice, setReaderNotice] = useState<string | null>(null);
   const [tagPickerOpen, setTagPickerOpen] = useState(false);
+  const [headerDetailsExpanded, setHeaderDetailsExpanded] = useState(false);
 
   const [translating, setTranslating] = useState(false);
   const [showTranslation, setShowTranslation] = useState(false);
@@ -653,6 +656,7 @@ export const MainInboxView: React.FC<MainInboxViewProps> = ({
     }
     setReplyRecipientVisible(true);
     setTagPickerOpen(false);
+    setHeaderDetailsExpanded(false);
     if (quickReplyRef.current) {
       quickReplyRef.current.style.height = 'auto';
       quickReplyRef.current.style.overflowY = 'hidden';
@@ -838,6 +842,30 @@ export const MainInboxView: React.FC<MainInboxViewProps> = ({
     }
     return map;
   }, [accounts]);
+
+  const resolveHeaderForMail = useCallback(
+    (mail: EmailItem) => {
+      const mailAcc = mail.accountId ? accountById.get(mail.accountId) : null;
+      const fallbackMailboxEmail = mailAcc?.email || userEmail;
+      const folderLabel = getEmailFolderBadgeLabel(mail) || currentFolderTitle;
+      return resolveDisplayEmailHeader(mail, {
+        ownEmailsLower,
+        userName,
+        fallbackMailboxEmail,
+        isSentFolder: isMailInSentFolder(mail),
+        folderLabel,
+      });
+    },
+    [
+      accountById,
+      userEmail,
+      userName,
+      ownEmailsLower,
+      isMailInSentFolder,
+      getEmailFolderBadgeLabel,
+      currentFolderTitle,
+    ]
+  );
 
   const emailThreads = useMemo<EmailThreadGroup[]>(() => {
     if (!threadingActive) return [];
@@ -2047,7 +2075,8 @@ export const MainInboxView: React.FC<MainInboxViewProps> = ({
               const rowHasAtt = isMulti
                 ? thread.hasAttachment
                 : Boolean(item.attachment || (item.attachments && item.attachments.length > 0));
-              const rowTitle = isMulti ? thread.participantSummary : item.sender;
+              const itemHeader = resolveHeaderForMail(item);
+              const rowTitle = isMulti ? thread.participantSummary : itemHeader.listDisplaySender;
               const rowSubject = isMulti ? thread.subject : cleanMailText(item.subject);
               const rowTimeMs = isMulti ? latest.timestampMs : item.timestampMs;
               const rowTimeFallback = isMulti ? latest.time : item.time;
@@ -2407,7 +2436,11 @@ export const MainInboxView: React.FC<MainInboxViewProps> = ({
                         : 'hover:bg-light-surface-container-low active:bg-light-surface-container-low'
                     }`}
                   >
-                  <Avatar src={item.avatarImg} initials={item.initials} alt={item.sender} />
+                  <Avatar
+                    src={item.avatarImg}
+                    initials={item.initials}
+                    alt={resolveHeaderForMail(item).listDisplaySender}
+                  />
                   <div className="flex-1 min-w-0 flex flex-col gap-0.5 md:gap-gutter-xs">
                     <div className="flex items-center justify-between gap-gutter-sm">
                       <div className="flex items-center gap-gutter-xs min-w-0">
@@ -2422,7 +2455,10 @@ export const MainInboxView: React.FC<MainInboxViewProps> = ({
                             item.unread ? 'font-semibold' : ''
                           }`}
                         >
-                          <HighlightText text={item.sender} terms={searchTerms} />
+                          <HighlightText
+                            text={resolveHeaderForMail(item).listDisplaySender}
+                            terms={searchTerms}
+                          />
                         </span>
                         {crossFolderLabel && (
                           <span className="px-1.5 py-0.5 rounded bg-light-surface-container-high text-light-on-surface-variant font-label text-[10px] leading-none shrink-0">
@@ -3101,45 +3137,37 @@ export const MainInboxView: React.FC<MainInboxViewProps> = ({
                   />
                 </h2>
 
-                {/* Sender Metadata */}
-                <div className="flex flex-wrap items-center justify-between gap-2 md:gap-gutter-md">
-                  <div className="flex items-center gap-gutter-sm md:gap-gutter-md min-w-0">
-                    <Avatar
-                      src={activeMail.avatarImg}
-                      initials={activeMail.initials}
-                      alt={activeMail.sender}
-                    />
-                    <div className="flex flex-col min-w-0">
-                      <div className="flex flex-wrap items-center gap-x-gutter-sm gap-y-0.5 min-w-0">
-                        <span className="font-title text-title-md text-light-on-surface truncate">
-                          <HighlightText text={activeMail.sender} terms={searchTerms} />
-                        </span>
-                        <span className="font-body text-body-sm text-light-on-surface-variant truncate">
-                          &lt;<HighlightText text={activeMail.email} terms={searchTerms} />&gt;
-                        </span>
+                {/* Sender / To / CC Metadata */}
+                {(() => {
+                  const activeHeader = resolveHeaderForMail(activeMail);
+                  const fullTimeLabel = formatEmailFullTime(
+                    activeMail.timestampMs,
+                    activeMail.fullTime
+                  );
+                  return (
+                    <div className="flex flex-wrap items-start justify-between gap-2 md:gap-gutter-md min-w-0">
+                      <div className="flex items-start gap-gutter-sm md:gap-gutter-md min-w-0 flex-1">
+                        <Avatar
+                          src={activeMail.avatarImg}
+                          initials={activeMail.initials}
+                          alt={activeHeader.fromName}
+                        />
+                        <EmailHeaderMetadataLines
+                          header={activeHeader}
+                          fullTimeLabel={fullTimeLabel}
+                          minimalReading={minimalReading}
+                          expanded={headerDetailsExpanded}
+                          onToggleExpanded={() => setHeaderDetailsExpanded((v) => !v)}
+                          searchTerms={searchTerms}
+                        />
                       </div>
-                      <span className="font-body text-body-sm text-light-on-surface-variant truncate">
-                        {(() => {
-                          const mailAcc = activeMail.accountId
-                            ? accountById.get(activeMail.accountId)
-                            : null;
-                          const mailboxEmail = mailAcc?.email || userEmail;
-                          const resolvedFolderLabel =
-                            getEmailFolderBadgeLabel(activeMail) || currentFolderTitle;
-                          return minimalReading
-                            ? accounts.length > 1
-                              ? `发送至 ${mailboxEmail} · ${resolvedFolderLabel}`
-                              : `发送至 我 · ${resolvedFolderLabel}`
-                            : `发送至 ${userName} <${mailboxEmail}> · ${resolvedFolderLabel} · TLS 已加密`;
-                        })()}
-                      </span>
-                    </div>
-                  </div>
 
-                  <time className="font-mono text-mono-sm text-light-on-surface-variant tabular-nums shrink-0">
-                    {formatEmailFullTime(activeMail.timestampMs, activeMail.fullTime)}
-                  </time>
-                </div>
+                      <time className="font-mono text-mono-sm text-light-on-surface-variant tabular-nums shrink-0 pt-0.5">
+                        {fullTimeLabel}
+                      </time>
+                    </div>
+                  );
+                })()}
               </>
             )}
 
@@ -3243,6 +3271,7 @@ export const MainInboxView: React.FC<MainInboxViewProps> = ({
                   onShowNotice={showNotice}
                   onFetchEmailHtml={onFetchEmailHtml}
                   onOpenAiSettings={onOpenAiSettings}
+                  getFolderLabel={getEmailFolderBadgeLabel}
                 />
               ) : (
                 <>
