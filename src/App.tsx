@@ -124,7 +124,11 @@ function loadInitialWorkspaceState(): { state: PersistedState; hasSavedWebState:
 
 type DevDemoViewMode = 'inbox' | 'compose' | 'settings' | 'toast-showcase';
 
-function getDevDemoParams(): { view: DevDemoViewMode; section: string | null } | null {
+function getDevDemoParams(): {
+  view: DevDemoViewMode;
+  section: string | null;
+  mobileDetail: boolean;
+} | null {
   if (!import.meta.env.DEV || mailService.isDesktop()) return null;
   if (typeof window === 'undefined') return null;
   const params = new URLSearchParams(window.location.search);
@@ -136,7 +140,8 @@ function getDevDemoParams(): { view: DevDemoViewMode; section: string | null } |
     view === 'toast-showcase'
   ) {
     const rawSection = params.get('section')?.trim() || null;
-    return { view, section: rawSection };
+    const mobileDetail = params.get('mobileDetail') === '1';
+    return { view, section: rawSection, mobileDetail };
   }
   return null;
 }
@@ -490,7 +495,7 @@ export default function App() {
         if (devDemoParams?.view === 'inbox') {
           setActiveRoute('inbox');
           setActiveFolder('inbox');
-          setMobileDetailOpen(false);
+          setMobileDetailOpen(Boolean(devDemoParams.mobileDetail));
         } else if (devDemoParams?.view === 'compose') {
           setComposePrefill(DEMO_COMPOSE_PREFILL);
           setActiveRoute('compose');

@@ -165,8 +165,18 @@ export function isTauriRuntime(): boolean {
   );
 }
 
+function isDevMobileDemoPreview(): boolean {
+  if (!import.meta.env.DEV || typeof window === 'undefined') return false;
+  try {
+    const params = new URLSearchParams(window.location.search);
+    return Boolean(params.get('demoView')) && params.get('demoPlatform') === 'mobile';
+  } catch {
+    return false;
+  }
+}
+
 export function isMobileNativeRuntime(): boolean {
-  return isTauriRuntime() && isMobileUserAgent();
+  return (isTauriRuntime() && isMobileUserAgent()) || isDevMobileDemoPreview();
 }
 
 export function formatBytes(bytes: number): string {

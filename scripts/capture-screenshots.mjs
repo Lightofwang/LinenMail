@@ -23,7 +23,8 @@ const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const ROOT_DIR = path.resolve(__dirname, '..');
 const OUT_DIR = path.join(ROOT_DIR, 'docs', 'screenshots');
 const PORT = Number(process.env.SCREENSHOT_PORT || 4173);
-const BASE_URL = `http://127.0.0.1:${PORT}`;
+const EXTERNAL_BASE_URL = (process.env.SCREENSHOT_BASE_URL || '').trim().replace(/\/+$/, '');
+const BASE_URL = EXTERNAL_BASE_URL || `http://127.0.0.1:${PORT}`;
 
 const SHOT_SPECS = [
   {
@@ -31,27 +32,27 @@ const SHOT_SPECS = [
     path: '/?demoView=inbox',
     width: 1280,
     height: 800,
-    deviceScaleFactor: 1,
+    deviceScaleFactor: 2,
     isMobile: false,
     waitSelector: 'main',
-    description: '三栏桌面主界面（收件箱列表 + 暖纸张阅读栏 + 侧边栏）',
+    description: '三栏桌面主界面（收件箱列表 + 暖纸张阅读栏 + 侧边栏 + AI 助手菜单）',
   },
   {
     name: 'desktop-compose-ai.png',
     path: '/?demoView=compose',
     width: 1280,
     height: 800,
-    deviceScaleFactor: 1,
+    deviceScaleFactor: 2,
     isMobile: false,
     waitSelector: 'textarea',
-    description: '写信编辑与 AI 润色/翻译助手',
+    description: '写信编辑与 AI 润色助手',
   },
   {
     name: 'desktop-toast-styles.png',
     path: '/?demoView=toast-showcase',
     width: 1280,
     height: 800,
-    deviceScaleFactor: 1,
+    deviceScaleFactor: 2,
     isMobile: false,
     waitSelector: '[data-testid="demo-toast-showcase"]',
     description: 'Windows 右下角 4 款新邮件弹窗样式',
@@ -61,20 +62,40 @@ const SHOT_SPECS = [
     path: '/?demoView=settings&section=filters-section',
     width: 1280,
     height: 800,
-    deviceScaleFactor: 1,
+    deviceScaleFactor: 2,
     isMobile: false,
     waitSelector: '#filters-section',
-    description: '系统设置工作台（自动过滤规则、标签、AI 模型与更新）',
+    description: '系统设置工作台（5 项精简导航、过滤与拦截分栏、AI 与偏好同步）',
   },
   {
     name: 'mobile-inbox.png',
-    path: '/?demoView=inbox',
+    path: '/?demoView=inbox&demoPlatform=mobile',
     width: 390,
     height: 844,
     deviceScaleFactor: 2,
     isMobile: true,
     waitSelector: 'main',
-    description: '移动端 / Android 响应式收件箱界面（390×844）',
+    description: '移动端 / Android 收件箱列表（单行极简顶栏 + 悬浮写信按钮 + 底部导航）',
+  },
+  {
+    name: 'mobile-detail.png',
+    path: '/?demoView=inbox&mobileDetail=1&demoPlatform=mobile',
+    width: 390,
+    height: 844,
+    deviceScaleFactor: 2,
+    isMobile: true,
+    waitSelector: 'article',
+    description: '移动端 / Android 邮件阅读页（暖纸张正文 + 简洁邮件头 + 底部快捷回复）',
+  },
+  {
+    name: 'mobile-compose.png',
+    path: '/?demoView=compose&demoPlatform=mobile',
+    width: 390,
+    height: 844,
+    deviceScaleFactor: 2,
+    isMobile: true,
+    waitSelector: 'textarea',
+    description: '移动端 / Android 撰写新邮件与 AI 润色页',
   },
 ];
 
@@ -247,35 +268,41 @@ async function main() {
 
   fs.mkdirSync(OUT_DIR, { recursive: true });
 
-  console.log(`[capture-screenshots] 启动临时 Vite 开发服务器 (${BASE_URL})...`);
-  const viteJsEntry = path.join(ROOT_DIR, 'node_modules', 'vite', 'bin', 'vite.js');
-  const hasLocalViteJs = fs.existsSync(viteJsEntry);
-  const viteCmd = hasLocalViteJs ? process.execPath : 'npx';
-  const viteArgs = hasLocalViteJs
-    ? [viteJsEntry, '--port', String(PORT), '--strictPort', '--host', '127.0.0.1', '--bypass-lock']
-    : ['vite', '--port', String(PORT), '--strictPort', '--host', '127.0.0.1', '--bypass-lock'];
-
-  const viteProc = spawn(viteCmd, viteArgs, {
-    cwd: ROOT_DIR,
-    stdio: ['ignore', 'pipe', 'pipe'],
-    shell: !hasLocalViteJs && process.platform === 'win32',
-    env: { ...process.env, BROWSER: 'none' },
-  });
-
+  let viteProc = null;
   let viteStderr = '';
   let viteSpawnError = null;
   let viteEarlyExitCode = null;
-  viteProc.on('error', (err) => {
-    viteSpawnError = err;
-  });
-  viteProc.on('exit', (code) => {
-    if (code !== null && code !== 0) {
-      viteEarlyExitCode = code;
-    }
-  });
-  viteProc.stderr?.on('data', (chunk) => {
-    viteStderr += chunk.toString();
-  });
+
+  if (EXTERNAL_BASE_URL) {
+    console.log(`[capture-screenshots] 使用已有开发服务器 (${BASE_URL})...`);
+  } else {
+    console.log(`[capture-screenshots] 启动临时 Vite 开发服务器 (${BASE_URL})...`);
+    const viteJsEntry = path.join(ROOT_DIR, 'node_modules', 'vite', 'bin', 'vite.js');
+    const hasLocalViteJs = fs.existsSync(viteJsEntry);
+    const viteCmd = hasLocalViteJs ? process.execPath : 'npx';
+    const viteArgs = hasLocalViteJs
+      ? [viteJsEntry, '--port', String(PORT), '--strictPort', '--host', '127.0.0.1', '--bypass-lock']
+      : ['vite', '--port', String(PORT), '--strictPort', '--host', '127.0.0.1', '--bypass-lock'];
+
+    viteProc = spawn(viteCmd, viteArgs, {
+      cwd: ROOT_DIR,
+      stdio: ['ignore', 'pipe', 'pipe'],
+      shell: !hasLocalViteJs && process.platform === 'win32',
+      env: { ...process.env, BROWSER: 'none' },
+    });
+
+    viteProc.on('error', (err) => {
+      viteSpawnError = err;
+    });
+    viteProc.on('exit', (code) => {
+      if (code !== null && code !== 0) {
+        viteEarlyExitCode = code;
+      }
+    });
+    viteProc.stderr?.on('data', (chunk) => {
+      viteStderr += chunk.toString();
+    });
+  }
 
   try {
     await waitForServer(BASE_URL, {
@@ -291,8 +318,8 @@ async function main() {
     });
     console.log(
       pw
-        ? `[capture-screenshots] 使用 Playwright (${pw.source}) 截取 5 张真实界面图...`
-        : `[capture-screenshots] 使用系统浏览器 (${systemChrome}) 截取 5 张真实界面图...`
+        ? `[capture-screenshots] 使用 Playwright (${pw.source}) 截取 ${SHOT_SPECS.length} 张真实界面图...`
+        : `[capture-screenshots] 使用系统浏览器 (${systemChrome}) 截取 ${SHOT_SPECS.length} 张真实界面图...`
     );
 
     if (pw) {
@@ -309,7 +336,7 @@ async function main() {
     }
     process.exitCode = 1;
   } finally {
-    if (!viteProc.killed) {
+    if (viteProc && !viteProc.killed) {
       viteProc.kill('SIGTERM');
       await sleep(300);
       if (!viteProc.killed) {

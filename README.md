@@ -8,10 +8,12 @@
 
 ## 📸 界面预览（Screenshots）
 
+### 🖥️ 桌面端界面（Windows / macOS）
+
 <p align="center">
   <img src="./docs/screenshots/desktop-inbox.png" alt="素笺 LinenMail 三栏桌面主界面" width="100%" />
   <br />
-  <sub><b>桌面端三栏主界面</b> — 暖纸张质感阅读栏、多账户收件箱列表、标签筛选与快捷回复</sub>
+  <sub><b>桌面端三栏主界面</b> — 暖纸张质感阅读栏、会话串切换、统一「AI 助手」提炼/翻译入口与简洁快捷回复</sub>
 </p>
 
 <table>
@@ -19,24 +21,40 @@
     <td width="50%" align="center" valign="top">
       <img src="./docs/screenshots/desktop-compose-ai.png" alt="写信编辑与 AI 润色助手" width="100%" />
       <br />
-      <sub><b>写信编辑与 AI 润色助手</b> — 收件人芯片、多附件管理、落款签名与一键 AI 美化</sub>
+      <sub><b>写信编辑与 AI 润色助手</b> — 收件人芯片、多附件管理、落款签名、定时发送与一键 AI 美化</sub>
     </td>
     <td width="50%" align="center" valign="top">
-      <img src="./docs/screenshots/desktop-toast-styles.png" alt="Windows 右下角 4 款新邮件弹窗样式" width="100%" />
+      <img src="./docs/screenshots/desktop-settings.png" alt="精简系统设置工作台" width="100%" />
       <br />
-      <sub><b>Windows 右下角新邮件弹窗</b> — 素笺信封、急件封条、朱印请柬、极简微笺 4 款纸感样式</sub>
+      <sub><b>系统设置工作台</b> — 精简 5 项左侧导航、过滤规则与发件人黑名单分栏、AI 模型与偏好/通知统一管理</sub>
     </td>
   </tr>
+</table>
+
+<p align="center">
+  <img src="./docs/screenshots/desktop-toast-styles.png" alt="Windows 右下角 4 款新邮件弹窗样式" width="84%" />
+  <br />
+  <sub><b>Windows 右下角新邮件弹窗</b> — 素笺信封、急件封条、朱印请柬、极简微笺 4 款纸感样式与过滤规则三态联动</sub>
+</p>
+
+### 📱 移动端界面（Android）
+
+<table>
   <tr>
-    <td width="50%" align="center" valign="top">
-      <img src="./docs/screenshots/desktop-settings.png" alt="系统设置工作台" width="100%" />
+    <td width="33.3%" align="center" valign="top">
+      <img src="./docs/screenshots/mobile-inbox.png" alt="Android 移动端收件箱列表" width="250" />
       <br />
-      <sub><b>系统设置工作台</b> — 自动过滤规则三态提醒、自定义标签配色、AI 模型与软件更新</sub>
+      <sub><b>收件箱列表</b> — 单行极简顶栏、快捷筛选、悬浮写信按钮与底部导航</sub>
     </td>
-    <td width="50%" align="center" valign="top">
-      <img src="./docs/screenshots/mobile-inbox.png" alt="Android 移动端响应式收件箱界面" width="230" />
+    <td width="33.3%" align="center" valign="top">
+      <img src="./docs/screenshots/mobile-detail.png" alt="Android 移动端邮件阅读页" width="250" />
       <br />
-      <sub><b>移动端 / Android 响应式界面</b> — 390×844 窄屏手势布局与底部导航栏</sub>
+      <sub><b>邮件阅读页</b> — 暖纸张正文排版、简洁收发头、附件卡片与底部快捷回复</sub>
+    </td>
+    <td width="33.3%" align="center" valign="top">
+      <img src="./docs/screenshots/mobile-compose.png" alt="Android 移动端写信与 AI 润色" width="250" />
+      <br />
+      <sub><b>写信与 AI 润色</b> — 触控友好收件人芯片、多附件、定时发送与一键美化</sub>
     </td>
   </tr>
 </table>
