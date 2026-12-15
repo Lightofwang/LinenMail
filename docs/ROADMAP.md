@@ -1956,3 +1956,88 @@ LinenMail 当前存在 **Windows NSIS 安装版**、**Windows 便携版 (`portab
 
 ### 6. 给施工 AI 的可直接复制指令
 > 请严格参照本规格书及仓库根目录 `GEMINI.md` 施工，完整 Prompt 见本次架构师对话输出《AI Studio 施工专用 Prompt》。
+
+
+---
+
+## Bug 修复规格书：修复已发送邮件收发件人展示歧义并补齐抄送（CC）与完整信头展示 (Email Header Sender/To/CC Display Fix Spec)
+
+> **制定日期**：2026-12-15
+> **架构基线**：`a2dbc9a`（v1.1.4+）
+> **用户反馈问题**：在「已发送」查看自己发出的邮件时，阅读页头部存在严重歧义与信息缺失：
+> 1. 第一行发件人显示为 `我 → lin.chenxi@atelier.cn <lin.chenxi@atelier.cn>`（把发件人与收件人混写，且邮箱重复展示）；
+> 2. 第二行硬编码显示 `发送至 zhou@linenmail.cn · 已发送`（`zhou@linenmail.cn` 实为发件人自己，完全颠倒了收发关系！）；
+> 3. 发信时填写的**抄送（CC）人**（如 `su...@...`）已存入 `mail.cc`，但阅读页头部完全未渲染，用户看不到任何抄送信息。
+
+---
+
+### 1. 根因定位
+
+- **根因 1**：`src/views/MainInboxView.tsx:2641-2663` 阅读页邮件头未区分「我发出的邮件」与「收到的邮件」，也未读取真实的 `activeMail.recipient` 与 `activeMail.cc`，而是无脑渲染 `activeMail.sender <activeMail.email>` + 硬编码 `发送至 ${mailboxEmail}`。
+- **根因 2**：本地发信入库（`src/App.tsx:1386`、`src-tauri/src/mail_protocol.rs:1718`）为了列表展示把 `sender` 拼成了 `我 → xxx`、`email` 存成了首收件人，而 IMAP 同步回来的「已发送」邮件 `sender`/`email` 则是发件人自己——前端阅读页未做统一语义归一化。
+- **根因 3**：无论「极简阅读模式（`minimalReading`）」开启与否，阅读页均未渲染 `mail.cc` 抄送行，也缺乏可点击展开的完整信头详情面板。
+
+---
+
+### 2. 统一信头解析与渲染设计（纯前端改造，兼容单封与会话串！）
+
+#### 2.1 统一纯函数 `resolveDisplayEmailHeader`（置于 `src/utils/mailHeaderDisplay.ts` 或 `MainInboxView.tsx` 顶部复用）
+给定 `(mail: EmailItem, ctx: { ownEmailsLower: Set<string>; userName: string; fallbackMailboxEmail: string; isSentFolder: boolean; folderLabel: string })`，精准输出无歧义信头：
+- **判断 `isSentByMe`**：`ctx.isSentFolder || mail.sender.trim().startsWith('我 → ')`；
+- **当 `isSentByMe === true`（我发出的邮件，同时兼容“本地刚发送入库”与“IMAP 同步已发送”）**：
+  - `fromName`：若 `mail.email` 属于自己邮箱且 `!mail.sender.startsWith('我 → ')` 则用 `cleanMailText(mail.sender)`，否则用 `ctx.userName || '我'`；
+  - `fromEmail`：若 `mail.email` 属于自己邮箱则用 `mail.email`，否则用该邮件所属账户邮箱 `ctx.fallbackMailboxEmail`；
+  - `toDisplay`：优先取 `cleanMailText(mail.recipient || '')`；若为空且 `!isOwnEmail(mail.email)` 则回退 `mail.email`；
+  - `ccDisplay`：`cleanMailText(mail.cc || '')`；
+  - `ccList`：按逗号/分号拆分为数组用于计数与展示；
+  - `toList`：按逗号/分号拆分为数组用于计数与展示。
+- **当 `isSentByMe === false`（别人发来的邮件）**：
+  - `fromName`：`cleanMailText(mail.sender)`；
+  - `fromEmail`：`mail.email`（渲染时若 `fromName.toLowerCase() === fromEmail.toLowerCase()` 则不重复渲染 `<fromEmail>`！）；
+  - `toDisplay`：优先取 `cleanMailText(mail.recipient || '')`，为空则回退 `ctx.fallbackMailboxEmail`；
+  - `ccDisplay`：`cleanMailText(mail.cc || '')`。
+
+#### 2.2 阅读页头部 UI 规范（单封阅读页 + 会话串展开卡片均复用！）
+1. **第一行（真实发件人 From）**：
+   - 发出的邮件显示：`周明远 <zhou@linenmail.cn>`（不再出现 `我 → xxx <xxx>` 重复歧义！）；
+   - 收到的邮件显示：`林晨曦 <lin.chenxi@atelier.cn>`（若发件人名称与邮箱相同则仅显示一次）。
+2. **第二行（真实收件人 To + 抄送概览 + 展开按钮）**：
+   - 明确显示 **`发送至 {toDisplay}`**（例如已发送邮件清晰显示 `发送至 lin.chenxi@atelier.cn`，再也不会误显示发给自己！）；
+   - 末尾附轻灰文件夹标（如 `· 已发送` / `· 收件箱`）；
+   - **抄送（CC）可见性硬要求**：
+     - **常规模式（`!minimalReading`）**：只要 `ccDisplay` 非空，紧接着独立渲染一行清晰可读的 **`抄送：{ccDisplay}`**（支持搜索 `<HighlightText>` 高亮，自动换行不截断）；
+     - **极简阅读模式（`minimalReading === true`）**：保持单行紧凑但**绝不彻底吞掉抄送**——在「发送至 ...」行末展示一枚可点击的紧凑徽章（如 `· 抄送 {ccList.length} 人 ⌄`，仅有 1 位抄送人时可直接显示 `· 抄送 {首个抄送人} ⌄`），点击即可展开完整信头详情！
+3. **可展开的完整信头详情面板（`headerDetailsExpanded`）**：
+   - 当存在抄送（`ccList.length > 0`）、多位收件人（`toList.length > 1`）或处于极简模式时，在「发送至」行提供轻量展开/收起按钮（`详情 ⌄` / `收起 ⌃`）；
+   - 展开后以素笺极简无边框浅暖底卡片（`rounded-lg bg-light-surface-container-low/75 px-3 py-2`）按行对齐列出：
+     - **发件人**：`{fromName} <{fromEmail}>`
+     - **收件人**：完整 `toDisplay`（全部地址可见、不截断）
+     - **抄送**：完整 `ccDisplay`（若非空，全部地址可见、不截断）
+     - **时间**：完整时间
+     - **文件夹**：所属文件夹（常规模式下还可保留 `TLS 已加密` 轻标）
+   - 切换不同邮件时自动重置 `headerDetailsExpanded = false`。
+
+#### 2.3 同步对齐发信列表卡片显示（无歧义）
+- 列表卡片在「已发送」文件夹中保持清爽的 `发给：{收件人名/邮箱}` 或 `我 → {收件人}` 标识（便于在列表里一眼看出发给了谁），且不出现重复的 `<email>`；
+- 若正在/即将与「会话串阅读模式」协同渲染，会话串中每一封展开的信笺卡片头部**必须共用同一套 `resolveDisplayEmailHeader` 渲染逻辑**，确保发件人、收件人与抄送人（CC）在单封与会话串中 100% 准确统一！
+
+---
+
+### 3. QA 排雷与验收清单
+1. **本地刚发送含抄送的邮件**：发给 `lin.chenxi@atelier.cn`、抄送 `su@atelier.cn`，发完打开「已发送」查看该封邮件：
+   - 第一行显示发件人自己（如 `周明远 <zhou@linenmail.cn>`），无 `我 → ... <...>` 重复；
+   - 第二行显示 `发送至 lin.chenxi@atelier.cn · 已发送`，绝不出现 `发送至 zhou@linenmail.cn`；
+   - 抄送 `su@atelier.cn` 清晰可见（常规模式直接展示 `抄送：su@atelier.cn`，极简模式显示抄送徽章并可一键展开看完整邮箱）。
+2. **IMAP 同步回来的历史「已发送」邮件**：同样正确显示发件人为自己、发送至真实收件人、抄送清晰展示。
+3. **收到的多收件人 + 抄送邮件**：第一行显示发件人（若名称与邮箱相同不重复），第二行显示真实收件人，抄送完整可见且点击可展开全部地址。
+4. **搜索高亮与移动端适配**：在窄屏手机上长收件人/长抄送人列表优雅折行不撑破容器，不溢出横滚。
+5. **编译零报错**：`npx tsc --noEmit` 与 `npm run build` 均 0 错误。
+
+---
+
+### 4. 改动文件范围
+- `src/utils/mailHeaderDisplay.ts`（新建或内联：统一解析收/发件人、真实收件人 `To` 与抄送 `Cc` 的纯辅助函数）
+- `src/views/MainInboxView.tsx`（修复单封阅读页及会话串卡片头部的收发件人展示、补齐抄送 `CC` 展示与可展开完整信头详情卡片）
+
+### 5. 给施工 AI 的可直接复制指令
+> 请严格参照本规格书及仓库根目录 `GEMINI.md` 施工，完整 Prompt 见本次架构师对话输出《AI Studio 施工专用 Prompt》。
