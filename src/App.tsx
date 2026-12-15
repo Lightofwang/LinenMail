@@ -1981,6 +1981,8 @@ export default function App() {
           labels={computedLabels}
           llmProfiles={llmProfiles}
           systemSettings={systemSettings}
+          profile={profile}
+          onUpdateProfile={handleUpdateProfile}
           quietNightMode={profile.quietNightMode}
           initialSection={settingsInitialSection}
           onInitialSectionConsumed={() => setSettingsInitialSection(null)}

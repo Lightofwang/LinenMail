@@ -911,7 +911,14 @@ export const ComposeView: React.FC<ComposeViewProps> = ({
     };
     setSendError(null);
 
-    const delaySec = profile.undoSeconds || 5;
+    const delaySec = typeof profile.undoSeconds === 'number' ? profile.undoSeconds : 5;
+    if (delaySec <= 0) {
+      pendingPayloadRef.current = null;
+      setSentBannerInfo(null);
+      setSaveStatus('正在发送邮件...');
+      void dispatchRealSend(payload);
+      return;
+    }
     pendingPayloadRef.current = payload;
     setSentBannerInfo({
       count: finalRecipients.length,

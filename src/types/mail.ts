@@ -266,7 +266,7 @@ export interface UserProfile {
   initial: string;
   primaryEmail: string;
   signature: string;
-  undoSeconds: 5 | 10 | 30;
+  undoSeconds: number;
   minimalReading: boolean;
   enableShortcuts: boolean;
   quietNightMode: boolean;

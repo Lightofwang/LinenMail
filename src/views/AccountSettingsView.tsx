@@ -1,6 +1,5 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { ResponsiveFormSheet } from '../components/ResponsiveFormSheet';
-import { SwitchToggle } from '../components/SwitchToggle';
 import { CARDDAV_PRESETS, EMAIL_PROVIDER_PRESETS, mailService } from '../services/mailService';
 import {
   AccountConfigInput,
@@ -857,12 +856,7 @@ export const AccountSettingsView: React.FC<AccountSettingsViewProps> = ({
             {[
               { id: 'accounts-section', icon: 'alternate_email', label: '关联邮箱账户' },
               { id: 'contacts-sync-section', icon: 'contacts', label: '通讯录同步与导入' },
-              { id: 'signature-section', icon: 'draw', label: '邮件签名与发信' },
-              {
-                id: 'preferences-section',
-                icon: 'tune',
-                label: isMobileNative ? '阅读与免打扰偏好' : '阅读与快捷键偏好',
-              },
+              { id: 'signature-section', icon: 'draw', label: '默认邮件签名' },
               { id: 'security-section', icon: 'shield', label: '安全与设备管理' },
             ].map((item) => {
               const active = activeNav === item.id;
@@ -1069,23 +1063,23 @@ export const AccountSettingsView: React.FC<AccountSettingsViewProps> = ({
             )}
           </section>
 
-          {/* Section 3: Signature & Undo Send */}
+          {/* Section 3: Default Email Signature */}
           <section
             id="signature-section"
             className="bg-light-surface-container-lowest rounded-xl p-4 sm:p-gutter-xl shadow-[0_12px_36px_-8px_rgba(35,25,20,0.07)] flex flex-col gap-gutter-md scroll-mt-3 min-w-0"
           >
             <div className="flex flex-col gap-gutter-xs">
               <h2 className="font-headline text-headline-md text-light-on-surface">
-                邮件签名与发信设置
+                默认邮件签名
               </h2>
               <p className="font-body text-body-sm text-light-on-surface-variant">
-                自定义默认落款与发信后可撤回的缓冲时长。
+                自定义撰写新邮件与回复时自动附带的默认落款。
               </p>
             </div>
 
             <label className="flex flex-col gap-gutter-xs">
               <span className="font-label text-label-md text-light-on-surface-variant">
-                默认邮件签名
+                签名内容
               </span>
               <textarea
                 rows={3}
@@ -1094,133 +1088,6 @@ export const AccountSettingsView: React.FC<AccountSettingsViewProps> = ({
                 className="w-full px-gutter-md py-gutter-sm rounded-lg bg-light-surface-container-low border-0 font-body text-body-md text-light-on-surface focus:ring-1 focus:ring-light-primary focus:outline-none resize-none"
               />
             </label>
-
-            <div className="flex flex-wrap items-center justify-between gap-3 pt-gutter-xs">
-              <div className="flex flex-col min-w-0">
-                <span className="font-title text-title-md text-light-on-surface">
-                  发信撤回缓冲时间
-                </span>
-                <span className="font-body text-body-sm text-light-on-surface-variant">
-                  点击发送后预留的短暂取消窗口
-                </span>
-              </div>
-
-              <div
-                className="flex items-center gap-gutter-xs bg-light-surface-container-low p-1 rounded-full max-w-full shrink-0"
-                role="group"
-                aria-label="撤回缓冲时间"
-              >
-                {([5, 10, 30] as const).map((sec) => {
-                  const active = profile.undoSeconds === sec;
-                  return (
-                    <button
-                      key={sec}
-                      type="button"
-                      onClick={() => onUpdateProfile({ undoSeconds: sec })}
-                      className={`px-3 sm:px-gutter-md py-1.5 rounded-full font-mono text-mono-sm tabular-nums whitespace-nowrap transition-colors duration-state-change cursor-pointer ${
-                        active
-                          ? 'bg-light-surface-container-lowest text-light-on-surface shadow-sm'
-                          : 'text-light-on-surface-variant hover:text-light-on-surface'
-                      }`}
-                    >
-                      {sec} 秒
-                    </button>
-                  );
-                })}
-              </div>
-            </div>
-          </section>
-
-          {/* Section 3: Reading & Keyboard Preferences */}
-          <section
-            id="preferences-section"
-            className="bg-light-surface-container-lowest rounded-xl p-4 sm:p-gutter-xl shadow-[0_12px_36px_-8px_rgba(35,25,20,0.07)] flex flex-col gap-gutter-md scroll-mt-3 min-w-0"
-          >
-            <h2 className="font-headline text-headline-md text-light-on-surface">
-              {isMobileNative ? '阅读与免打扰偏好' : '阅读与快捷键偏好'}
-            </h2>
-
-            <div className="flex flex-col gap-gutter-md">
-              <div className="flex items-center justify-between gap-3">
-                <div className="flex flex-col min-w-0 flex-1">
-                  <span className="font-title text-title-md text-light-on-surface">极简阅读模式</span>
-                  <span className="font-body text-body-sm text-light-on-surface-variant">
-                    自动折叠冗余的抄送头信息，保持阅读卡片清爽
-                  </span>
-                </div>
-                <div className="shrink-0">
-                  <SwitchToggle
-                    checked={profile.minimalReading}
-                    onChange={(next) => onUpdateProfile({ minimalReading: next })}
-                    ariaLabel="切换极简阅读模式"
-                  />
-                </div>
-              </div>
-
-              <div className="h-px bg-light-surface-container-high" aria-hidden="true" />
-
-              <div className="flex items-center justify-between gap-3">
-                <div className="flex flex-col min-w-0 flex-1">
-                  <span className="font-title text-title-md text-light-on-surface">
-                    会话串阅读模式
-                  </span>
-                  <span className="font-body text-body-sm text-light-on-surface-variant">
-                    将同一回复往来的收件与已发送邮件归并为对话时间线，可随时切换回单封列表
-                  </span>
-                </div>
-                <div className="shrink-0">
-                  <SwitchToggle
-                    checked={Boolean(profile.conversationThreading)}
-                    onChange={(next) => onUpdateProfile({ conversationThreading: next })}
-                    ariaLabel="切换会话串阅读模式"
-                  />
-                </div>
-              </div>
-
-              {!isMobileNative && (
-                <>
-                  <div className="h-px bg-light-surface-container-high" aria-hidden="true" />
-
-                  <div className="flex items-center justify-between gap-3">
-                    <div className="flex flex-col min-w-0 flex-1">
-                      <span className="font-title text-title-md text-light-on-surface">
-                        启用单键快捷键
-                      </span>
-                      <span className="font-body text-body-sm text-light-on-surface-variant">
-                        使用 J/K 切换邮件、E 快速归档、R 立即回复、F 快捷转发
-                      </span>
-                    </div>
-                    <div className="shrink-0">
-                      <SwitchToggle
-                        checked={profile.enableShortcuts}
-                        onChange={(next) => onUpdateProfile({ enableShortcuts: next })}
-                        ariaLabel="切换单键快捷键"
-                      />
-                    </div>
-                  </div>
-                </>
-              )}
-
-              <div className="h-px bg-light-surface-container-high" aria-hidden="true" />
-
-              <div className="flex items-center justify-between gap-3">
-                <div className="flex flex-col min-w-0 flex-1">
-                  <span className="font-title text-title-md text-light-on-surface">
-                    夜间静默免打扰
-                  </span>
-                  <span className="font-body text-body-sm text-light-on-surface-variant">
-                    每日 21:00 至次日 08:00 暂停新邮件提醒
-                  </span>
-                </div>
-                <div className="shrink-0">
-                  <SwitchToggle
-                    checked={profile.quietNightMode}
-                    onChange={(next) => onUpdateProfile({ quietNightMode: next })}
-                    ariaLabel="切换夜间静默免打扰"
-                  />
-                </div>
-              </div>
-            </div>
           </section>
 
           {/* Section 4: Security & Encrypted Config Backup */}
@@ -1267,7 +1134,7 @@ export const AccountSettingsView: React.FC<AccountSettingsViewProps> = ({
                   </h3>
                 </div>
                 <p className="font-body text-body-sm text-light-on-surface-variant leading-relaxed">
-                  一键加密导出所有邮箱账号与授权码、AI 模型与 API Key、CardDAV 通讯录配置、标签、筛选规则、智能文件夹、联系人与偏好设置，跨设备（桌面端 ↔ Android）换机时可一键迁移恢复。不包含历史邮件正文与附件，恢复后同步即可自动拉取邮件。
+                  一键加密导出所有邮箱账号与授权码、AI 模型与 API Key、CardDAV 通讯录配置、标签、筛选规则、联系人与偏好设置，跨设备（桌面端 ↔ Android）换机时可一键迁移恢复。不包含历史邮件正文与附件，恢复后同步即可自动拉取邮件。
                 </p>
               </div>
 
@@ -1863,7 +1730,9 @@ export const AccountSettingsView: React.FC<AccountSettingsViewProps> = ({
                 <span>AI 模型：{exportResult.counts.llmProfilesCount} 个</span>
                 <span>自定义标签：{exportResult.counts.labelsCount} 个</span>
                 <span>筛选规则：{exportResult.counts.filterRulesCount} 条</span>
-                <span>智能文件夹：{exportResult.counts.smartFoldersCount} 个</span>
+                {exportResult.counts.smartFoldersCount > 0 && (
+                  <span>智能文件夹：{exportResult.counts.smartFoldersCount} 个</span>
+                )}
                 <span>通讯录联系人：{exportResult.counts.contactsCount} 位</span>
                 <span>CardDAV：{exportResult.counts.hasCarddav ? '已包含' : '未配置'}</span>
                 <span>
@@ -1978,7 +1847,9 @@ export const AccountSettingsView: React.FC<AccountSettingsViewProps> = ({
                 <span>AI 模型配置：{restoreSummary.llmProfilesCount} 个</span>
                 <span>自定义标签：{restoreSummary.labelsCount} 个</span>
                 <span>筛选规则：{restoreSummary.filterRulesCount} 条</span>
-                <span>智能文件夹：{restoreSummary.smartFoldersCount} 个</span>
+                {restoreSummary.smartFoldersCount > 0 && (
+                  <span>智能文件夹：{restoreSummary.smartFoldersCount} 个</span>
+                )}
                 <span>通讯录联系人：{restoreSummary.contactsCount} 位</span>
                 <span>CardDAV：{restoreSummary.hasCarddav ? '已恢复' : '未变更'}</span>
                 <span>

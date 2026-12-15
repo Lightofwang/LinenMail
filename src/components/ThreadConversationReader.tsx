@@ -36,7 +36,7 @@ interface ThreadConversationReaderProps {
   onToggleExpand: (emailId: string) => void;
   ownEmailsLower: Set<string>;
   imapFolders: ImapFolderItem[];
-  minimalReading: boolean;
+  minimalReading?: boolean;
   userName: string;
   userEmail: string;
   accountEmailById: Map<string, string>;
@@ -77,7 +77,6 @@ export const ThreadConversationReader: React.FC<ThreadConversationReaderProps> =
   onToggleExpand,
   ownEmailsLower,
   imapFolders,
-  minimalReading,
   userName,
   userEmail,
   accountEmailById,
@@ -460,7 +459,6 @@ export const ThreadConversationReader: React.FC<ThreadConversationReaderProps> =
                 <EmailHeaderMetadataLines
                   header={resolvedHeader}
                   fullTimeLabel={fullTimeLabel}
-                  minimalReading={minimalReading}
                   expanded={Boolean(headerDetailsById[msg.id])}
                   onToggleExpanded={(e) => {
                     e.stopPropagation();

@@ -21,6 +21,7 @@ import {
   UpdateCheckResult,
   UpdateDownloadResult,
   UpdateProgressEvent,
+  UserProfile,
 } from '../types/mail';
 import {
   buildPreviewToastForDefault,
@@ -46,6 +47,8 @@ interface SystemSettingsViewProps {
   labels: LabelItem[];
   llmProfiles: LlmProfile[];
   systemSettings: SystemSettingsState;
+  profile?: UserProfile;
+  onUpdateProfile?: (next: Partial<UserProfile>) => void;
   quietNightMode?: boolean;
   initialSection?: string | null;
   onInitialSectionConsumed?: () => void;
@@ -147,6 +150,8 @@ export const SystemSettingsView: React.FC<SystemSettingsViewProps> = ({
   labels,
   llmProfiles,
   systemSettings,
+  profile,
+  onUpdateProfile,
   quietNightMode = false,
   initialSection,
   onInitialSectionConsumed,
@@ -171,7 +176,18 @@ export const SystemSettingsView: React.FC<SystemSettingsViewProps> = ({
   lastUpdateCheckAt = null,
   onUpdateResultChange,
 }) => {
-  const [activeNav, setActiveNav] = useState(initialSection || 'filters-section');
+  const effectiveQuietNightMode = profile?.quietNightMode ?? quietNightMode;
+  const normalizeSectionId = (section?: string | null): string => {
+    if (!section) return 'filters-section';
+    if (section === 'blocklist-section' || section === 'forwarding-section') {
+      return 'filters-section';
+    }
+    return section;
+  };
+  const [activeNav, setActiveNav] = useState(normalizeSectionId(initialSection));
+  const [filterSubTab, setFilterSubTab] = useState<'rules' | 'blocklist'>(
+    initialSection === 'blocklist-section' ? 'blocklist' : 'rules'
+  );
   const [blockInput, setBlockInput] = useState('');
   const [clearingCache, setClearingCache] = useState(false);
 
@@ -257,9 +273,18 @@ export const SystemSettingsView: React.FC<SystemSettingsViewProps> = ({
 
   useEffect(() => {
     if (!initialSection) return;
-    setActiveNav(initialSection);
+    const targetSection =
+      initialSection === 'blocklist-section' || initialSection === 'forwarding-section'
+        ? 'filters-section'
+        : initialSection;
+    if (initialSection === 'blocklist-section') {
+      setFilterSubTab('blocklist');
+    } else if (initialSection === 'filters-section') {
+      setFilterSubTab('rules');
+    }
+    setActiveNav(targetSection);
     const frame = window.requestAnimationFrame(() => {
-      const el = document.getElementById(initialSection);
+      const el = document.getElementById(targetSection);
       if (el) {
         el.scrollIntoView({ behavior: 'smooth', block: 'start' });
       }
@@ -825,8 +850,13 @@ export const SystemSettingsView: React.FC<SystemSettingsViewProps> = ({
   };
 
   const scrollToSection = (id: string) => {
-    setActiveNav(id);
-    const el = document.getElementById(id);
+    const targetId =
+      id === 'blocklist-section' || id === 'forwarding-section' ? 'filters-section' : id;
+    if (id === 'blocklist-section') {
+      setFilterSubTab('blocklist');
+    }
+    setActiveNav(targetId);
+    const el = document.getElementById(targetId);
     if (el) el.scrollIntoView({ behavior: 'smooth', block: 'start' });
   };
 
@@ -1298,12 +1328,15 @@ export const SystemSettingsView: React.FC<SystemSettingsViewProps> = ({
             className="bg-light-surface-container-lowest/80 rounded-xl p-gutter-md flex flex-col gap-gutter-xs"
           >
             {[
-              { id: 'filters-section', icon: 'filter_alt', label: '自动过滤规则', count: activeRuleCount },
+              {
+                id: 'filters-section',
+                icon: 'filter_alt',
+                label: '过滤与拦截',
+                count: activeRuleCount + systemSettings.blocklist.length,
+              },
               { id: 'labels-section', icon: 'label', label: '个人标签', count: labels.length },
               { id: 'llm-section', icon: 'auto_awesome', label: 'AI 大模型配置' },
-              { id: 'forwarding-section', icon: 'forward_to_inbox', label: '自动转发与休假' },
-              { id: 'blocklist-section', icon: 'block', label: '发件人黑名单' },
-              { id: 'sync-section', icon: 'sync', label: '同步与本地缓存' },
+              { id: 'sync-section', icon: 'tune', label: '偏好、通知与同步' },
               {
                 id: 'about-section',
                 icon: 'system_update',
@@ -1351,7 +1384,7 @@ export const SystemSettingsView: React.FC<SystemSettingsViewProps> = ({
 
         {/* Right Settings Panels */}
         <div className="col-span-12 lg:col-span-9 min-w-0 flex flex-col gap-4 md:gap-gutter-lg">
-          {/* Section 1: Auto-Filter Rules */}
+          {/* Section 1: Auto-Filter Rules & Sender Blocklist */}
           <section
             id="filters-section"
             className="bg-light-surface-container-lowest rounded-xl p-4 sm:p-gutter-xl shadow-[0_12px_36px_-8px_rgba(35,25,20,0.07)] flex flex-col gap-gutter-md scroll-mt-3 min-w-0"
@@ -1360,55 +1393,103 @@ export const SystemSettingsView: React.FC<SystemSettingsViewProps> = ({
               <div className="flex flex-col gap-gutter-xs flex-1 min-w-0">
                 <div className="flex flex-wrap items-center gap-gutter-sm">
                   <h2 className="font-headline text-headline-md text-light-on-surface">
-                    自动过滤规则
+                    过滤与拦截
                   </h2>
                   <span className="font-mono text-mono-sm tabular-nums text-light-on-surface-variant">
-                    {activeRuleCount} / {filters.length} 条生效中
+                    {filterSubTab === 'rules'
+                      ? `${activeRuleCount} / ${filters.length} 条规则生效中`
+                      : `已拦截 ${systemSettings.blocklist.length} 项`}
                   </span>
                 </div>
                 <p className="font-body text-body-sm text-light-on-surface-variant">
-                  新邮件到达时自动按发件人、主题、正文或附件条件匹配，并自动放入指定文件夹、添加标签、标记已读、加星或静默归档；也可随时点击「立即生效」对现有邮件重新整理。
+                  {filterSubTab === 'rules'
+                    ? '新邮件到达时自动按发件人、主题、正文或附件条件匹配，并自动放入指定文件夹、添加标签、标记已读、加星或静默归档；也可随时点击「立即生效」对现有邮件重新整理。'
+                    : '来自黑名单邮箱或域名的信件将直接移入废纸篓，不触发任何通知提醒。'}
                 </p>
               </div>
 
+              {filterSubTab === 'rules' && (
+                <button
+                  type="button"
+                  onClick={() => openNewRuleModal()}
+                  className="inline-flex items-center justify-center gap-gutter-xs px-gutter-md py-gutter-sm rounded-full bg-light-primary text-light-on-primary hover:bg-light-primary-container transition-colors duration-state-change shrink-0 whitespace-nowrap self-start cursor-pointer"
+                >
+                  <span className="material-symbols-outlined text-title-md" aria-hidden="true">
+                    add
+                  </span>
+                  <span className="font-label text-label-lg">新建规则</span>
+                </button>
+              )}
+            </div>
+
+            {/* Segmented Sub-Tab Switcher: Rules vs Blocklist */}
+            <div
+              role="tablist"
+              aria-label="过滤与拦截子分类"
+              className="inline-flex items-center gap-1 bg-light-surface-container-low p-1 rounded-full self-start max-w-full"
+            >
               <button
                 type="button"
-                onClick={() => openNewRuleModal()}
-                className="inline-flex items-center justify-center gap-gutter-xs px-gutter-md py-gutter-sm rounded-full bg-light-primary text-light-on-primary hover:bg-light-primary-container transition-colors duration-state-change shrink-0 whitespace-nowrap self-start cursor-pointer"
+                role="tab"
+                aria-selected={filterSubTab === 'rules'}
+                onClick={() => setFilterSubTab('rules')}
+                className={`inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-full font-label text-label-md whitespace-nowrap transition-colors duration-state-change cursor-pointer ${
+                  filterSubTab === 'rules'
+                    ? 'bg-light-surface-container-lowest text-light-on-surface shadow-sm'
+                    : 'text-light-on-surface-variant hover:text-light-on-surface'
+                }`}
               >
-                <span className="material-symbols-outlined text-title-md" aria-hidden="true">
-                  add
+                <span>自动过滤规则</span>
+                <span className="font-mono text-mono-sm tabular-nums opacity-75">
+                  ({activeRuleCount})
                 </span>
-                <span className="font-label text-label-lg">新建规则</span>
+              </button>
+              <button
+                type="button"
+                role="tab"
+                aria-selected={filterSubTab === 'blocklist'}
+                onClick={() => setFilterSubTab('blocklist')}
+                className={`inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-full font-label text-label-md whitespace-nowrap transition-colors duration-state-change cursor-pointer ${
+                  filterSubTab === 'blocklist'
+                    ? 'bg-light-surface-container-lowest text-light-on-surface shadow-sm'
+                    : 'text-light-on-surface-variant hover:text-light-on-surface'
+                }`}
+              >
+                <span>发件人黑名单</span>
+                <span className="font-mono text-mono-sm tabular-nums opacity-75">
+                  ({systemSettings.blocklist.length})
+                </span>
               </button>
             </div>
 
-            {ruleToast && (
-              <div className="flex items-center justify-between gap-gutter-sm px-gutter-md py-gutter-xs rounded-lg bg-light-secondary-container/50 text-light-on-surface">
-                <div className="flex items-center gap-gutter-xs min-w-0">
-                  <span
-                    className="material-symbols-outlined text-title-md text-light-secondary shrink-0"
-                    aria-hidden="true"
-                  >
-                    check_circle
-                  </span>
-                  <span className="font-body text-body-sm truncate">{ruleToast}</span>
-                </div>
-                <button
-                  type="button"
-                  aria-label="关闭提示"
-                  onClick={() => setRuleToast(null)}
-                  className="w-6 h-6 rounded-full inline-flex items-center justify-center text-light-on-surface-variant hover:bg-light-surface-container cursor-pointer shrink-0"
-                >
-                  <span className="material-symbols-outlined text-body-sm" aria-hidden="true">
-                    close
-                  </span>
-                </button>
-              </div>
-            )}
+            {filterSubTab === 'rules' ? (
+              <>
+                {ruleToast && (
+                  <div className="flex items-center justify-between gap-gutter-sm px-gutter-md py-gutter-xs rounded-lg bg-light-secondary-container/50 text-light-on-surface">
+                    <div className="flex items-center gap-gutter-xs min-w-0">
+                      <span
+                        className="material-symbols-outlined text-title-md text-light-secondary shrink-0"
+                        aria-hidden="true"
+                      >
+                        check_circle
+                      </span>
+                      <span className="font-body text-body-sm truncate">{ruleToast}</span>
+                    </div>
+                    <button
+                      type="button"
+                      aria-label="关闭提示"
+                      onClick={() => setRuleToast(null)}
+                      className="w-6 h-6 rounded-full inline-flex items-center justify-center text-light-on-surface-variant hover:bg-light-surface-container cursor-pointer shrink-0"
+                    >
+                      <span className="material-symbols-outlined text-body-sm" aria-hidden="true">
+                        close
+                      </span>
+                    </button>
+                  </div>
+                )}
 
-            {filters.length === 0 ? (
-              <div className="py-8 px-gutter-lg rounded-xl bg-light-surface-container-low/60 flex flex-col items-center text-center gap-gutter-sm">
+                {filters.length === 0 ? (
+                  <div className="py-8 px-gutter-lg rounded-xl bg-light-surface-container-low/60 flex flex-col items-center text-center gap-gutter-sm">
                 <span
                   className="material-symbols-outlined text-headline-lg text-light-on-surface-variant"
                   aria-hidden="true"
@@ -1570,6 +1651,66 @@ export const SystemSettingsView: React.FC<SystemSettingsViewProps> = ({
                   </li>
                 ))}
               </ul>
+                )}
+              </>
+            ) : (
+              <div className="flex flex-col gap-gutter-md">
+                {systemSettings.blocklist.length === 0 ? (
+                  <div className="py-6 px-gutter-lg rounded-xl bg-light-surface-container-low/60 text-center">
+                    <p className="font-body text-body-sm text-light-on-surface-variant">
+                      暂无发件人黑名单，可在下方添加需要自动拦截的邮箱地址或域名。
+                    </p>
+                  </div>
+                ) : (
+                  <div className="flex flex-wrap items-center gap-gutter-xs">
+                    {systemSettings.blocklist.map((entry) => (
+                      <span
+                        key={entry}
+                        className="inline-flex items-center gap-gutter-xs pl-gutter-md pr-gutter-xs py-gutter-xs rounded-full bg-light-surface-container-low text-light-on-surface max-w-full"
+                      >
+                        <span className="font-mono text-mono-sm truncate">{entry}</span>
+                        <button
+                          type="button"
+                          aria-label={`移除拦截 ${entry}`}
+                          onClick={() =>
+                            onUpdateSystemSettings({
+                              blocklist: systemSettings.blocklist.filter((b) => b !== entry),
+                            })
+                          }
+                          className="w-5 h-5 rounded-full inline-flex items-center justify-center hover:bg-light-surface-container shrink-0 cursor-pointer"
+                        >
+                          <span className="material-symbols-outlined text-body-sm" aria-hidden="true">
+                            close
+                          </span>
+                        </button>
+                      </span>
+                    ))}
+                  </div>
+                )}
+
+                <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-gutter-sm min-w-0">
+                  <input
+                    type="text"
+                    value={blockInput}
+                    onChange={(e) => setBlockInput(e.target.value)}
+                    onKeyDown={(e) => {
+                      if (e.key === 'Enter') {
+                        e.preventDefault();
+                        handleAddBlock();
+                      }
+                    }}
+                    placeholder="输入要拦截的邮箱地址或 @域名..."
+                    className="min-w-0 flex-1 px-gutter-md py-gutter-sm rounded-lg bg-light-surface-container-low border-0 font-body text-body-md text-light-on-surface placeholder:text-light-on-surface-variant focus:ring-1 focus:ring-light-primary focus:outline-none"
+                  />
+                  <button
+                    type="button"
+                    onClick={handleAddBlock}
+                    className="px-gutter-md py-gutter-sm rounded-full bg-light-surface-container-low text-light-on-surface hover:bg-light-surface-container font-label text-label-lg transition-colors duration-state-change whitespace-nowrap shrink-0 cursor-pointer"
+                  >
+                    加入黑名单
+                  </button>
+                </div>
+              </div>
             )}
           </section>
 
@@ -1911,127 +2052,82 @@ export const SystemSettingsView: React.FC<SystemSettingsViewProps> = ({
             )}
           </section>
 
-          {/* Section 4: Auto-Forwarding & Vacation Responder */}
-          <section
-            id="forwarding-section"
-            className="bg-light-surface-container-lowest rounded-xl p-4 sm:p-gutter-xl shadow-[0_12px_36px_-8px_rgba(35,25,20,0.07)] flex flex-col gap-gutter-md scroll-mt-3 min-w-0"
-          >
-            <h2 className="font-headline text-headline-md text-light-on-surface">
-              自动转发与休假回复
-            </h2>
-
-            <div className="flex flex-col gap-gutter-md">
-              <div className="flex items-center justify-between gap-3">
-                <div className="flex flex-col min-w-0 flex-1">
-                  <span className="font-title text-title-md text-light-on-surface">
-                    开启休假自动回复
-                  </span>
-                  <span className="font-body text-body-sm text-light-on-surface-variant">
-                    不在工作状态时自动向发件人发送礼貌的回执说明
-                  </span>
-                </div>
-                <div className="shrink-0">
-                  <SwitchToggle
-                    checked={systemSettings.vacationResponder}
-                    onChange={(next) => onUpdateSystemSettings({ vacationResponder: next })}
-                    ariaLabel="切换休假自动回复"
-                  />
-                </div>
-              </div>
-
-              <div className="h-px bg-light-surface-container-high" aria-hidden="true" />
-
-              <div className="flex items-center justify-between gap-3">
-                <div className="flex flex-col min-w-0 flex-1">
-                  <span className="font-title text-title-md text-light-on-surface">
-                    自动转发邮件副本
-                  </span>
-                  <span className="font-body text-body-sm text-light-on-surface-variant break-words">
-                    将收件箱新邮件静默转发至您设置的备用归档邮箱
-                  </span>
-                </div>
-                <div className="shrink-0">
-                  <SwitchToggle
-                    checked={systemSettings.autoForward}
-                    onChange={(next) => onUpdateSystemSettings({ autoForward: next })}
-                    ariaLabel="切换自动转发邮件副本"
-                  />
-                </div>
-              </div>
-            </div>
-          </section>
-
-          {/* Section 5: Sender Blocklist */}
-          <section
-            id="blocklist-section"
-            className="bg-light-surface-container-lowest rounded-xl p-4 sm:p-gutter-xl shadow-[0_12px_36px_-8px_rgba(35,25,20,0.07)] flex flex-col gap-gutter-md scroll-mt-3 min-w-0"
-          >
-            <div className="flex flex-col gap-gutter-xs">
-              <h2 className="font-headline text-headline-md text-light-on-surface">
-                发件人黑名单
-              </h2>
-              <p className="font-body text-body-sm text-light-on-surface-variant">
-                来自以下邮箱或域名的信件将直接移入废纸篓，不触发任何通知提醒。
-              </p>
-            </div>
-
-            <div className="flex flex-wrap items-center gap-gutter-xs">
-              {systemSettings.blocklist.map((entry) => (
-                <span
-                  key={entry}
-                  className="inline-flex items-center gap-gutter-xs pl-gutter-md pr-gutter-xs py-gutter-xs rounded-full bg-light-surface-container-low text-light-on-surface max-w-full"
-                >
-                  <span className="font-mono text-mono-sm truncate">{entry}</span>
-                  <button
-                    type="button"
-                    aria-label={`移除拦截 ${entry}`}
-                    onClick={() =>
-                      onUpdateSystemSettings({
-                        blocklist: systemSettings.blocklist.filter((b) => b !== entry),
-                      })
-                    }
-                    className="w-5 h-5 rounded-full inline-flex items-center justify-center hover:bg-light-surface-container shrink-0 cursor-pointer"
-                  >
-                    <span className="material-symbols-outlined text-body-sm" aria-hidden="true">
-                      close
-                    </span>
-                  </button>
-                </span>
-              ))}
-            </div>
-
-            <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-gutter-sm min-w-0">
-              <input
-                type="text"
-                value={blockInput}
-                onChange={(e) => setBlockInput(e.target.value)}
-                onKeyDown={(e) => {
-                  if (e.key === 'Enter') {
-                    e.preventDefault();
-                    handleAddBlock();
-                  }
-                }}
-                placeholder="输入要拦截的邮箱地址或 @域名..."
-                className="min-w-0 flex-1 px-gutter-md py-gutter-sm rounded-lg bg-light-surface-container-low border-0 font-body text-body-md text-light-on-surface placeholder:text-light-on-surface-variant focus:ring-1 focus:ring-light-primary focus:outline-none"
-              />
-              <button
-                type="button"
-                onClick={handleAddBlock}
-                className="px-gutter-md py-gutter-sm rounded-full bg-light-surface-container-low text-light-on-surface hover:bg-light-surface-container font-label text-label-lg transition-colors duration-state-change whitespace-nowrap shrink-0 cursor-pointer"
-              >
-                加入黑名单
-              </button>
-            </div>
-          </section>
-
-          {/* Section 6: Sync Frequency & Local Cache */}
+          {/* Section 4: Preferences, Notifications & Sync */}
           <section
             id="sync-section"
             className="bg-light-surface-container-lowest rounded-xl p-4 sm:p-gutter-xl shadow-[0_12px_36px_-8px_rgba(35,25,20,0.07)] flex flex-col gap-gutter-md scroll-mt-3 min-w-0"
           >
             <h2 className="font-headline text-headline-md text-light-on-surface">
-              同步频率与本地缓存
+              偏好、通知与同步
             </h2>
+
+            {profile && onUpdateProfile && (
+              <>
+                <div className="flex items-center justify-between gap-3">
+                  <div className="flex flex-col min-w-0 flex-1">
+                    <span className="font-title text-title-md text-light-on-surface">
+                      会话串阅读模式
+                    </span>
+                    <span className="font-body text-body-sm text-light-on-surface-variant">
+                      将同一回复往来的收件与已发送邮件归并为对话时间线，可随时切换回单封列表
+                    </span>
+                  </div>
+                  <div className="shrink-0">
+                    <SwitchToggle
+                      checked={Boolean(profile.conversationThreading)}
+                      onChange={(next) => onUpdateProfile({ conversationThreading: next })}
+                      ariaLabel="切换会话串阅读模式"
+                    />
+                  </div>
+                </div>
+
+                {!isMobileNative && (
+                  <>
+                    <div className="h-px bg-light-surface-container-high" aria-hidden="true" />
+
+                    <div className="flex items-center justify-between gap-3">
+                      <div className="flex flex-col min-w-0 flex-1">
+                        <span className="font-title text-title-md text-light-on-surface">
+                          启用单键快捷键
+                        </span>
+                        <span className="font-body text-body-sm text-light-on-surface-variant">
+                          使用 J/K 切换邮件、E 快速归档、R 立即回复、F 快捷转发
+                        </span>
+                      </div>
+                      <div className="shrink-0">
+                        <SwitchToggle
+                          checked={profile.enableShortcuts}
+                          onChange={(next) => onUpdateProfile({ enableShortcuts: next })}
+                          ariaLabel="切换单键快捷键"
+                        />
+                      </div>
+                    </div>
+                  </>
+                )}
+
+                <div className="h-px bg-light-surface-container-high" aria-hidden="true" />
+
+                <div className="flex items-center justify-between gap-3">
+                  <div className="flex flex-col min-w-0 flex-1">
+                    <span className="font-title text-title-md text-light-on-surface">
+                      发信后允许 5 秒撤回
+                    </span>
+                    <span className="font-body text-body-sm text-light-on-surface-variant">
+                      点击发送后预留 5 秒取消窗口，关闭后将立即发出
+                    </span>
+                  </div>
+                  <div className="shrink-0">
+                    <SwitchToggle
+                      checked={(profile.undoSeconds ?? 5) > 0}
+                      onChange={(next) => onUpdateProfile({ undoSeconds: next ? 5 : 0 })}
+                      ariaLabel="切换发信后允许 5 秒撤回"
+                    />
+                  </div>
+                </div>
+
+                <div className="h-px bg-light-surface-container-high" aria-hidden="true" />
+              </>
+            )}
 
             <div className="flex flex-wrap items-center justify-between gap-3">
               <div className="flex flex-col min-w-0">
@@ -2106,7 +2202,7 @@ export const SystemSettingsView: React.FC<SystemSettingsViewProps> = ({
                   </span>
                   <span className="font-body text-body-sm text-light-on-surface-variant">
                     {isMobileNative
-                      ? '收到未读新邮件时通过手机系统通知栏提醒，可在账户设置开启夜间免打扰'
+                      ? '收到未读新邮件时通过手机系统通知栏提醒，可在下方开启夜间免打扰'
                       : '收到未读新邮件时在屏幕右下角弹出提醒（不抢占输入焦点，点击直达邮件），普通来信低调提醒，命中标签或专属规则时高亮展示'}
                   </span>
                 </div>
@@ -2119,34 +2215,41 @@ export const SystemSettingsView: React.FC<SystemSettingsViewProps> = ({
                 </div>
               </div>
 
-              {/* Layer 1: Quiet Night Mode status bar */}
-              <div className="flex flex-wrap items-center justify-between gap-2 px-3 py-2 rounded-lg bg-light-surface-container-low/75">
-                <div className="flex items-center gap-2 min-w-0">
+              {/* Layer 1: Inline Quiet Night Mode toggle */}
+              <div className="flex items-center justify-between gap-3 px-3.5 py-2.5 rounded-xl bg-light-surface-container-low/75">
+                <div className="flex items-start gap-2.5 min-w-0 flex-1">
                   <span
-                    className={`material-symbols-outlined text-body-lg shrink-0 ${
-                      quietNightMode ? 'text-light-primary' : 'text-light-on-surface-variant'
+                    className={`material-symbols-outlined text-title-md mt-0.5 shrink-0 ${
+                      effectiveQuietNightMode ? 'text-light-primary' : 'text-light-on-surface-variant'
                     }`}
                     aria-hidden="true"
                   >
-                    {quietNightMode ? 'bedtime' : 'notifications_active'}
+                    {effectiveQuietNightMode ? 'bedtime' : 'notifications_active'}
                   </span>
-                  <span className="font-body text-body-sm text-light-on-surface-variant">
-                    {quietNightMode
-                      ? isMobileNative
-                        ? '夜间静默免打扰已开启（21:00–08:00 期间暂停系统通知，仅静默收信）'
-                        : '夜间静默免打扰已开启（21:00–08:00 期间暂停桌面弹窗，仅静默收信）'
-                      : isMobileNative
-                      ? '夜间静默免打扰未开启（全时段收到新邮件均会按规则发送系统通知）'
-                      : '夜间静默免打扰未开启（全时段收到新邮件均会按规则弹出提醒）'}
-                  </span>
+                  <div className="flex flex-col min-w-0">
+                    <span className="font-label text-label-md text-light-on-surface">
+                      夜间静默免打扰（21:00–08:00）
+                    </span>
+                    <span className="font-body text-body-sm text-light-on-surface-variant">
+                      {effectiveQuietNightMode
+                        ? isMobileNative
+                          ? '已开启：每日 21:00 至次日 08:00 暂停系统通知，仅静默收信'
+                          : '已开启：每日 21:00 至次日 08:00 暂停桌面弹窗，仅静默收信'
+                        : isMobileNative
+                        ? '每日 21:00 至次日 08:00 暂停新邮件系统通知提醒'
+                        : '每日 21:00 至次日 08:00 暂停新邮件桌面弹窗提醒'}
+                    </span>
+                  </div>
                 </div>
-                <button
-                  type="button"
-                  onClick={() => onNavigate('account')}
-                  className="font-label text-label-sm text-light-primary hover:underline whitespace-nowrap shrink-0 cursor-pointer"
-                >
-                  前往账户与资料调整
-                </button>
+                {onUpdateProfile && (
+                  <div className="shrink-0">
+                    <SwitchToggle
+                      checked={effectiveQuietNightMode}
+                      onChange={(next) => onUpdateProfile({ quietNightMode: next })}
+                      ariaLabel="切换夜间静默免打扰"
+                    />
+                  </div>
+                )}
               </div>
 
               {/* Layer 2 (Desktop only): Compact Fixed Low-Key Default Toast Note */}
@@ -2181,7 +2284,10 @@ export const SystemSettingsView: React.FC<SystemSettingsViewProps> = ({
                       </button>
                       <button
                         type="button"
-                        onClick={() => scrollToSection('filters-section')}
+                        onClick={() => {
+                          setFilterSubTab('rules');
+                          scrollToSection('filters-section');
+                        }}
                         className="font-label text-label-sm text-light-primary hover:underline whitespace-nowrap cursor-pointer"
                       >
                         前往过滤规则定制 →

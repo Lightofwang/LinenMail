@@ -5,7 +5,7 @@ import { HighlightText } from './HighlightText';
 interface EmailHeaderDetailsPanelProps {
   header: ResolvedEmailHeaderDisplay;
   fullTimeLabel: string;
-  minimalReading: boolean;
+  minimalReading?: boolean;
   expanded: boolean;
   onToggleExpanded: (e: React.MouseEvent) => void;
   searchTerms?: string[];
@@ -15,21 +15,19 @@ interface EmailHeaderDetailsPanelProps {
 export const EmailHeaderMetadataLines: React.FC<EmailHeaderDetailsPanelProps> = ({
   header,
   fullTimeLabel,
-  minimalReading,
   expanded,
   onToggleExpanded,
   searchTerms = [],
   showSelfBadge = false,
 }) => {
-  const canToggleDetails =
-    header.ccList.length > 0 || header.toList.length > 1 || minimalReading;
-
   const compactToDisplay =
-    minimalReading && header.toList.length > 1
+    header.toList.length > 1
       ? `${header.toList[0]} 等 ${header.toList.length} 人`
       : header.toDisplay;
 
-  const minimalCcBadgeLabel =
+  const hasCc = header.ccList.length > 0;
+  const hasMultipleRecipients = header.toList.length > 1;
+  const ccBadgeLabel =
     header.ccList.length === 1
       ? `抄送 ${header.ccList[0]}`
       : `抄送 ${header.ccList.length} 人`;
@@ -53,7 +51,7 @@ export const EmailHeaderMetadataLines: React.FC<EmailHeaderDetailsPanelProps> = 
         )}
       </div>
 
-      {/* Row 2: Real To + folder tag + minimal-mode CC chip + expand/collapse button */}
+      {/* Row 2: Real To + folder tag + clickable CC badge or details chevron */}
       <div className="flex flex-wrap items-center gap-x-1.5 gap-y-1 min-w-0 font-body text-body-sm text-light-on-surface-variant">
         <span className="break-words min-w-0">
           发送至 <HighlightText text={compactToDisplay} terms={searchTerms} />
@@ -66,7 +64,7 @@ export const EmailHeaderMetadataLines: React.FC<EmailHeaderDetailsPanelProps> = 
           </>
         )}
 
-        {minimalReading && header.ccList.length > 0 && (
+        {hasCc ? (
           <button
             type="button"
             onClick={onToggleExpanded}
@@ -74,15 +72,13 @@ export const EmailHeaderMetadataLines: React.FC<EmailHeaderDetailsPanelProps> = 
             className="linen-touch-compact inline-flex items-center gap-0.5 px-2 py-0.5 rounded-full bg-light-surface-container-low hover:bg-light-surface-container text-light-on-surface-variant hover:text-light-on-surface font-label text-label-sm max-w-full transition-colors cursor-pointer"
           >
             <span className="truncate max-w-[200px] sm:max-w-[260px]">
-              <HighlightText text={minimalCcBadgeLabel} terms={searchTerms} />
+              <HighlightText text={ccBadgeLabel} terms={searchTerms} />
             </span>
             <span className="material-symbols-outlined text-[15px] shrink-0" aria-hidden="true">
               {expanded ? 'expand_less' : 'expand_more'}
             </span>
           </button>
-        )}
-
-        {canToggleDetails && !(minimalReading && header.ccList.length > 0) && (
+        ) : hasMultipleRecipients ? (
           <button
             type="button"
             onClick={onToggleExpanded}
@@ -94,18 +90,8 @@ export const EmailHeaderMetadataLines: React.FC<EmailHeaderDetailsPanelProps> = 
               {expanded ? 'expand_less' : 'expand_more'}
             </span>
           </button>
-        )}
+        ) : null}
       </div>
-
-      {/* Row 3 (Non-minimal mode): Dedicated readable CC line */}
-      {!minimalReading && header.ccDisplay && !expanded && (
-        <div className="font-body text-body-sm text-light-on-surface-variant break-words leading-snug">
-          <span className="font-label text-label-sm text-light-on-surface-variant/85 mr-1">
-            抄送：
-          </span>
-          <HighlightText text={header.ccDisplay} terms={searchTerms} />
-        </div>
-      )}
 
       {/* Expandable Full Header Details Card */}
       {expanded && (
@@ -160,12 +146,8 @@ export const EmailHeaderMetadataLines: React.FC<EmailHeaderDetailsPanelProps> = 
               </dt>
               <dd className="text-light-on-surface-variant flex flex-wrap items-center gap-x-1.5">
                 <span>{header.folderLabel}</span>
-                {!minimalReading && (
-                  <>
-                    <span aria-hidden="true">·</span>
-                    <span className="text-light-secondary font-label text-label-sm">TLS 已加密</span>
-                  </>
-                )}
+                <span aria-hidden="true">·</span>
+                <span className="text-light-secondary font-label text-label-sm">TLS 已加密</span>
               </dd>
             </div>
           )}

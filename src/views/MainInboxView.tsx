@@ -99,7 +99,7 @@ interface MainInboxViewProps {
   activeLlm: LlmProfile | null;
   translationTargetLang?: TranslationTargetPreference;
   enableShortcuts: boolean;
-  minimalReading: boolean;
+  minimalReading?: boolean;
   conversationThreading?: boolean;
   onToggleConversationThreading?: (next: boolean) => void;
   onMarkEmailsRead?: (ids: string[]) => void;
@@ -268,7 +268,6 @@ export const MainInboxView: React.FC<MainInboxViewProps> = ({
   activeLlm,
   translationTargetLang = 'auto',
   enableShortcuts,
-  minimalReading,
   conversationThreading = false,
   onToggleConversationThreading,
   onMarkEmailsRead,
@@ -320,6 +319,7 @@ export const MainInboxView: React.FC<MainInboxViewProps> = ({
   const [replyToast, setReplyToast] = useState<string | null>(null);
   const [readerNotice, setReaderNotice] = useState<string | null>(null);
   const [tagPickerOpen, setTagPickerOpen] = useState(false);
+  const [aiMenuOpen, setAiMenuOpen] = useState(false);
   const [headerDetailsExpanded, setHeaderDetailsExpanded] = useState(false);
 
   const [translating, setTranslating] = useState(false);
@@ -674,6 +674,7 @@ export const MainInboxView: React.FC<MainInboxViewProps> = ({
     }
     setReplyRecipientVisible(true);
     setTagPickerOpen(false);
+    setAiMenuOpen(false);
     setHeaderDetailsExpanded(false);
     if (quickReplyRef.current) {
       quickReplyRef.current.style.height = 'auto';
@@ -741,11 +742,13 @@ export const MainInboxView: React.FC<MainInboxViewProps> = ({
     const handleGlobalClick = () => {
       setCtxMenu((prev) => (prev.open ? { ...prev, open: false } : prev));
       setTagPickerOpen(false);
+      setAiMenuOpen(false);
     };
     const handleKey = (e: KeyboardEvent) => {
       if (e.key === 'Escape') {
         setCtxMenu((prev) => (prev.open ? { ...prev, open: false } : prev));
         setTagPickerOpen(false);
+        setAiMenuOpen(false);
         setMobileSheetId(null);
         setMobileSheetView('main');
       }
@@ -1407,16 +1410,6 @@ export const MainInboxView: React.FC<MainInboxViewProps> = ({
       replyToastTimerRef.current = null;
     }, 2600);
   };
-
-  const handleAiSuggestReply = () => {
-    const sourceMail = quickReplySourceMail;
-    if (!sourceMail) return;
-    setQuickReply(
-      `${sourceMail.sender.replace('我 → ', '')}，你好：\n\n来信已收到，内容很清晰，我这边已确认没有问题，可按当前计划推进。`
-    );
-    focusQuickReplyInput(true);
-  };
-
 
   const ctxTargetMail = emails.find((e) => e.id === ctxMenu.targetId);
   const mobileSheetMail = mobileSheetId ? emails.find((e) => e.id === mobileSheetId) || null : null;
@@ -2947,6 +2940,7 @@ export const MainInboxView: React.FC<MainInboxViewProps> = ({
                     type="button"
                     onClick={(e) => {
                       e.stopPropagation();
+                      setAiMenuOpen(false);
                       setTagPickerOpen((o) => !o);
                     }}
                     title="点击切换或清除个人标签"
@@ -2970,105 +2964,147 @@ export const MainInboxView: React.FC<MainInboxViewProps> = ({
 
               <div className="relative flex flex-wrap items-center justify-end gap-1 2xl:gap-gutter-xs ml-auto">
                 {!isMultiMessageThreadView && (
-                  <>
+                  <div className="relative">
                     <button
                       type="button"
-                      onClick={handleToggleSummary}
-                      disabled={summaryLoading}
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        setTagPickerOpen(false);
+                        setAiMenuOpen((o) => !o);
+                      }}
+                      aria-expanded={aiMenuOpen}
+                      aria-haspopup="menu"
                       title={
                         summaryLoading
                           ? '正在提炼 3 行要点...'
-                          : showSummary && summaryRecord
-                          ? '收起提炼'
-                          : summaryRecord
-                          ? '查看提炼（已缓存）'
-                          : 'AI 3 行提炼（结论 / 待办 / 截止时间）'
+                          : translating
+                          ? '正在翻译邮件...'
+                          : 'AI 助手（3 行要点提炼 / 翻译整封邮件）'
                       }
-                      className={`inline-flex items-center gap-1 2xl:gap-gutter-xs px-2.5 py-1 2xl:px-gutter-md 2xl:py-gutter-xs rounded-full font-label text-label-sm 2xl:text-label-md transition-colors duration-state-change whitespace-nowrap shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-light-primary cursor-pointer disabled:opacity-60 ${
-                        showSummary && summaryRecord
-                          ? 'bg-light-primary/16 text-light-primary hover:bg-light-primary/22'
-                          : summaryRecord
+                      className={`inline-flex items-center gap-1 2xl:gap-gutter-xs px-2.5 py-1 2xl:px-gutter-md 2xl:py-gutter-xs rounded-full font-label text-label-sm 2xl:text-label-md transition-colors duration-state-change whitespace-nowrap shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-light-primary cursor-pointer ${
+                        aiMenuOpen ||
+                        summaryLoading ||
+                        translating ||
+                        (showSummary && Boolean(summaryRecord)) ||
+                        (showTranslation && Boolean(translation))
+                          ? 'bg-light-primary/14 text-light-primary hover:bg-light-primary/20'
+                          : summaryRecord || translation || activeSummaryDescriptor?.isLong
                           ? 'bg-light-surface-container-low text-light-primary hover:bg-light-primary/12'
-                          : activeSummaryDescriptor?.isLong
-                          ? 'bg-light-primary/10 text-light-primary hover:bg-light-primary/16'
                           : 'bg-light-surface-container-low text-light-on-surface hover:bg-light-surface-container'
                       }`}
                     >
                       <span
                         className={`material-symbols-outlined text-title-md ${
-                          summaryLoading ? 'animate-spin' : ''
+                          summaryLoading || translating ? 'animate-spin' : ''
                         }`}
                         aria-hidden="true"
                       >
-                        {summaryLoading ? 'progress_activity' : 'summarize'}
+                        {summaryLoading || translating ? 'progress_activity' : 'auto_awesome'}
                       </span>
                       <span>
-                        {summaryLoading ? (
-                          '提炼中...'
-                        ) : showSummary && summaryRecord ? (
-                          '收起提炼'
-                        ) : summaryRecord ? (
-                          <>
-                            <span className="2xl:hidden">查看提炼</span>
-                            <span className="hidden 2xl:inline">查看提炼（已缓存）</span>
-                          </>
-                        ) : (
-                          <>
-                            <span className="2xl:hidden">提炼</span>
-                            <span className="hidden 2xl:inline">3 行提炼</span>
-                          </>
-                        )}
+                        {summaryLoading
+                          ? '提炼中...'
+                          : translating
+                          ? '翻译中...'
+                          : 'AI 助手'}
                       </span>
+                      {!summaryLoading && !translating && (
+                        <span
+                          className={`material-symbols-outlined text-body-md transition-transform duration-state-change ${
+                            aiMenuOpen ? 'rotate-180' : ''
+                          }`}
+                          aria-hidden="true"
+                        >
+                          expand_more
+                        </span>
+                      )}
                     </button>
 
-                    <button
-                      type="button"
-                      onClick={handleToggleTranslate}
-                      disabled={translating}
-                      title={
-                        translating
-                          ? '正在翻译...'
-                          : showTranslation && translation
-                          ? '查看原文'
-                          : translation
-                          ? '查看译文（已缓存）'
-                          : '翻译邮件'
-                      }
-                      className={`inline-flex items-center gap-1 2xl:gap-gutter-xs px-2.5 py-1 2xl:px-gutter-md 2xl:py-gutter-xs rounded-full font-label text-label-sm 2xl:text-label-md transition-colors duration-state-change whitespace-nowrap shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-light-primary cursor-pointer disabled:opacity-60 ${
-                        showTranslation && translation
-                          ? 'bg-light-secondary-container text-light-on-secondary-container hover:bg-light-secondary-container/80'
-                          : translation
-                          ? 'bg-light-surface-container-low text-light-primary hover:bg-light-secondary-container/60'
-                          : 'bg-light-surface-container-low text-light-on-surface hover:bg-light-secondary-container hover:text-light-on-secondary-container'
-                      }`}
-                    >
-                      <span
-                        className={`material-symbols-outlined text-title-md ${
-                          translating ? 'animate-spin' : ''
-                        }`}
-                        aria-hidden="true"
+                    {aiMenuOpen && (
+                      <div
+                        role="menu"
+                        aria-label="AI 助手操作"
+                        onClick={(e) => e.stopPropagation()}
+                        className="absolute right-0 top-full mt-1.5 w-60 bg-light-surface-container-lowest rounded-xl p-1.5 shadow-[0_16px_40px_-8px_rgba(35,25,20,0.18)] ring-1 ring-light-outline-variant/40 flex flex-col gap-0.5 z-30"
                       >
-                        {translating ? 'progress_activity' : 'translate'}
-                      </span>
-                      <span>
-                        {translating ? (
-                          '翻译中...'
-                        ) : showTranslation && translation ? (
-                          '查看原文'
-                        ) : translation ? (
-                          <>
-                            <span className="2xl:hidden">查看译文</span>
-                            <span className="hidden 2xl:inline">查看译文（已缓存）</span>
-                          </>
-                        ) : (
-                          <>
-                            <span className="2xl:hidden">翻译</span>
-                            <span className="hidden 2xl:inline">翻译邮件</span>
-                          </>
-                        )}
-                      </span>
-                    </button>
-                  </>
+                        <button
+                          type="button"
+                          role="menuitem"
+                          disabled={summaryLoading}
+                          onClick={() => {
+                            setAiMenuOpen(false);
+                            handleToggleSummary();
+                          }}
+                          className={`w-full flex items-start gap-2.5 px-2.5 py-2 rounded-lg text-left transition-colors cursor-pointer disabled:opacity-55 ${
+                            showSummary && summaryRecord
+                              ? 'bg-light-primary/10 text-light-primary'
+                              : 'text-light-on-surface hover:bg-light-surface-container-low'
+                          }`}
+                        >
+                          <span
+                            className={`material-symbols-outlined text-title-md mt-0.5 shrink-0 ${
+                              summaryLoading ? 'animate-spin' : 'text-light-primary'
+                            }`}
+                            aria-hidden="true"
+                          >
+                            {summaryLoading ? 'progress_activity' : 'summarize'}
+                          </span>
+                          <span className="flex flex-col min-w-0">
+                            <span className="font-label text-label-md leading-snug">
+                              {summaryLoading
+                                ? '正在提炼 3 行要点...'
+                                : showSummary && summaryRecord
+                                ? '收起 3 行要点提炼'
+                                : summaryRecord
+                                ? '查看 3 行要点提炼（已缓存）'
+                                : '3 行要点提炼'}
+                            </span>
+                            <span className="font-body text-label-sm text-light-on-surface-variant">
+                              提炼结论、待办与截止时间
+                            </span>
+                          </span>
+                        </button>
+
+                        <button
+                          type="button"
+                          role="menuitem"
+                          disabled={translating}
+                          onClick={() => {
+                            setAiMenuOpen(false);
+                            handleToggleTranslate();
+                          }}
+                          className={`w-full flex items-start gap-2.5 px-2.5 py-2 rounded-lg text-left transition-colors cursor-pointer disabled:opacity-55 ${
+                            showTranslation && translation
+                              ? 'bg-light-secondary-container/70 text-light-on-secondary-container'
+                              : 'text-light-on-surface hover:bg-light-surface-container-low'
+                          }`}
+                        >
+                          <span
+                            className={`material-symbols-outlined text-title-md mt-0.5 shrink-0 ${
+                              translating ? 'animate-spin' : 'text-light-secondary'
+                            }`}
+                            aria-hidden="true"
+                          >
+                            {translating ? 'progress_activity' : 'translate'}
+                          </span>
+                          <span className="flex flex-col min-w-0">
+                            <span className="font-label text-label-md leading-snug">
+                              {translating
+                                ? '正在翻译邮件...'
+                                : showTranslation && translation
+                                ? '切换回邮件原文'
+                                : translation
+                                ? '查看邮件译文（已缓存）'
+                                : '翻译整封邮件'}
+                            </span>
+                            <span className="font-body text-label-sm text-light-on-surface-variant">
+                              保留排版并在下方呈现译文
+                            </span>
+                          </span>
+                        </button>
+                      </div>
+                    )}
+                  </div>
                 )}
 
                 <button
@@ -3144,6 +3180,7 @@ export const MainInboxView: React.FC<MainInboxViewProps> = ({
                     type="button"
                     onClick={(e) => {
                       e.stopPropagation();
+                      setAiMenuOpen(false);
                       setTagPickerOpen((o) => !o);
                     }}
                     aria-label="设置个人标签"
@@ -3385,7 +3422,6 @@ export const MainInboxView: React.FC<MainInboxViewProps> = ({
                         <EmailHeaderMetadataLines
                           header={activeHeader}
                           fullTimeLabel={fullTimeLabel}
-                          minimalReading={minimalReading}
                           expanded={headerDetailsExpanded}
                           onToggleExpanded={() => setHeaderDetailsExpanded((v) => !v)}
                           searchTerms={searchTerms}
@@ -3503,7 +3539,6 @@ export const MainInboxView: React.FC<MainInboxViewProps> = ({
                     onToggleExpand={handleToggleThreadMessageExpand}
                     ownEmailsLower={ownEmailsLower}
                     imapFolders={imapFolders}
-                    minimalReading={minimalReading}
                     userName={userName}
                     userEmail={userEmail}
                     accountEmailById={accountEmailById}
@@ -3896,17 +3931,6 @@ export const MainInboxView: React.FC<MainInboxViewProps> = ({
                           open_in_full
                         </span>
                         <span>展开完整写信页</span>
-                      </button>
-                      <button
-                        type="button"
-                        aria-label="AI 智能拟定回复"
-                        title="AI 一键拟定回复"
-                        onClick={handleAiSuggestReply}
-                        className="linen-touch-compact inline-flex items-center justify-center w-8 h-8 rounded-full text-light-on-surface-variant hover:bg-light-surface-container hover:text-light-on-surface transition-colors duration-state-change cursor-pointer"
-                      >
-                        <span className="material-symbols-outlined text-title-md" aria-hidden="true">
-                          auto_awesome
-                        </span>
                       </button>
                     </div>
 
