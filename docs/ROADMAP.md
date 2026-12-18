@@ -2290,3 +2290,71 @@ LinenMail 当前存在 **Windows NSIS 安装版**、**Windows 便携版 (`portab
 
 ### 4. 给施工 AI 的可直接复制指令
 > 请严格参照本规格书及仓库根目录 `GEMINI.md` 施工，完整 Prompt 见本次架构师对话输出《AI Studio 施工专用 Prompt》。
+
+---
+
+## Bug 修复规格书：修复写信撤回倒计时卡死（如卡在 4 秒）与提前偷发问题 (Compose Undo Timer Freeze Fix Spec)
+
+> **制定日期**：2026-12-18
+> **架构基线**：`35bc4f2`（v1.1.5）
+> **线上复现现象**：写信点击「发送邮件」进入撤回倒计时缓冲后，倒计时在半途（例如 `4 秒后发出`）永久卡死不动；用户点击返回后查看「已发送」，却发现该封邮件其实已经发送成功。
+
+---
+
+### 1. 根因精准定位（已源码实证）
+
+1. **P0 核心真凶：`useEffect` 误将变动引用 `onSendEmail` 放入卸载清理依赖数组（`src/views/ComposeView.tsx:345-362`）**
+   - `App.tsx:1357` 中 `handleSendFullEmail` 依赖 `[selectedAccountId, accounts, profile.initial, profile.name, profile.signature]`。
+   - 写信倒计时期间，后台 IMAP 同步或刷新（`refreshFromSqlite` / 更新 `lastSyncAt`）会更新 `accounts` 引用，进而导致传给 `<ComposeView onSendEmail={handleSendFullEmail} />` 的函数引用发生变化。
+   - 由于 `ComposeView.tsx:345-362` 的 unmount 清理副作用写了依赖 `[onSendEmail]`，React 在 `ComposeView` **根本没有卸载**的情况下立即执行了上一次 effect 的 cleanup：
+     - 调用 `window.clearInterval(pendingCountdownRef.current)` → **倒计时当场冻结在当前剩余秒数（如 4 秒）**；
+     - 调用 `window.clearTimeout(pendingSendTimerRef.current)` → 取消了原计划的 `dispatchRealSend`；
+     - 立即把尚未到期的 `pendingPayloadRef.current` 通过裸 `void onSendEmail(payload)` **提前偷发出去**（剥夺剩余撤回时间），且因未走 `dispatchRealSend`，发出后既不更新 `sentBannerInfo` / `sendingNow`，也不调用 `onSentSuccess` / `onBackToInbox`，页面永久卡死！
+2. **P1 伴生缺陷 1：进入真实 SMTP 发送阶段后横幅仍显示 `(0 秒后发出)` 与「撤回发送」按钮（`src/views/ComposeView.tsx:858, 1155-1163`）**
+   - `dispatchRealSend` 开始执行时仅设置了 `setSendingNow(true)`，未将 `sentBannerInfo` 切换为 `pendingUndo: false`，导致真实投递期间界面仍误导用户以为还能撤回。
+3. **P1 伴生缺陷 2：倒计时采用裸 `setInterval(1000)` 易漂移，且卸载后台发信结果（尤其是失败时）无提示**
+   - `setInterval` 递减与 `setTimeout` 容易不同步；
+   - 用户在倒计时期间主动点「回到收件箱」触发卸载 flush 发信时，若成功没有 toast、若失败错误被静默吞掉。
+4. **P2 体验对齐：老配置 `undoSeconds = 10 / 30` 与新开关文案「5 秒撤回」不一致**
+   - 减法 7 已将设置项统一为「发信后允许 5 秒撤回」，但老用户的 `linenmail.db` 中可能仍保留 `undoSeconds = 10` 或 `30`，导致界面显示“10 秒内可随时撤回”与设置文案不一致。
+
+---
+
+### 2. 修复方案（纯前端精准改造，零后端/数据库风险）
+
+1. **彻底根治非卸载误触发 cleanup（`src/views/ComposeView.tsx`）**
+   - 新增稳定 Ref 保存最新回调：
+     ```ts
+     const onSendEmailRef = useRef(onSendEmail);
+     onSendEmailRef.current = onSendEmail;
+     const onSentSuccessRef = useRef(onSentSuccess);
+     onSentSuccessRef.current = onSentSuccess;
+     ```
+   - 将卸载清理 `useEffect` 的依赖数组**严格改为 `[]`**（仅在组件真正卸载时执行一次）：
+     - 清理 `pendingCountdownRef.current` 与 `pendingSendTimerRef.current` 并全部置 `null`；
+     - 若 `pendingPayloadRef.current` 非空，消费并置 `null`，通过 `onSendEmailRef.current(payload)` 后台发送；发送成功后调用 `onDeleteDraftRef.current?.(pendingDraftId)` 与 `onSentSuccessRef.current?.({ recipientCount: payload.recipients.length })`（或在 `App.tsx` 中支持后台发送失败时也能给出醒目错误 toast / 保留草稿不丢失）。
+2. **倒计时墙钟化 + 进入投递态立即更新横幅 + 防重复发送（`src/views/ComposeView.tsx`）**
+   - 统一撤回时长：`(profile.undoSeconds ?? 5) > 0 ? 5 : 0`（兼容老库 `10`/`30` 与设置页「发信后允许 5 秒撤回」完全一致；为 `0` 时保持立即发送）。
+   - 使用墙钟 `deadlineMs = Date.now() + delaySec * 1000` + `250ms` 刷新 `secondsLeft = Math.max(0, Math.ceil((deadlineMs - Date.now()) / 1000))`，杜绝倒计时卡秒/漂移。
+   - 在 `dispatchRealSend` 入口立即将 `sentBannerInfo` 置为 `{ count: payload.recipients.length, pendingUndo: false, secondsLeft: 0 }`、`setSaveStatus('正在通过 SMTP 投递...')`，横幅即时切换为「正在通过 SMTP 加密投递...」并隐藏「撤回发送」按钮（同时在 `sendingNow || sentBannerInfo?.pendingUndo` 期间禁用底部「发送邮件」按钮防止双击重发）。
+   - `dispatchRealSend` 增加组件挂载态守卫 `isMountedRef`（`true` → 卸载置 `false`），避免异步返回后在已卸载组件上多余 `setState`，但仍确保发送成功时正常删除草稿并触发 `onSentSuccessRef.current`！
+3. **后台 flush 失败保护（`src/App.tsx` + `src/views/ComposeView.tsx`）**
+   - 若用户在倒计时中主动点击「回到收件箱 / 返回收件箱」导致卸载触发后台发送，但最终 `res.ok === false`，`App.tsx` 应弹出清晰的错误通知（例如复用 `showSentToast` 或错误提示条：`邮件发送失败（...），原内容已保留在草稿箱`），并确保在进入倒计时前自动保存一次草稿或保留原草稿，绝不静默丢信！
+
+---
+
+### 3. QA 排雷与验收清单
+1. **倒计时期间并发触发后台同步不卡死**：进入写信页点击发送（开启 5 秒撤回）→ 倒计时期间（如第 2 秒）触发同步或 `accounts` 状态刷新 → 倒计时必须丝滑走到 0 秒、切换为「正在通过 SMTP 加密投递...」、发送成功后自动跳转回收件箱并弹 toast，绝不再中途冻结或提前偷发。
+2. **撤回拦截 100% 生效**：在倒计时第 2–4 秒点击「撤回发送」，倒计时立即清除、邮件绝不被发出，恢复可编辑状态。
+3. **倒计时期间主动点「回到收件箱」**：组件卸载后后台正常发出、删除草稿并在收件箱展示已发送提示；若 SMTP 失败则给出明确错误提示且草稿完整保留。
+4. **关闭 5 秒撤回开关**：直接跳过倒计时立即发送。
+5. **编译与单测全绿**：`npx tsc --noEmit`、`npm run build`、`cargo check --manifest-path src-tauri/Cargo.toml`、`cargo test --manifest-path src-tauri/Cargo.toml --lib` 全部通过。
+
+---
+
+### 4. 改动文件范围
+- `src/views/ComposeView.tsx`（核心修复）
+- `src/App.tsx`（如补充后台发送失败提示回调）
+
+### 5. 给施工 AI 的可直接复制指令
+> 请严格参照本规格书及仓库根目录 `GEMINI.md` 施工，完整 Prompt 见本次架构师对话输出《AI Studio 施工专用 Prompt》。
