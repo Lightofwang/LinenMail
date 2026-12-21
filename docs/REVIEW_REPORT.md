@@ -4,14 +4,13 @@
 
 - **验收模式**：模式 B（架构师 + Bug 猎人双视角验收）
 - **审查日期**：2026-12-21
-- **审查对象**：`08d64d2`（含前置基线 `c1d77da` 隔离与脱敏复核）
-  - `08d64d2` — `refactor(core): extract core logic into linenmail-core crate`（14 files changed, +1923 / -1410）
-  - `c1d77da` — `chore(harmony): merge sanitized HarmonyOS frontend and add unified Rust core spec`（108 files changed，已完成隐私脱敏与 CI/TS 隔离复查）
-- **核心改动文件**：
-  - `crates/linenmail-core/Cargo.toml`、`crates/linenmail-core/src/{lib,engine,db,models,crypto,mail_protocol,carddav}.rs`
-  - `src-tauri/Cargo.toml`、`src-tauri/src/{lib,commands,updater}.rs`
-  - `scripts/sync-version.mjs`、`src/index.css`
-- **验收结论**：`**[PASS]**`（阶段 2 纯 Rust 核心抽离高质量落地：零 Tauri/桌面依赖污染、70/70 Tauri Command IPC 契约 100% 保持兼容、`portable.flag` 与 `ProjectDirs` 目录优先级无损保留、生产路径零 `.unwrap()`/`.expect()`、附件重下载路径还顺手消除了原版持 DB 锁执行网络 IO 的竞态阻塞；前端构建与脚本全绿，无阻断级或逻辑级缺陷）
+- **审查对象**：`e49205e`（9 files changed, +758 / -4）
+  - `e49205e` — `feat(ohos): add linenmail-ohos N-API crate and CI workflow`
+- **改动文件**：
+  - `crates/linenmail-ohos/{Cargo.toml,build.rs,README.md,src/lib.rs}`
+  - `crates/linenmail-core/src/{engine.rs,mail_protocol.rs}`
+  - `.github/workflows/ci-check.yml`、`.gitignore`、`scripts/sync-version.mjs`
+- **验收结论**：`**[REJECT]**`（整体架构方向与上次 3 条建议收口非常到位：独立入口零污染、全异步 Promise、凭证零泄露、零 `.unwrap()`/`.expect()`、28 处 `MailEngine` 方法调用签名全匹配；但检出 1 处 `[严重/闪退级]` 冷启动并发初始化主密钥竞态与嵌套持锁缺陷，以及 1 处 `[逻辑/体验级]` CI 缓存缺少 lockfile 预生成问题，需完成这两项小范围加固后再放行进入阶段 4 鸿蒙前端接入）
 
 ---
 
@@ -19,14 +18,11 @@
 
 | 检查项 | 执行环境 / 命令 | 结果 | 实测数据与说明 |
 | --- | --- | --- | --- |
-| 前端 TypeScript 类型检查 | Node `v22.23.2` / `npm run lint` (`tsc --noEmit`) | **PASS** | 退出码 `0`，0 错误；`tsconfig.json` 已正确排除 `dist`、`harmony`、`crates`、`src-tauri` |
-| 前端生产构建与 CSS 隔离 | Node `v22.23.2` / `npm run build` (`vite build`) | **PASS** | 退出码 `0`，Vite `8.4.5` built in `580ms`；`index-BHuO9Mur.css` `112.38 kB`（`@source not "../harmony" / "../crates" / "../src-tauri"` 生效）；`index-CONiWoTP.js` `1,150.51 kB`；`dist/assets/aistudio` 不存在 |
-| 全部构建/发布脚本语法 | `node --check scripts/*.mjs`（5 个脚本） | **PASS** | `sync-version.mjs` / `generate-latest-json.mjs` / `generate-release-notes.mjs` / `patch-android-project.mjs` / `capture-screenshots.mjs` 全部退出码 `0` |
-| 版本同步正则实测 | Node `v22.23.2` 内存干跑 `sync-version.mjs` 正则 | **PASS** | `src-tauri/Cargo.toml` 与 `crates/linenmail-core/Cargo.toml` 的 `[package] version` 均精准匹配替换 |
-| Rust 核心与 Tauri 编译检查 | `cargo check --manifest-path crates/linenmail-core/Cargo.toml` & `src-tauri/Cargo.toml` | **未实跑（静态审计 PASS）** | **本机未安装 Rust / Cargo 工具链**；已完成全量编译级静态交叉审计（见下文） |
-| Rust 单元测试核查 | 静态清点 `#[test]` 与结构体/Runtime 依赖 | **未实跑（静态审计 PASS）** | 测试总数由 23 项增至 **26 项**（`linenmail-core`: 17 项，含新增 3 项 `MailEngine` 端到端测试；`src-tauri`: 9 项），需在含 Rust 环境或 CI 中实跑闭环 |
-
-> **环境透明度说明**：本次审查主机未安装 `cargo` / `rustup`（`%USERPROFILE%\.cargo` 不存在），因此未能现场执行 `cargo check` / `cargo test`。已对所有修改的 Rust 文件执行逐行编译级静态交叉核验：包括全部外部 crate 依赖对齐、跨 crate `pub` 可见性、66 处 `db.*` 与 52 处 `engine.*` 方法签名核对、70 个 `#[tauri::command]` 前后签名全量 diff、`#[cfg(desktop)]` / `#[cfg(not(desktop))]` 双目标条件编译导入检查，以及所有 `.await` 跨点 `MutexGuard` 生命周期检查，均未发现编译或链接缺陷。
+| 前端 TypeScript 类型检查 | Node `v22.23.2` / `npm run lint` (`tsc --noEmit`) | **PASS** | 退出码 `0`，0 错误 |
+| 前端生产构建 | Node `v22.23.2` / `npm run build` (`vite build`) | **PASS** | 退出码 `0`，Vite `8.4.5` built in `710ms`；`index-BHuO9Mur.css` `112.38 kB`、`index-CONiWoTP.js` `1,150.51 kB`；`dist/assets/aistudio` 不存在 |
+| 全部构建/发布脚本语法 | `node --check scripts/*.mjs`（5 个脚本） | **PASS** | 全部退出码 `0` |
+| 版本同步正则实测 | Node `v22.23.2` 内存干跑 `sync-version.mjs` | **PASS** | `src-tauri/Cargo.toml`、`crates/linenmail-core/Cargo.toml`、`crates/linenmail-ohos/Cargo.toml` 均精准匹配 `[package] version` |
+| Rust 核心与 OHOS 壳编译 | `cargo check` / `cargo test` | **未实跑（静态审计）** | 本机未安装 Rust / Cargo 工具链；已完成 39 个 `#[napi]` 接口与 `linenmail-core` 的逐行静态交叉审计，发现以下并发与 CI 缺陷 |
 
 ---
 
@@ -34,27 +30,49 @@
 
 | 核查项 | 结论 | 核查说明 |
 | --- | --- | --- |
-| 1. 凭证零泄露（Architect） | **PASS** | `crypto.rs`、`db.rs`、`engine.rs::invoke_llm_chat` 完整迁入 `linenmail-core`，邮箱密码、CardDAV 密码、AI API Key 解密与 HTTPS 调用全部留在 Rust 内存；核查 `src/utils/aiClient.ts` 仅走 `mailService.invokeLlmChat`。递归复扫 `harmony/` 目录：0 本机绝对路径、0 证书密码/私钥，`harmony/build-profile.json5` 中 `signingConfigs: []`。 |
-| 2. 数据库与便携模式（Architect） | **PASS** | 零 SQLite Schema 破坏性修改；`db.rs` 抽离 `Database::open(data_dir, portable_mode)` 供未来鸿蒙直连，同时 `src-tauri/src/lib.rs` 在桌面端按原顺序将 `ProjectDirs::from("cn", "LinenMail", "LinenMail")` 压入 `candidate_dirs` 首位，而 `resolve_data_dir_candidates` 仍优先检查 `portable.flag` / `linenmail-data`，默认模式与便携模式路径优先级 100% 等价。 |
-| 3. 零 Tauri/框架污染与 CI 兼容（Spec） | **PASS** | `crates/linenmail-core/Cargo.toml` 仅含 17 个纯 Rust 跨平台依赖，无 `tauri` / `tauri-plugin-*` / `directories`，源码中仅注释提及 Tauri；未在仓库根建 Cargo Workspace，`src-tauri/target/` 与三大发布流水线（Win/macOS/Android）路径零破坏。 |
-| 4. 前后端 IPC 契约一致性（QA #1） | **PASS** | 自动比对 `HEAD~1` 与 `HEAD` 的全部 **70 个 `#[tauri::command]`** 函数签名（名称、参数名、类型、`Option<T>`、返回值），差异数为 `0`；`models.rs` 100% 原样迁入 `linenmail-core`，`camelCase` 与 serde 默认值零变更。 |
-| 5. Rust 零 Panic 红线（QA #2） | **PASS** | 全量扫描 `crates/linenmail-core/src/engine.rs` 及 `src-tauri/src/{lib,commands,updater}.rs`：生产路径 `0` 处 `.unwrap()` / `.expect()` / `panic!()`（仅 `#[cfg(test)]` 单测中使用）。 |
-| 6. 异步竞态与锁安全（QA #3） | **PASS** | `MailEngine` 通过 `Arc<tokio::sync::Mutex<()>>` 保持跨所有克隆实例共享同一同步互斥锁，与原全局 `OnceLock` 等价；全部 `std::sync::Mutex<Database>` 锁均在 `.await` 前严格释放；**正向优化**：`engine.rs::read_or_refetch_attachment_blocking` 在执行网络 IMAP `refetch_attachment_blocking` 前先释放了 DB 互斥锁，消除了原版 `commands.rs` 重下载附件期间阻塞其他数据库操作的隐患。 |
-| 7. 极端邮件边界与双平台条件编译（QA #4） | **PASS** | `mail_protocol.rs` / `carddav.rs` 100% 原样迁移（GBK/乱码/缺失头/超时兜底逻辑零回归）；逐行核对 `src-tauri/src/{commands,lib}.rs` 中 `#[cfg(desktop)]` 与 `#[cfg(not(desktop))]` 的导入与变量使用，桌面端与 Android 端无缺失导入或未用告警隐患。 |
+| 1. 凭证零泄露（Architect） | **PASS** | `crates/linenmail-ohos/src/lib.rs` 中 `invoke_llm_chat`、`sync_all_accounts`、`sync_carddav_contacts`、`export_encrypted_backup_text` 等全部在 Rust 内存中解密消费凭据，严禁明文 `auth_code` / `api_key` / `password` 越过 N-API 边界进入 ArkTS。 |
+| 2. 数据库与目录隔离（Architect） | **PASS** | 保持独立入口 `path = "../linenmail-core"`，未建根 Cargo Workspace，`src-tauri/target/` 零受影响；`init_engine` 直接传入沙箱 `filesDir` 且 `portable_mode = false`；上轮建议的 `app_version` 空串过滤、单测显式 `drop`、`crates/*/Cargo.lock` 忽略均已妥善落地。 |
+| 3. N-API 与核心方法契约一致性（QA #1） | **PASS（含建议）** | 全部 28 个 `engine.*` 方法调用及 `SyncOutcome` / `SyncedMailNotification` 的 `#[serde(rename_all = "camelCase")]` 序列化字段 100% 匹配；建议统一 `save_filter_rule` / `run_filter_rule` 返回类型为 `Result<u32>`（见架构建议）。 |
+| 4. Rust 零 Panic 红线（QA #2） | **PASS** | 扫描 `crates/linenmail-ohos/src/lib.rs`（653 行）：`0` 处 `.unwrap()` / `.expect()` / `panic!()`，全部错误经 `Error::from_reason` 优雅返回 ArkTS rejected Promise。 |
+| 5. 异步竞态与锁安全（QA #3） | **FAIL** | **`init_engine` 无异步初始化串行锁，且在 `engine_slot()` 锁内嵌套调用 `existing.data_dir()` 同步锁 DB**，详见下方 `[严重/闪退级]`。 |
+| 6. CI 流水线可靠性 | **FAIL** | `.github/workflows/ci-check.yml` 的 `rust-core-test` Job 缺少 `cargo generate-lockfile` 预生成步骤且 `workspaces` 未显式写 `-> target`，详见下方 `[逻辑/体验级]`。 |
 
 ---
 
 ## 三、分级发现清单
 
-- **`[严重/闪退级]`**：无。
-- **`[逻辑/体验级]`**：无。
-- **`[架构建议]`**：
-  1. **补齐 Rust 核心真机编译与 CI 自动守门**：由于本次验收主机未安装 Rust 工具链，建议在有 Rust 的开发机上执行一次 `cargo test --manifest-path crates/linenmail-core/Cargo.toml` 与 `cargo test --manifest-path src-tauri/Cargo.toml --lib` 实跑确认 26 项单测全绿；同时建议后续在 `.github/workflows/ci-check.yml` 新增轻量 Job 运行 `cargo test --manifest-path crates/linenmail-core/Cargo.toml`（纯 Rust 无 GTK/WebView 系统依赖，可在 Ubuntu Runner 上秒级验证核心引擎）。
-  2. **Windows 单测临时目录释放习惯（`crates/linenmail-core/src/engine.rs:1676-1677`）**：`test_mail_engine_open_draft_and_backup_roundtrip` 在调用 `fs::remove_dir_all(&dir_a)` / `&dir_b` 前尚未 `drop(engine_a); drop(engine_b);`，在 Windows 下 SQLite 句柄仍打开会导致临时目录删除静默失败残留 `%TEMP%`（不影响测试通过，后续可参照 `db.rs:4788-4789` 顺手补上显式 `drop`）。
-  3. **空版本字符串防御与锁文件卫生**：`crates/linenmail-core/src/engine.rs:1506` 可将 `app_version.unwrap_or(...)` 微调为 `app_version.map(str::trim).filter(|s| !s.is_empty()).unwrap_or(env!("CARGO_PKG_VERSION"))`，避免未来 `linenmail-ohos` 误传空串写入备份元信息；另提醒后续运行独立 core 单测时注意勿误提交本地生成的 `crates/linenmail-core/Cargo.lock`。
+### `[严重/闪退级]`
+
+1. **`crates/linenmail-ohos/src/lib.rs:68-101`：`init_engine` 存在冷启动并发双开竞态（可致 `.linenmail.key` 主密钥损坏/分裂）及 `engine_slot -> db` 嵌套持锁阻塞异步线程风险**
+   - **根因定位**：
+     1. **冷启动并发竞态**：`init_engine(files_dir)` 未加异步串行互斥锁。鸿蒙 Stage 模型中若 `EntryAbility.onCreate()` 与首屏 Store 懒加载并发触发两次 `initEngine(filesDir)`，两者会同时通过 `guard.as_ref()` 为 `None` 的快速路径，并同时在后台线程池执行 `MailEngine::open(target_dir, false)`。在首次安装 `.linenmail.key` 尚不存在时，两个线程竞争进入 `LocalCipher::load_or_create(&data_dir)`（`crates/linenmail-core/src/crypto.rs:30-58`），会生成并相互覆盖写入**两把不同的 32 字节随机 AES-256 主密钥**（甚至一方读到半写文件误判为 `.linenmail.key.corrupt` 后重建密钥），导致先写入的账号授权码/AI API Key 在重启后**永久无法解密**；即使密钥已存在，双开也会导致两个 SQLite 连接竞态执行 `run_migrations()` 并使已克隆旧引擎的调用方持有独立 `sync_lock`，破坏同步互斥。
+     2. **嵌套持锁阻塞 Tokio 异步线程**：第 79–88 行在持有全局 `engine_slot()` 同步 `std::sync::Mutex` 期间，直接在异步函数中调用 `existing.data_dir()`（内部同步获取 `db.lock()`）。若此时 `spawn_blocking` 正在执行长耗时 SQLite 操作（如导入备份、历史同步），将同时卡住 Tokio 异步工作线程与整个全局 `engine_slot()` 锁，阻塞所有其他 N-API 并发请求。
+   - **修复方案**：
+     1. 新增模块级异步初始化锁：`static INIT_LOCK: OnceLock<tokio::sync::Mutex<()>> = OnceLock::new();`，在 `init_engine` 参数非空校验之后、fast-path 检查之前获取 `let _init_guard = init_lock().lock().await;`，全程串行化 fast-path 检查、`MailEngine::open` 与写入全局槽位。
+     2. 将全局槽位由 `Option<MailEngine>` 改为 `Option<EngineSlot>`（例如 `#[derive(Clone)] struct EngineSlot { engine: MailEngine, data_dir: PathBuf }`），使 `init_engine` 的 fast-path 与 `get_engine_status` 均直接比较/读取缓存的 `data_dir`，彻底消除 `engine_slot -> db` 嵌套持锁与在异步线程同步锁 DB 的隐患。
+
+### `[逻辑/体验级]`
+
+1. **`.github/workflows/ci-check.yml:85-91`：`rust-core-test` Job 在调用 `Swatinem/rust-cache@v2` 前缺失 `Cargo.lock` 预生成步骤**
+   - **根因定位**：同次提交已在 `.gitignore` 添加 `crates/*/Cargo.lock`，仓库不追踪 `crates/linenmail-core/Cargo.lock`。但 `ci-check.yml` 直接调用 `Swatinem/rust-cache@v2`（且 `workspaces: crates/linenmail-core` 未显式写 `-> target`），与本仓 `build-windows.yml:33-43`、`build-macos.yml:33-42`、`build-android.yml:124-133` 的成熟配置不一致，会导致 `rust-cache@v2` 缺失 lockfile 哈希引发缓存未命中/告警，每次 CI 都被迫从零编译 `rusqlite`（bundled C 源码）与 `ring`。
+   - **修复方案**：在 `Swatinem/rust-cache@v2` 步骤前增加：
+     ```yaml
+     - name: Ensure Cargo.lock exists
+       run: |
+         if [ ! -f "crates/linenmail-core/Cargo.lock" ]; then
+           cargo generate-lockfile --manifest-path crates/linenmail-core/Cargo.toml
+         fi
+     ```
+     并将缓存步骤配置对齐为 `workspaces: "crates/linenmail-core -> target"`。
+
+### `[架构建议]`
+
+1. **统一 `crates/linenmail-ohos/src/lib.rs:481, 491` 的计数返回类型为 `Result<u32>`**：当前 `sync_imap_folder`（302 行）和 `empty_trash`（427 行）均返回 `Result<u32>`，而 `save_filter_rule` / `run_filter_rule` 返回 `Result<i64>`。建议改为 `Result<u32>`（`u32::try_from(matched.max(0)).unwrap_or(u32::MAX)`），在 ArkTS `index.d.ts` 中稳定生成 `Promise<number>`，规避未来升级 `napi-ohos` 时 `i64` 语义变化风险。
+2. **补齐 SmartFolder 3 个薄封装（可选）**：可在 `crates/linenmail-ohos/src/lib.rs` 第 8 节顺手导出 `save_smart_folder` / `toggle_smart_folder` / `delete_smart_folder`，与 `MailEngine` 及 `WorkspaceSnapshot.smartFolders` 实现 100% 接口对等。
+3. **补充 `crates/linenmail-ohos` 宿主侧 `cargo check` / `ohrs build` 实测**：待本轮修复合入后，建议在已配置 `OHOS_NDK_HOME` 与 `ohrs` 的环境实跑 `ohrs build --release` 核验 `napi-ohos` features（是否需显式附加 `"napi8"`）并生成首个 `index.d.ts`。
 
 ---
 
 ## 四、结论
 
-**`[PASS]`**：`08d64d2`（阶段 2：`crates/linenmail-core` 核心引擎抽离）架构边界清晰、向后兼容性严谨、代码洁净度高，前后端契约与构建验证通过，无需返工修复。在含 Rust 环境或 CI 实跑 `cargo test` 绿灯后，即可按 `docs/ROADMAP.md` 平稳推进阶段 3（`crates/linenmail-ohos` N-API 壳）。
+**`[REJECT]`**：请按上述 2 项阻断/逻辑问题（`init_engine` 异步串行初始化与缓存 `data_dir` 消除嵌套锁、`ci-check.yml` 补齐 `cargo generate-lockfile` 与 `workspaces` 格式）及架构建议完成轻量修复，修复后再次执行 `/guard b` 复验即可放行进入阶段 4（鸿蒙前端接入）。
