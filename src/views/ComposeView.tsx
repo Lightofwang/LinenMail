@@ -71,7 +71,12 @@ interface ComposeViewProps {
   contacts: ContactItem[];
   prefill: ComposePrefill | null;
   onBackToInbox: () => void;
-  onSentSuccess?: (info: { recipientCount: number; scheduledLabel?: string }) => void;
+  onSentSuccess?: (info: {
+    recipientCount: number;
+    scheduledLabel?: string;
+    backgroundFlush?: boolean;
+  }) => void;
+  onSendError?: (errorMessage: string) => void;
   onSendEmail: (payload: {
     accountId?: string;
     recipients: string[];
@@ -99,6 +104,7 @@ export const ComposeView: React.FC<ComposeViewProps> = ({
   prefill,
   onBackToInbox,
   onSentSuccess,
+  onSendError,
   onSendEmail,
   onScheduleEmail,
   onSaveDraft,
@@ -189,6 +195,8 @@ export const ComposeView: React.FC<ComposeViewProps> = ({
     inReplyTo?: string | null;
     references?: string[];
   } | null>(null);
+  const pendingDraftSnapshotRef = useRef<DraftItem | null>(null);
+  const isMountedRef = useRef(true);
 
   const addAttachmentsAndSyncSubject = useCallback((incoming: EmailAttachment[]) => {
     if (incoming.length === 0) return;
@@ -271,6 +279,16 @@ export const ComposeView: React.FC<ComposeViewProps> = ({
 
   const draftIdRef = useRef(draftId);
   draftIdRef.current = draftId;
+  const onSendEmailRef = useRef(onSendEmail);
+  onSendEmailRef.current = onSendEmail;
+  const onSentSuccessRef = useRef(onSentSuccess);
+  onSentSuccessRef.current = onSentSuccess;
+  const onSendErrorRef = useRef(onSendError);
+  onSendErrorRef.current = onSendError;
+  const onBackToInboxRef = useRef(onBackToInbox);
+  onBackToInboxRef.current = onBackToInbox;
+  const onSaveDraftRef = useRef(onSaveDraft);
+  onSaveDraftRef.current = onSaveDraft;
   const onDeleteDraftRef = useRef(onDeleteDraft);
   onDeleteDraftRef.current = onDeleteDraft;
 
@@ -341,25 +359,51 @@ export const ComposeView: React.FC<ComposeViewProps> = ({
     }
   }, []);
 
-  // Clean up timers on unmount (flush pending send if user navigates away)
+  // Clean up timers strictly on actual unmount (flush pending send if user navigates away)
   useEffect(() => {
+    isMountedRef.current = true;
     return () => {
-      if (pendingCountdownRef.current) window.clearInterval(pendingCountdownRef.current);
-      if (pendingSendTimerRef.current) {
+      isMountedRef.current = false;
+      if (pendingCountdownRef.current !== null) {
+        window.clearInterval(pendingCountdownRef.current);
+        pendingCountdownRef.current = null;
+      }
+      if (pendingSendTimerRef.current !== null) {
         window.clearTimeout(pendingSendTimerRef.current);
-        if (pendingPayloadRef.current) {
-          const payload = pendingPayloadRef.current;
-          pendingPayloadRef.current = null;
-          const pendingDraftId = draftIdRef.current;
-          void onSendEmail(payload).then((res) => {
+        pendingSendTimerRef.current = null;
+      }
+      if (pendingPayloadRef.current) {
+        const payload = pendingPayloadRef.current;
+        const draftSnapshot = pendingDraftSnapshotRef.current;
+        pendingPayloadRef.current = null;
+        pendingDraftSnapshotRef.current = null;
+        const pendingDraftId = draftIdRef.current;
+        void onSendEmailRef
+          .current(payload)
+          .then((res) => {
             if (res.ok) {
               void onDeleteDraftRef.current?.(pendingDraftId);
+              onSentSuccessRef.current?.({
+                recipientCount: payload.recipients.length,
+                backgroundFlush: true,
+              });
+            } else {
+              if (draftSnapshot) {
+                void onSaveDraftRef.current(draftSnapshot);
+              }
+              onSendErrorRef.current?.(res.error || '请检查 SMTP 账户配置');
             }
+          })
+          .catch((err) => {
+            if (draftSnapshot) {
+              void onSaveDraftRef.current(draftSnapshot);
+            }
+            const errMsg = err instanceof Error ? err.message : String(err);
+            onSendErrorRef.current?.(errMsg || '请检查 SMTP 账户配置');
           });
-        }
       }
     };
-  }, [onSendEmail]);
+  }, []);
 
   const charCount = body.replace(/\s+/g, '').length;
   const activeInlineCount = extractReferencedCidsFromHtml(editorHtmlRef.current).size;
@@ -843,33 +887,70 @@ export const ComposeView: React.FC<ComposeViewProps> = ({
     setPolishModel(null);
   };
 
-  const dispatchRealSend = async (payload: {
-    accountId?: string;
-    recipients: string[];
-    cc: string;
-    subject: string;
-    body: string;
-    bodyHtml?: string | null;
-    attachments: EmailAttachment[];
-    inlineImages?: InlineImageAttachment[];
-    inReplyTo?: string | null;
-    references?: string[];
-  }) => {
-    setSendingNow(true);
-    setSendError(null);
-    const res = await onSendEmail(payload);
-    setSendingNow(false);
+  const dispatchRealSend = async (
+    payload: {
+      accountId?: string;
+      recipients: string[];
+      cc: string;
+      subject: string;
+      body: string;
+      bodyHtml?: string | null;
+      attachments: EmailAttachment[];
+      inlineImages?: InlineImageAttachment[];
+      inReplyTo?: string | null;
+      references?: string[];
+    },
+    draftSnapshot?: DraftItem | null
+  ) => {
+    const currentDraftId = draftIdRef.current;
+    if (isMountedRef.current) {
+      setSendingNow(true);
+      setSendError(null);
+      setSentBannerInfo({
+        count: payload.recipients.length,
+        pendingUndo: false,
+        secondsLeft: 0,
+      });
+      setSaveStatus('正在通过 SMTP 投递...');
+    }
+
+    let res: { ok: boolean; sentId?: string; error?: string };
+    try {
+      res = await onSendEmailRef.current(payload);
+    } catch (err) {
+      res = {
+        ok: false,
+        error: err instanceof Error ? err.message : String(err),
+      };
+    }
+
     if (!res.ok) {
-      setSendError(res.error || '邮件发送失败，请检查 SMTP 账户配置');
-      setSentBannerInfo(null);
-      setSaveStatus('发送失败，内容已保留在草稿中');
-    } else {
-      void onDeleteDraft?.(draftId);
-      if (onSentSuccess) {
-        onSentSuccess({ recipientCount: payload.recipients.length });
-      } else {
-        onBackToInbox();
+      if (draftSnapshot) {
+        void onSaveDraftRef.current(draftSnapshot);
       }
+      const errMessage = res.error || '邮件发送失败，请检查 SMTP 账户配置';
+      if (isMountedRef.current) {
+        setSendingNow(false);
+        setSendError(errMessage);
+        setSentBannerInfo(null);
+        setSaveStatus('发送失败，内容已保留在草稿中');
+      } else {
+        onSendErrorRef.current?.(errMessage);
+      }
+      return;
+    }
+
+    void onDeleteDraftRef.current?.(currentDraftId);
+    if (isMountedRef.current) {
+      setSendingNow(false);
+    }
+    if (onSentSuccessRef.current) {
+      onSentSuccessRef.current({
+        recipientCount: payload.recipients.length,
+        backgroundFlush: !isMountedRef.current,
+      });
+    } else if (isMountedRef.current) {
+      onBackToInboxRef.current();
     }
   };
 
@@ -883,6 +964,8 @@ export const ComposeView: React.FC<ComposeViewProps> = ({
   );
 
   const handleSend = () => {
+    if (sendingNow || pendingPayloadRef.current) return;
+
     const finalRecipients =
       recipientInput.trim() && !recipients.includes(recipientInput.trim())
         ? [...recipients, recipientInput.trim()]
@@ -893,14 +976,22 @@ export const ComposeView: React.FC<ComposeViewProps> = ({
       return;
     }
 
-    if (pendingSendTimerRef.current) window.clearTimeout(pendingSendTimerRef.current);
-    if (pendingCountdownRef.current) window.clearInterval(pendingCountdownRef.current);
+    if (pendingSendTimerRef.current !== null) {
+      window.clearTimeout(pendingSendTimerRef.current);
+      pendingSendTimerRef.current = null;
+    }
+    if (pendingCountdownRef.current !== null) {
+      window.clearInterval(pendingCountdownRef.current);
+      pendingCountdownRef.current = null;
+    }
 
+    const finalCc = resolveFinalCcString();
     const serialized = buildSerializedPayload(true);
+    const draftSerialized = buildSerializedPayload(false);
     const payload = {
       accountId: selectedSenderAccountId || undefined,
       recipients: finalRecipients,
-      cc: resolveFinalCcString(),
+      cc: finalCc,
       subject: subject.trim() || '（无主题）',
       body: serialized.plainText,
       bodyHtml: serialized.bodyHtml,
@@ -909,17 +1000,35 @@ export const ComposeView: React.FC<ComposeViewProps> = ({
       inReplyTo,
       references,
     };
+    const draftSnapshot: DraftItem = {
+      id: draftId,
+      recipients: finalRecipients,
+      cc: finalCc,
+      subject,
+      body: draftSerialized.plainText,
+      bodyHtml: draftSerialized.draftHtml,
+      attachments,
+      inlineImages: draftSerialized.activeInlineImages,
+      inReplyTo,
+      references,
+      updatedAt: new Date().toLocaleTimeString('zh-CN', { hour: '2-digit', minute: '2-digit' }),
+    };
     setSendError(null);
 
-    const delaySec = typeof profile.undoSeconds === 'number' ? profile.undoSeconds : 5;
+    const delaySec = (profile.undoSeconds ?? 5) > 0 ? 5 : 0;
     if (delaySec <= 0) {
       pendingPayloadRef.current = null;
-      setSentBannerInfo(null);
-      setSaveStatus('正在发送邮件...');
-      void dispatchRealSend(payload);
+      pendingDraftSnapshotRef.current = null;
+      void dispatchRealSend(payload, draftSnapshot);
       return;
     }
+
+    // Persist draft snapshot before countdown so navigating away + SMTP failure never loses content
+    void onSaveDraftRef.current(draftSnapshot);
     pendingPayloadRef.current = payload;
+    pendingDraftSnapshotRef.current = draftSnapshot;
+
+    const deadlineMs = Date.now() + delaySec * 1000;
     setSentBannerInfo({
       count: finalRecipients.length,
       pendingUndo: true,
@@ -928,34 +1037,41 @@ export const ComposeView: React.FC<ComposeViewProps> = ({
     setSaveStatus(`发信缓冲中（${delaySec} 秒内可随时撤回）`);
 
     pendingCountdownRef.current = window.setInterval(() => {
+      const remaining = Math.max(0, Math.ceil((deadlineMs - Date.now()) / 1000));
       setSentBannerInfo((prev) => {
         if (!prev || !prev.pendingUndo) return prev;
-        const next = Math.max(0, prev.secondsLeft - 1);
-        return { ...prev, secondsLeft: next };
+        if (prev.secondsLeft === remaining) return prev;
+        return { ...prev, secondsLeft: remaining };
       });
-    }, 1000);
+    }, 250);
 
     pendingSendTimerRef.current = window.setTimeout(() => {
-      if (pendingCountdownRef.current) window.clearInterval(pendingCountdownRef.current);
+      if (pendingCountdownRef.current !== null) {
+        window.clearInterval(pendingCountdownRef.current);
+        pendingCountdownRef.current = null;
+      }
       pendingSendTimerRef.current = null;
       const toSend = pendingPayloadRef.current;
+      const snapshot = pendingDraftSnapshotRef.current;
       pendingPayloadRef.current = null;
+      pendingDraftSnapshotRef.current = null;
       if (toSend) {
-        void dispatchRealSend(toSend);
+        void dispatchRealSend(toSend, snapshot);
       }
     }, delaySec * 1000);
   };
 
   const handleUndoPendingSend = () => {
-    if (pendingSendTimerRef.current) {
+    if (pendingSendTimerRef.current !== null) {
       window.clearTimeout(pendingSendTimerRef.current);
       pendingSendTimerRef.current = null;
     }
-    if (pendingCountdownRef.current) {
+    if (pendingCountdownRef.current !== null) {
       window.clearInterval(pendingCountdownRef.current);
       pendingCountdownRef.current = null;
     }
     pendingPayloadRef.current = null;
+    pendingDraftSnapshotRef.current = null;
     setSentBannerInfo(null);
     setSaveStatus('已成功拦截发送并恢复为草稿');
   };
@@ -1032,6 +1148,7 @@ export const ComposeView: React.FC<ComposeViewProps> = ({
   };
 
   const handleDiscard = () => {
+    if (sendingNow) return;
     handleUndoPendingSend();
     void onDeleteDraft?.(draftId);
     setRecipients([]);
@@ -1111,10 +1228,11 @@ export const ComposeView: React.FC<ComposeViewProps> = ({
         <div className="flex items-center gap-gutter-sm">
           <button
             type="button"
+            disabled={sendingNow}
             onClick={handleDiscard}
             aria-label="丢弃草稿"
             title="丢弃草稿"
-            className="inline-flex items-center justify-center w-9 h-9 rounded-full text-light-on-surface-variant transition-colors duration-state-change hover:bg-light-error-container hover:text-light-on-error-container focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-light-primary cursor-pointer"
+            className="inline-flex items-center justify-center w-9 h-9 rounded-full text-light-on-surface-variant transition-colors duration-state-change hover:bg-light-error-container hover:text-light-on-error-container focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-light-primary cursor-pointer disabled:opacity-50"
           >
             <span className="material-symbols-outlined text-title-lg" aria-hidden="true">
               delete_outline
@@ -1148,8 +1266,17 @@ export const ComposeView: React.FC<ComposeViewProps> = ({
         {sentBannerInfo && (
           <div className="shrink-0 flex items-center justify-between gap-gutter-md px-gutter-lg py-gutter-md rounded-xl bg-light-secondary-container text-light-on-secondary-container">
             <div className="flex items-center gap-gutter-sm">
-              <span className="material-symbols-outlined text-title-lg" aria-hidden="true">
-                {sentBannerInfo.pendingUndo ? 'schedule_send' : 'check_circle'}
+              <span
+                className={`material-symbols-outlined text-title-lg ${
+                  !sentBannerInfo.pendingUndo && sendingNow ? 'animate-spin' : ''
+                }`}
+                aria-hidden="true"
+              >
+                {sentBannerInfo.pendingUndo
+                  ? 'schedule_send'
+                  : sendingNow
+                  ? 'progress_activity'
+                  : 'check_circle'}
               </span>
               <span className="font-body text-body-md tabular-nums">
                 {sentBannerInfo.pendingUndo
@@ -1756,7 +1883,7 @@ export const ComposeView: React.FC<ComposeViewProps> = ({
 
               <button
                 type="button"
-                disabled={sendingNow}
+                disabled={sendingNow || Boolean(sentBannerInfo?.pendingUndo)}
                 onClick={handleSend}
                 className="inline-flex items-center justify-center gap-1.5 sm:gap-gutter-sm min-h-[42px] px-4 sm:px-gutter-lg py-2 sm:py-gutter-sm rounded-full bg-light-primary text-light-on-primary transition-colors duration-state-change hover:bg-light-primary-container focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-light-primary focus-visible:ring-offset-2 cursor-pointer disabled:opacity-60 whitespace-nowrap shrink-0"
               >
@@ -1764,7 +1891,11 @@ export const ComposeView: React.FC<ComposeViewProps> = ({
                   send
                 </span>
                 <span className="font-label text-label-md sm:text-label-lg">
-                  {sendingNow ? '发送中...' : '发送邮件'}
+                  {sendingNow
+                    ? '发送中...'
+                    : sentBannerInfo?.pendingUndo
+                    ? '等待发送...'
+                    : '发送邮件'}
                 </span>
               </button>
 

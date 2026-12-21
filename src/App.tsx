@@ -215,7 +215,10 @@ export default function App() {
     message: string;
     isError?: boolean;
   } | null>(null);
-  const [sentToast, setSentToast] = useState<string | null>(null);
+  const [sentToast, setSentToast] = useState<{
+    message: string;
+    isError?: boolean;
+  } | null>(null);
   const [availableUpdate, setAvailableUpdate] = useState<UpdateCheckResult | null>(null);
   const [lastUpdateCheckAt, setLastUpdateCheckAt] = useState<number | null>(null);
   const [updateBannerDismissed, setUpdateBannerDismissed] = useState<boolean>(false);
@@ -235,19 +238,28 @@ export default function App() {
   const pendingOpenEmailIdRef = useRef<string | null>(null);
   const openEmailHandlerRef = useRef<(emailId?: string) => void>(() => {});
 
-  const showSentToast = useCallback((message: string | null) => {
-    if (sentToastTimerRef.current !== null) {
-      window.clearTimeout(sentToastTimerRef.current);
-      sentToastTimerRef.current = null;
-    }
-    setSentToast(message);
-    if (message) {
-      sentToastTimerRef.current = window.setTimeout(() => {
-        setSentToast(null);
+  const showSentToast = useCallback(
+    (message: string | null, options?: { isError?: boolean }) => {
+      if (sentToastTimerRef.current !== null) {
+        window.clearTimeout(sentToastTimerRef.current);
         sentToastTimerRef.current = null;
-      }, 3600);
-    }
-  }, []);
+      }
+      if (!message) {
+        setSentToast(null);
+        return;
+      }
+      const isError = Boolean(options?.isError);
+      setSentToast({ message, isError });
+      sentToastTimerRef.current = window.setTimeout(
+        () => {
+          setSentToast(null);
+          sentToastTimerRef.current = null;
+        },
+        isError ? 5500 : 3600
+      );
+    },
+    []
+  );
 
   useEffect(() => {
     return () => {
@@ -1814,6 +1826,31 @@ export default function App() {
     </div>
   ) : null;
 
+  const sentToastOverlay =
+    sentToast && !readFlagToast && !backExitPromptVisible ? (
+      <div
+        role={sentToast.isError ? 'alert' : 'status'}
+        aria-live={sentToast.isError ? 'assertive' : 'polite'}
+        className={`fixed left-1/2 -translate-x-1/2 bottom-[calc(4.75rem+env(safe-area-inset-bottom,0px))] md:bottom-6 z-50 max-w-[calc(100vw-2rem)] inline-flex items-center gap-2 px-4 py-2 rounded-full shadow-lg ${
+          sentToast.isError
+            ? 'bg-light-error text-light-on-error'
+            : 'bg-light-inverse-surface/95 text-light-inverse-on-surface'
+        }`}
+      >
+        <span
+          className={`material-symbols-outlined text-title-md shrink-0 ${
+            sentToast.isError ? 'text-light-on-error' : 'text-light-secondary-container'
+          }`}
+          aria-hidden="true"
+        >
+          {sentToast.isError ? 'error_outline' : 'check_circle'}
+        </span>
+        <span className="font-label text-label-md line-clamp-2">
+          {sentToast.message}
+        </span>
+      </div>
+    ) : null;
+
   if (import.meta.env.DEV && devDemoParams?.view === 'toast-showcase') {
     if (!DevToastShowcaseComp) {
       return <div className="min-h-[100dvh] w-full bg-light-surface" />;
@@ -1855,14 +1892,21 @@ export default function App() {
               setComposePrefill(null);
               setActiveRoute('inbox');
             }}
-            onSentSuccess={({ recipientCount, scheduledLabel }) => {
-              setComposePrefill(null);
-              setActiveRoute('inbox');
+            onSentSuccess={({ recipientCount, scheduledLabel, backgroundFlush }) => {
+              if (!backgroundFlush) {
+                setComposePrefill(null);
+                setActiveRoute('inbox');
+              }
               showSentToast(
                 scheduledLabel
                   ? `已设定定时发送（${scheduledLabel}）`
                   : `邮件已发送至 ${recipientCount} 位收件人`
               );
+            }}
+            onSendError={(errorMsg) => {
+              showSentToast(`邮件发送失败（${errorMsg}），原内容已保留在草稿箱`, {
+                isError: true,
+              });
             }}
             onSendEmail={handleSendFullEmail}
             onScheduleEmail={handleScheduleEmail}
@@ -1970,6 +2014,7 @@ export default function App() {
           onSelectMailWorkspace={handleSelectMailWorkspace}
           onNavigate={handleNavigateRoute}
         />
+        {sentToastOverlay}
       </div>
     );
   }
@@ -2140,6 +2185,7 @@ export default function App() {
           onSelectMailWorkspace={handleSelectMailWorkspace}
           onNavigate={handleNavigateRoute}
         />
+        {sentToastOverlay}
       </div>
     );
   }
@@ -2463,23 +2509,7 @@ export default function App() {
         </div>
       )}
 
-      {sentToast && !readFlagToast && !backExitPromptVisible && (
-        <div
-          role="status"
-          aria-live="polite"
-          className="fixed left-1/2 -translate-x-1/2 bottom-[calc(4.75rem+env(safe-area-inset-bottom,0px))] md:bottom-6 z-50 max-w-[calc(100vw-2rem)] inline-flex items-center gap-2 px-4 py-2 rounded-full bg-light-inverse-surface/95 text-light-inverse-on-surface shadow-lg"
-        >
-          <span
-            className="material-symbols-outlined text-title-md text-light-secondary-container shrink-0"
-            aria-hidden="true"
-          >
-            check_circle
-          </span>
-          <span className="font-label text-label-md whitespace-nowrap">
-            {sentToast}
-          </span>
-        </div>
-      )}
+      {sentToastOverlay}
 
       {backExitPromptVisible && (
         <div
