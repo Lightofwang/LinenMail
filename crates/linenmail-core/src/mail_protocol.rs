@@ -307,7 +307,8 @@ fn build_smtp_transport(
     Ok(builder.port(smtp_port).credentials(creds).build())
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
 #[allow(dead_code)]
 pub struct SyncedMailNotification {
     pub email_id: String,

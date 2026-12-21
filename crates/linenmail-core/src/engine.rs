@@ -21,7 +21,8 @@ use uuid::Uuid;
 /// Outcome of an incremental account sync. Platform shells (Tauri / HarmonyOS)
 /// inspect `incoming_notifications`, `notify_enabled`, and `quiet_night_mode`
 /// to dispatch platform-native toasts or system notifications and emit UI events.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
 pub struct SyncOutcome {
     pub summary: SyncSummary,
     pub incoming_notifications: Vec<SyncedMailNotification>,
@@ -1503,7 +1504,10 @@ impl MailEngine {
             "linenmail-backup-{}.linenbackup",
             now.format("%Y%m%d-%H%M%S")
         );
-        let version = app_version.unwrap_or(env!("CARGO_PKG_VERSION"));
+        let version = app_version
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .unwrap_or(env!("CARGO_PKG_VERSION"));
         let encrypted =
             crypto::encrypt_backup_envelope(&plaintext, passphrase, &created_at, version)?;
         Ok((file_name, encrypted, counts, created_at))
@@ -1673,6 +1677,8 @@ mod tests {
             .expect("import backup");
         assert!(import_res.labels_count >= 1);
 
+        drop(engine_a);
+        drop(engine_b);
         let _ = fs::remove_dir_all(&dir_a);
         let _ = fs::remove_dir_all(&dir_b);
     }

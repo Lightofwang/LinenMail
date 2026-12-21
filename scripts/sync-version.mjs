@@ -11,6 +11,7 @@ const rootDir = process.cwd();
 const tauriConfPath = path.join(rootDir, 'src-tauri', 'tauri.conf.json');
 const cargoTomlPath = path.join(rootDir, 'src-tauri', 'Cargo.toml');
 const coreCargoTomlPath = path.join(rootDir, 'crates', 'linenmail-core', 'Cargo.toml');
+const ohosCargoTomlPath = path.join(rootDir, 'crates', 'linenmail-ohos', 'Cargo.toml');
 const packageJsonPath = path.join(rootDir, 'package.json');
 
 const SEMVER_RE = /^\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?$/;
@@ -62,10 +63,13 @@ if (tagVersion) {
   tauriConf.version = finalVersion;
   fs.writeFileSync(tauriConfPath, `${JSON.stringify(tauriConf, null, 2)}\n`, 'utf8');
 
-  // 2. Update [package] version in src-tauri/Cargo.toml (and shared crates/linenmail-core/Cargo.toml)
+  // 2. Update [package] version in src-tauri/Cargo.toml and shared crates/*/Cargo.toml
   updateCargoPackageVersion(cargoTomlPath, finalVersion, 'src-tauri/Cargo.toml');
   if (fs.existsSync(coreCargoTomlPath)) {
     updateCargoPackageVersion(coreCargoTomlPath, finalVersion, 'crates/linenmail-core/Cargo.toml');
+  }
+  if (fs.existsSync(ohosCargoTomlPath)) {
+    updateCargoPackageVersion(ohosCargoTomlPath, finalVersion, 'crates/linenmail-ohos/Cargo.toml');
   }
 
   // 3. Update package.json

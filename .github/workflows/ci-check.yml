@@ -69,3 +69,23 @@ jobs:
           node --check scripts/generate-release-notes.mjs
           node --check scripts/patch-android-project.mjs
           node --check scripts/capture-screenshots.mjs
+
+  rust-core-test:
+    name: Rust Core Engine Tests (linenmail-core)
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v5
+
+      - name: Setup Rust stable toolchain
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Cache Cargo dependencies
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: crates/linenmail-core
+
+      - name: Run linenmail-core unit tests
+        run: cargo test --manifest-path crates/linenmail-core/Cargo.toml

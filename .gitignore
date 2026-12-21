@@ -11,6 +11,7 @@ src-tauri/gen/
 linenmail-data/
 build-release-notes.md
 crates/*/target/
+crates/*/Cargo.lock
 harmony/oh_modules/
 harmony/node_modules/
 harmony/.hvigor/
