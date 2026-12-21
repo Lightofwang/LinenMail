@@ -250,6 +250,7 @@ import java.nio.charset.StandardCharsets
 import java.util.Locale
 import java.util.concurrent.Executors
 import java.util.concurrent.RejectedExecutionException
+import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicLong
 
 class MainActivity : TauriActivity() {
@@ -287,6 +288,7 @@ class MainActivity : TauriActivity() {
 
   private val backupPickToken = AtomicLong(0L)
   private val backupSaveToken = AtomicLong(0L)
+  private val backupShareInFlight = AtomicBoolean(false)
   private var backupPickLauncher: ActivityResultLauncher<Intent>? = null
   private var backupSaveLauncher: ActivityResultLauncher<Intent>? = null
   private val backupIoExecutor = Executors.newSingleThreadExecutor()
@@ -484,6 +486,12 @@ class MainActivity : TauriActivity() {
         backupPickIoActive = false
         backupPickInFlight = false
       }
+      dispatchBackupJsCallback(
+        "__linenOnAndroidBackupPicked",
+        JSONObject()
+          .put("status", "error")
+          .put("message", "文件读取服务正在重置，请重新选择备份文件")
+      )
     }
   }
 
@@ -561,6 +569,12 @@ class MainActivity : TauriActivity() {
         backupSaveIoActive = false
         backupSaveInFlight = false
       }
+      dispatchBackupJsCallback(
+        "__linenOnAndroidBackupSaved",
+        JSONObject()
+          .put("status", "error")
+          .put("message", "文件保存服务正在重置，请重试或改用系统分享")
+      )
     }
   }
 
@@ -652,6 +666,7 @@ class MainActivity : TauriActivity() {
         pendingSaveBytes = null
         pendingSaveFileName = null
       }
+      backupShareInFlight.set(false)
       return buildBridgeJson("ok", "ok")
     }
 
@@ -770,6 +785,10 @@ class MainActivity : TauriActivity() {
 
     @JavascriptInterface
     fun shareBackupFile(fileName: String, content: String): String {
+      if (!backupShareInFlight.compareAndSet(false, true)) {
+        return buildBridgeJson("busy", "正在调起系统分享面板，请稍候")
+      }
+      var handedOffToUi = false
       return try {
         val bytes = content.toByteArray(StandardCharsets.UTF_8)
         if (bytes.isEmpty()) {
@@ -808,6 +827,7 @@ class MainActivity : TauriActivity() {
           addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
         }
 
+        handedOffToUi = true
         runOnUiThread {
           try {
             startActivity(chooser)
@@ -841,6 +861,8 @@ class MainActivity : TauriActivity() {
                 .put("status", "error")
                 .put("message", "调起系统分享失败：$detail")
             )
+          } finally {
+            backupShareInFlight.set(false)
           }
         }
 
@@ -858,6 +880,10 @@ class MainActivity : TauriActivity() {
       } catch (e: Exception) {
         val detail = e.message?.takeIf { it.isNotBlank() } ?: "请改用保存文件或复制加密文本"
         buildBridgeJson("error", "调起系统分享失败：$detail")
+      } finally {
+        if (!handedOffToUi) {
+          backupShareInFlight.set(false)
+        }
       }
     }
   }
@@ -1115,6 +1141,7 @@ class MainActivity : TauriActivity() {
     backupPickIoActive = false
     backupSaveInFlight = false
     backupSaveIoActive = false
+    backupShareInFlight.set(false)
     pendingSaveBytes = null
     pendingSaveFileName = null
     webViewRef = null
