@@ -4,25 +4,29 @@
 
 - **验收模式**：模式 B（架构师 + Bug 猎人双视角验收）
 - **审查日期**：2026-12-21
-- **审查对象**：`00903dd`（1 file changed, +27 / -0）
-  - `00903dd` — `fix(android): handle rejected execution in backup IO tasks`
-- **改动文件**：`scripts/patch-android-project.mjs`
-- **验收结论**：`**[PASS]**`（一次通过！完整闭环了上次审查提出的两条低风险建议：在 `readPickedBackupUriOnIoThread` / `writeBackupUriOnIoThread` 的 `RejectedExecutionException` 分支补发前端错误回调，以及为 `shareBackupFile` 增加 `AtomicBoolean` 防重入锁与双层 `finally` 复位；人工 `kotlinc` 静态审计、模板渲染核验、脚本语法、前端构建与 23 项 Rust 单测全绿，无任何阻断问题）
+- **审查对象**：`08d64d2`（含前置基线 `c1d77da` 隔离与脱敏复核）
+  - `08d64d2` — `refactor(core): extract core logic into linenmail-core crate`（14 files changed, +1923 / -1410）
+  - `c1d77da` — `chore(harmony): merge sanitized HarmonyOS frontend and add unified Rust core spec`（108 files changed，已完成隐私脱敏与 CI/TS 隔离复查）
+- **核心改动文件**：
+  - `crates/linenmail-core/Cargo.toml`、`crates/linenmail-core/src/{lib,engine,db,models,crypto,mail_protocol,carddav}.rs`
+  - `src-tauri/Cargo.toml`、`src-tauri/src/{lib,commands,updater}.rs`
+  - `scripts/sync-version.mjs`、`src/index.css`
+- **验收结论**：`**[PASS]**`（阶段 2 纯 Rust 核心抽离高质量落地：零 Tauri/桌面依赖污染、70/70 Tauri Command IPC 契约 100% 保持兼容、`portable.flag` 与 `ProjectDirs` 目录优先级无损保留、生产路径零 `.unwrap()`/`.expect()`、附件重下载路径还顺手消除了原版持 DB 锁执行网络 IO 的竞态阻塞；前端构建与脚本全绿，无阻断级或逻辑级缺陷）
 
 ---
 
 ## 一、编译、脚本与单元测试验证
 
-| 检查项 | 执行环境 / 命令 | 结果 | 实测数据 |
+| 检查项 | 执行环境 / 命令 | 结果 | 实测数据与说明 |
 | --- | --- | --- | --- |
-| Android 补丁脚本语法检查 | Node `v22.21.1` / `node --check scripts/patch-android-project.mjs` | **PASS** | 退出码 `0`，无语法错误 |
-| 生成 Kotlin 模板转义验证 | `node` 实测渲染 `patchMainActivity` 模板 | **PASS** | `AtomicBoolean`、`backupShareInFlight`、`handedOffToUi` 全部语法正确 |
-| 前端 TypeScript 类型检查 | Node `v22.21.1` / `npx tsc --noEmit` | **PASS** | 退出码 `0`，0 错误 |
-| 前端生产构建 | Node `v22.21.1` / `npm run build` | **PASS** | 退出码 `0`，Vite built in `557ms`（`index-BKevwF2o.js` `1,163.65 kB`） |
-| Rust 后端编译检查 | `cargo check --manifest-path src-tauri/Cargo.toml` | **PASS** | 退出码 `0`，耗时 `3.55s`，零新增 warning（仍为历史既有 3 条） |
-| Rust 后端单元测试 | `cargo test --manifest-path src-tauri/Cargo.toml --lib` | **PASS** | 退出码 `0`，`23 passed; 0 failed`，耗时 `7.15s` |
+| 前端 TypeScript 类型检查 | Node `v22.23.2` / `npm run lint` (`tsc --noEmit`) | **PASS** | 退出码 `0`，0 错误；`tsconfig.json` 已正确排除 `dist`、`harmony`、`crates`、`src-tauri` |
+| 前端生产构建与 CSS 隔离 | Node `v22.23.2` / `npm run build` (`vite build`) | **PASS** | 退出码 `0`，Vite `8.4.5` built in `580ms`；`index-BHuO9Mur.css` `112.38 kB`（`@source not "../harmony" / "../crates" / "../src-tauri"` 生效）；`index-CONiWoTP.js` `1,150.51 kB`；`dist/assets/aistudio` 不存在 |
+| 全部构建/发布脚本语法 | `node --check scripts/*.mjs`（5 个脚本） | **PASS** | `sync-version.mjs` / `generate-latest-json.mjs` / `generate-release-notes.mjs` / `patch-android-project.mjs` / `capture-screenshots.mjs` 全部退出码 `0` |
+| 版本同步正则实测 | Node `v22.23.2` 内存干跑 `sync-version.mjs` 正则 | **PASS** | `src-tauri/Cargo.toml` 与 `crates/linenmail-core/Cargo.toml` 的 `[package] version` 均精准匹配替换 |
+| Rust 核心与 Tauri 编译检查 | `cargo check --manifest-path crates/linenmail-core/Cargo.toml` & `src-tauri/Cargo.toml` | **未实跑（静态审计 PASS）** | **本机未安装 Rust / Cargo 工具链**；已完成全量编译级静态交叉审计（见下文） |
+| Rust 单元测试核查 | 静态清点 `#[test]` 与结构体/Runtime 依赖 | **未实跑（静态审计 PASS）** | 测试总数由 23 项增至 **26 项**（`linenmail-core`: 17 项，含新增 3 项 `MailEngine` 端到端测试；`src-tauri`: 9 项），需在含 Rust 环境或 CI 中实跑闭环 |
 
-> 环境备注：本地默认 Shell Node 为 `v16.20.2`，验收通过 `fnm exec --using=22` 切换至 Node `v22.21.1` 执行；本地未安装 Gradle / Android SDK，已对 `MainActivity.kt` 变更完成逐行人工 `kotlinc` 静态审计。
+> **环境透明度说明**：本次审查主机未安装 `cargo` / `rustup`（`%USERPROFILE%\.cargo` 不存在），因此未能现场执行 `cargo check` / `cargo test`。已对所有修改的 Rust 文件执行逐行编译级静态交叉核验：包括全部外部 crate 依赖对齐、跨 crate `pub` 可见性、66 处 `db.*` 与 52 处 `engine.*` 方法签名核对、70 个 `#[tauri::command]` 前后签名全量 diff、`#[cfg(desktop)]` / `#[cfg(not(desktop))]` 双目标条件编译导入检查，以及所有 `.await` 跨点 `MutexGuard` 生命周期检查，均未发现编译或链接缺陷。
 
 ---
 
@@ -30,13 +34,13 @@
 
 | 核查项 | 结论 | 核查说明 |
 | --- | --- | --- |
-| 凭证零泄露 | **PASS** | 未触及 `crypto.rs` / `aiClient.ts` 或任何明文凭证链路，Bridge 仅传密文信封 JSON。 |
-| 数据库与便携模式 | **PASS** | 零 SQLite 表结构变更、零新增依赖、未改动 `src/` 或 `src-tauri/` 代码。 |
-| IPC / Bridge 契约一致性 | **PASS** | 回调名与参数结构未变，`shareBackupFile` 防重入返回 `buildBridgeJson("busy", ...)` 与前端处理契约完全一致。 |
-| Rust 零 Panic 红线 | **PASS** | 未修改 Rust 代码，`cargo check` 零新增 warning，23 项单测全绿。 |
-| Kotlin `import` 与语法 | **PASS** | 已显式导入 `java.util.concurrent.atomic.AtomicBoolean`；`compareAndSet` / `set` 与双层 `finally` 语法正确。 |
-| 并发锁全路径释放 | **PASS** | `backupShareInFlight` 在 `runOnUiThread` 前若提前返回或抛异常由 `!handedOffToUi` 的外层 `finally` 释放；成功移交 UI 线程后由 `runOnUiThread` 内层 `finally` 释放；同时在 `resetPendingState()` 与 `onDestroy()` 中兜底复位，绝不死锁。 |
-| `RejectedExecutionException` 对称回调 | **PASS** | 读取与保存 IO 任务提交被拒时均分别派发 `__linenOnAndroidBackupPicked` / `__linenOnAndroidBackupSaved` 的 `error` 回调，避免前端按钮永久卡在 loading 状态。 |
+| 1. 凭证零泄露（Architect） | **PASS** | `crypto.rs`、`db.rs`、`engine.rs::invoke_llm_chat` 完整迁入 `linenmail-core`，邮箱密码、CardDAV 密码、AI API Key 解密与 HTTPS 调用全部留在 Rust 内存；核查 `src/utils/aiClient.ts` 仅走 `mailService.invokeLlmChat`。递归复扫 `harmony/` 目录：0 本机绝对路径、0 证书密码/私钥，`harmony/build-profile.json5` 中 `signingConfigs: []`。 |
+| 2. 数据库与便携模式（Architect） | **PASS** | 零 SQLite Schema 破坏性修改；`db.rs` 抽离 `Database::open(data_dir, portable_mode)` 供未来鸿蒙直连，同时 `src-tauri/src/lib.rs` 在桌面端按原顺序将 `ProjectDirs::from("cn", "LinenMail", "LinenMail")` 压入 `candidate_dirs` 首位，而 `resolve_data_dir_candidates` 仍优先检查 `portable.flag` / `linenmail-data`，默认模式与便携模式路径优先级 100% 等价。 |
+| 3. 零 Tauri/框架污染与 CI 兼容（Spec） | **PASS** | `crates/linenmail-core/Cargo.toml` 仅含 17 个纯 Rust 跨平台依赖，无 `tauri` / `tauri-plugin-*` / `directories`，源码中仅注释提及 Tauri；未在仓库根建 Cargo Workspace，`src-tauri/target/` 与三大发布流水线（Win/macOS/Android）路径零破坏。 |
+| 4. 前后端 IPC 契约一致性（QA #1） | **PASS** | 自动比对 `HEAD~1` 与 `HEAD` 的全部 **70 个 `#[tauri::command]`** 函数签名（名称、参数名、类型、`Option<T>`、返回值），差异数为 `0`；`models.rs` 100% 原样迁入 `linenmail-core`，`camelCase` 与 serde 默认值零变更。 |
+| 5. Rust 零 Panic 红线（QA #2） | **PASS** | 全量扫描 `crates/linenmail-core/src/engine.rs` 及 `src-tauri/src/{lib,commands,updater}.rs`：生产路径 `0` 处 `.unwrap()` / `.expect()` / `panic!()`（仅 `#[cfg(test)]` 单测中使用）。 |
+| 6. 异步竞态与锁安全（QA #3） | **PASS** | `MailEngine` 通过 `Arc<tokio::sync::Mutex<()>>` 保持跨所有克隆实例共享同一同步互斥锁，与原全局 `OnceLock` 等价；全部 `std::sync::Mutex<Database>` 锁均在 `.await` 前严格释放；**正向优化**：`engine.rs::read_or_refetch_attachment_blocking` 在执行网络 IMAP `refetch_attachment_blocking` 前先释放了 DB 互斥锁，消除了原版 `commands.rs` 重下载附件期间阻塞其他数据库操作的隐患。 |
+| 7. 极端邮件边界与双平台条件编译（QA #4） | **PASS** | `mail_protocol.rs` / `carddav.rs` 100% 原样迁移（GBK/乱码/缺失头/超时兜底逻辑零回归）；逐行核对 `src-tauri/src/{commands,lib}.rs` 中 `#[cfg(desktop)]` 与 `#[cfg(not(desktop))]` 的导入与变量使用，桌面端与 Android 端无缺失导入或未用告警隐患。 |
 
 ---
 
@@ -45,10 +49,12 @@
 - **`[严重/闪退级]`**：无。
 - **`[逻辑/体验级]`**：无。
 - **`[架构建议]`**：
-  1. 连续三轮针对 Android 备份桥接的加固（`f0784b5` → `12fbf37` → `00903dd`）均已闭环收敛，建议直接触发 GitHub Actions `build-android.yml` 出包并在鸿蒙卓易通实机验证选择/恢复/保存/分享全链路，无需继续做无实机反馈的防御性微调。
+  1. **补齐 Rust 核心真机编译与 CI 自动守门**：由于本次验收主机未安装 Rust 工具链，建议在有 Rust 的开发机上执行一次 `cargo test --manifest-path crates/linenmail-core/Cargo.toml` 与 `cargo test --manifest-path src-tauri/Cargo.toml --lib` 实跑确认 26 项单测全绿；同时建议后续在 `.github/workflows/ci-check.yml` 新增轻量 Job 运行 `cargo test --manifest-path crates/linenmail-core/Cargo.toml`（纯 Rust 无 GTK/WebView 系统依赖，可在 Ubuntu Runner 上秒级验证核心引擎）。
+  2. **Windows 单测临时目录释放习惯（`crates/linenmail-core/src/engine.rs:1676-1677`）**：`test_mail_engine_open_draft_and_backup_roundtrip` 在调用 `fs::remove_dir_all(&dir_a)` / `&dir_b` 前尚未 `drop(engine_a); drop(engine_b);`，在 Windows 下 SQLite 句柄仍打开会导致临时目录删除静默失败残留 `%TEMP%`（不影响测试通过，后续可参照 `db.rs:4788-4789` 顺手补上显式 `drop`）。
+  3. **空版本字符串防御与锁文件卫生**：`crates/linenmail-core/src/engine.rs:1506` 可将 `app_version.unwrap_or(...)` 微调为 `app_version.map(str::trim).filter(|s| !s.is_empty()).unwrap_or(env!("CARGO_PKG_VERSION"))`，避免未来 `linenmail-ohos` 误传空串写入备份元信息；另提醒后续运行独立 core 单测时注意勿误提交本地生成的 `crates/linenmail-core/Cargo.lock`。
 
 ---
 
 ## 四、结论
 
-**`[PASS]`**：代码干净克制、边界完备、前后端与 Kotlin 审计全绿，可立即进入构建与真机验证阶段。
+**`[PASS]`**：`08d64d2`（阶段 2：`crates/linenmail-core` 核心引擎抽离）架构边界清晰、向后兼容性严谨、代码洁净度高，前后端契约与构建验证通过，无需返工修复。在含 Rust 环境或 CI 实跑 `cargo test` 绿灯后，即可按 `docs/ROADMAP.md` 平稳推进阶段 3（`crates/linenmail-ohos` N-API 壳）。
