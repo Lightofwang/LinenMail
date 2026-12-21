@@ -190,6 +190,8 @@ export const AccountSettingsView: React.FC<AccountSettingsViewProps> = ({
   const hasAndroidBackupBridge = mailService.hasAndroidBackupBridge();
 
   const handleCloseBackupExport = () => {
+    mailService.cancelPendingAndroidBackupOps('save');
+    mailService.cancelPendingAndroidBackupOps('share');
     setBackupExportOpen(false);
     setExportPass('');
     setExportPassConfirm('');
@@ -203,6 +205,7 @@ export const AccountSettingsView: React.FC<AccountSettingsViewProps> = ({
   };
 
   const handleCloseBackupRestore = () => {
+    mailService.cancelPendingAndroidBackupOps('pick');
     setBackupRestoreOpen(false);
     setRestoreSourceTab('file');
     setRestoreFileName('');
@@ -211,6 +214,7 @@ export const AccountSettingsView: React.FC<AccountSettingsViewProps> = ({
     setRestoreMode('merge');
     setRestorePass('');
     setShowRestorePass(false);
+    setPickingBackupFile(false);
     setRestoreError(null);
     setRestoreSummary(null);
   };
@@ -241,6 +245,7 @@ export const AccountSettingsView: React.FC<AccountSettingsViewProps> = ({
     isMountedRef.current = true;
     return () => {
       isMountedRef.current = false;
+      mailService.cancelPendingAndroidBackupOps('all');
       if (contactSyncToastTimerRef.current !== null) {
         window.clearTimeout(contactSyncToastTimerRef.current);
         contactSyncToastTimerRef.current = null;

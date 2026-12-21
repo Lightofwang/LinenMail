@@ -179,6 +179,7 @@ interface LinenAndroidBackupBridge {
   pickBackupFile?: () => string;
   saveBackupFile?: (fileName: string, content: string) => string;
   shareBackupFile?: (fileName: string, content: string) => string;
+  resetPendingState?: () => string;
 }
 
 interface LinenAndroidWindow extends Window {
@@ -195,7 +196,16 @@ interface LinenAndroidWindow extends Window {
     fileName?: string;
     message?: string;
   }) => void;
+  __linenOnAndroidBackupShared?: (payload: {
+    status?: string;
+    fileName?: string;
+    message?: string;
+  }) => void;
 }
+
+let cancelPendingAndroidPick: (() => void) | null = null;
+let cancelPendingAndroidSave: (() => void) | null = null;
+let cancelPendingAndroidShare: (() => void) | null = null;
 
 export class AndroidBackupBridgeLaunchError extends Error {
   constructor(message: string) {
@@ -1391,6 +1401,25 @@ export const mailService = {
     );
   },
 
+  cancelPendingAndroidBackupOps(kind: 'pick' | 'save' | 'share' | 'all' = 'all'): void {
+    if (kind === 'pick' || kind === 'all') {
+      cancelPendingAndroidPick?.();
+    }
+    if (kind === 'save' || kind === 'all') {
+      cancelPendingAndroidSave?.();
+    }
+    if (kind === 'share' || kind === 'all') {
+      cancelPendingAndroidShare?.();
+    }
+    if (kind === 'pick' || kind === 'save' || kind === 'all') {
+      try {
+        getAndroidBackupBridge()?.resetPendingState?.();
+      } catch {
+        // Ignore bridge reset failures on older APK builds
+      }
+    }
+  },
+
   async pickEncryptedBackupAndroid(): Promise<PickedBackupFile | { cancelled: true } | null> {
     const bridge = getAndroidBackupBridge();
     if (!bridge || typeof bridge.pickBackupFile !== 'function' || typeof window === 'undefined') {
@@ -1404,6 +1433,9 @@ export const mailService = {
         if (w.__linenOnAndroidBackupPicked === onPicked) {
           delete w.__linenOnAndroidBackupPicked;
         }
+        if (cancelPendingAndroidPick === cancelThis) {
+          cancelPendingAndroidPick = null;
+        }
       };
       const settleResolve = (value: PickedBackupFile | { cancelled: true } | null) => {
         if (settled) return;
@@ -1416,6 +1448,9 @@ export const mailService = {
         settled = true;
         cleanup();
         reject(err);
+      };
+      const cancelThis = () => {
+        settleResolve({ cancelled: true });
       };
 
       const onPicked: NonNullable<LinenAndroidWindow['__linenOnAndroidBackupPicked']> = (
@@ -1444,6 +1479,7 @@ export const mailService = {
       };
 
       w.__linenOnAndroidBackupPicked = onPicked;
+      cancelPendingAndroidPick = cancelThis;
 
       try {
         const raw = bridge.pickBackupFile!();
@@ -1489,6 +1525,9 @@ export const mailService = {
         if (w.__linenOnAndroidBackupSaved === onSaved) {
           delete w.__linenOnAndroidBackupSaved;
         }
+        if (cancelPendingAndroidSave === cancelThis) {
+          cancelPendingAndroidSave = null;
+        }
       };
       const finish = (result: {
         status: 'saved' | 'cancelled' | 'error';
@@ -1499,6 +1538,9 @@ export const mailService = {
         settled = true;
         cleanup();
         resolve(result);
+      };
+      const cancelThis = () => {
+        finish({ status: 'cancelled' });
       };
 
       const onSaved: NonNullable<LinenAndroidWindow['__linenOnAndroidBackupSaved']> = (payload) => {
@@ -1517,6 +1559,7 @@ export const mailService = {
       };
 
       w.__linenOnAndroidBackupSaved = onSaved;
+      cancelPendingAndroidSave = cancelThis;
 
       try {
         const raw = bridge.saveBackupFile!(fileName, content);
@@ -1547,33 +1590,90 @@ export const mailService = {
     content: string
   ): Promise<{ status: 'launched' | 'error'; message?: string } | null> {
     const bridge = getAndroidBackupBridge();
-    if (!bridge || typeof bridge.shareBackupFile !== 'function') {
+    if (!bridge || typeof bridge.shareBackupFile !== 'function' || typeof window === 'undefined') {
       return null;
     }
-    try {
-      const raw = bridge.shareBackupFile(fileName, content);
-      let parsed: { status?: string; message?: string } | null = null;
+    const w = window as LinenAndroidWindow;
+
+    return new Promise((resolve) => {
+      let settled = false;
+      let timerId: number | null = null;
+      const cleanup = () => {
+        if (timerId !== null) {
+          window.clearTimeout(timerId);
+          timerId = null;
+        }
+        if (w.__linenOnAndroidBackupShared === onShared) {
+          delete w.__linenOnAndroidBackupShared;
+        }
+        if (cancelPendingAndroidShare === cancelThis) {
+          cancelPendingAndroidShare = null;
+        }
+      };
+      const finish = (result: { status: 'launched' | 'error'; message?: string }) => {
+        if (settled) return;
+        settled = true;
+        cleanup();
+        resolve(result);
+      };
+      const cancelThis = () => {
+        finish({ status: 'error', message: '已取消系统分享' });
+      };
+
+      const onShared: NonNullable<LinenAndroidWindow['__linenOnAndroidBackupShared']> = (
+        payload
+      ) => {
+        if (payload?.status === 'launched') {
+          finish({
+            status: 'launched',
+            message: payload.message || '已调起系统分享面板',
+          });
+          return;
+        }
+        finish({
+          status: 'error',
+          message: payload?.message || '调起系统分享失败',
+        });
+      };
+
+      w.__linenOnAndroidBackupShared = onShared;
+      cancelPendingAndroidShare = cancelThis;
+
       try {
-        parsed = raw ? JSON.parse(raw) : null;
-      } catch {
-        parsed = null;
+        const raw = bridge.shareBackupFile!(fileName, content);
+        let parsed: { status?: string; message?: string } | null = null;
+        try {
+          parsed = raw ? JSON.parse(raw) : null;
+        } catch {
+          parsed = null;
+        }
+        if (parsed?.status === 'launched') {
+          finish({
+            status: 'launched',
+            message: parsed.message || '已调起系统分享面板',
+          });
+          return;
+        }
+        if (parsed?.status === 'launching') {
+          timerId = window.setTimeout(() => {
+            finish({
+              status: 'error',
+              message: '调起系统分享超时，请改用「保存 .linenbackup 文件」或「复制加密备份文本」',
+            });
+          }, 8000);
+          return;
+        }
+        finish({
+          status: 'error',
+          message: parsed?.message || '调起系统分享失败',
+        });
+      } catch (err) {
+        finish({
+          status: 'error',
+          message: err instanceof Error ? err.message : String(err),
+        });
       }
-      if (parsed?.status === 'launched') {
-        return {
-          status: 'launched',
-          message: parsed.message || '已调起系统分享面板',
-        };
-      }
-      return {
-        status: 'error',
-        message: parsed?.message || '调起系统分享失败',
-      };
-    } catch (err) {
-      return {
-        status: 'error',
-        message: err instanceof Error ? err.message : String(err),
-      };
-    }
+    });
   },
 
   async pickEncryptedBackupDesktop(): Promise<PickedBackupFile | null> {
