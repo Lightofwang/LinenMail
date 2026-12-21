@@ -216,12 +216,15 @@ function patchMainActivity(fileProviderAuthorityPattern) {
 
   const patched = `package ${pkgName}
 
+import android.app.Activity
 import android.content.ActivityNotFoundException
+import android.content.ClipData
 import android.content.Intent
 import android.graphics.Color
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
+import android.provider.OpenableColumns
 import android.provider.Settings
 import android.view.View
 import android.view.ViewGroup
@@ -229,22 +232,54 @@ import android.view.WindowManager
 import android.webkit.JavascriptInterface
 import android.webkit.WebView
 import androidx.activity.OnBackPressedCallback
+import androidx.activity.result.ActivityResultLauncher
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.core.content.FileProvider
 import androidx.core.view.ViewCompat
 import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
 import org.json.JSONObject
+import java.io.ByteArrayOutputStream
 import java.io.File
 import java.io.IOException
+import java.nio.ByteBuffer
+import java.nio.charset.CharacterCodingException
+import java.nio.charset.CodingErrorAction
+import java.nio.charset.StandardCharsets
 import java.util.Locale
+import java.util.concurrent.Executors
 
 class MainActivity : TauriActivity() {
+  private val backupMaxBytes = 16 * 1024 * 1024
+
   @Volatile
   private var updaterBridgeAttached = false
 
   @Volatile
+  private var backupBridgeAttached = false
+
+  @Volatile
   private var pendingInstallApkPath: String? = null
+
+  @Volatile
+  private var backupPickInFlight = false
+
+  @Volatile
+  private var backupSaveInFlight = false
+
+  @Volatile
+  private var pendingSaveFileName: String? = null
+
+  @Volatile
+  private var pendingSaveBytes: ByteArray? = null
+
+  @Volatile
+  private var webViewRef: WebView? = null
+
+  private var backupPickLauncher: ActivityResultLauncher<Intent>? = null
+  private var backupSaveLauncher: ActivityResultLauncher<Intent>? = null
+  private val backupIoExecutor = Executors.newSingleThreadExecutor()
 
   private fun findWebView(root: View?): WebView? {
     if (root is WebView) return root
@@ -257,10 +292,16 @@ class MainActivity : TauriActivity() {
     return null
   }
 
-  private fun attachUpdaterBridge(webView: WebView) {
-    if (updaterBridgeAttached) return
-    updaterBridgeAttached = true
-    webView.addJavascriptInterface(AndroidUpdaterBridge(), "LinenAndroidUpdater")
+  private fun attachNativeBridges(webView: WebView) {
+    webViewRef = webView
+    if (!updaterBridgeAttached) {
+      updaterBridgeAttached = true
+      webView.addJavascriptInterface(AndroidUpdaterBridge(), "LinenAndroidUpdater")
+    }
+    if (!backupBridgeAttached) {
+      backupBridgeAttached = true
+      webView.addJavascriptInterface(AndroidBackupBridge(), "LinenAndroidBackup")
+    }
   }
 
   private fun buildBridgeJson(status: String, message: String): String {
@@ -268,6 +309,222 @@ class MainActivity : TauriActivity() {
       .put("status", status)
       .put("message", message)
       .toString()
+  }
+
+  private fun dispatchBackupJsCallback(callbackName: String, payload: JSONObject) {
+    val serialized = payload
+      .toString()
+      .replace("\\u2028", "\\\\u2028")
+      .replace("\\u2029", "\\\\u2029")
+    val script =
+      "(function(){ try { if (typeof window.$callbackName === 'function') { window.$callbackName($serialized); } } catch(_e) {} })();"
+    runOnUiThread {
+      val webView = webViewRef ?: findWebView(findViewById(android.R.id.content))
+      webView?.post {
+        webView.evaluateJavascript(script, null)
+      }
+    }
+  }
+
+  private fun sanitizeBackupFileName(rawName: String?): String {
+    val base = (rawName ?: "")
+      .substringAfterLast('/')
+      .substringAfterLast('\\\\')
+      .trim()
+    val sb = StringBuilder()
+    for (ch in base) {
+      if (ch.isLetterOrDigit() || ch == '.' || ch == '-' || ch == '_') {
+        sb.append(ch)
+      } else if (ch == ' ') {
+        sb.append('-')
+      }
+    }
+    var cleaned = sb.toString().trim('.', '-', '_')
+    if (cleaned.isEmpty()) {
+      cleaned = "linenmail-backup"
+    }
+    if (cleaned.length > 96) {
+      cleaned = cleaned.substring(0, 96)
+    }
+    if (!cleaned.lowercase(Locale.ROOT).endsWith(".linenbackup")) {
+      cleaned = "$cleaned.linenbackup"
+    }
+    return cleaned
+  }
+
+  private fun queryUriDisplayName(uri: Uri): String? {
+    return try {
+      contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use { cursor ->
+        if (cursor.moveToFirst()) {
+          val idx = cursor.getColumnIndex(OpenableColumns.DISPLAY_NAME)
+          if (idx >= 0) {
+            cursor.getString(idx)?.takeIf { it.isNotBlank() }
+          } else {
+            null
+          }
+        } else {
+          null
+        }
+      }
+    } catch (_: Exception) {
+      null
+    }
+  }
+
+  private fun readPickedBackupUriOnIoThread(uri: Uri) {
+    backupIoExecutor.execute {
+      try {
+        val displayName = queryUriDisplayName(uri) ?: "backup.linenbackup"
+        val inputStream = contentResolver.openInputStream(uri)
+        if (inputStream == null) {
+          dispatchBackupJsCallback(
+            "__linenOnAndroidBackupPicked",
+            JSONObject()
+              .put("status", "error")
+              .put("message", "无法读取所选文件，请确认文件管理器已授权访问")
+          )
+          return@execute
+        }
+
+        val rawBytes = inputStream.use { input ->
+          val out = ByteArrayOutputStream()
+          val buf = ByteArray(16384)
+          var total = 0
+          while (true) {
+            val read = input.read(buf)
+            if (read == -1) break
+            total += read
+            if (total > backupMaxBytes) {
+              dispatchBackupJsCallback(
+                "__linenOnAndroidBackupPicked",
+                JSONObject()
+                  .put("status", "error")
+                  .put("message", "备份文件体积超过 16 MB 上限，已拒绝读取")
+              )
+              return@execute
+            }
+            out.write(buf, 0, read)
+          }
+          out.toByteArray()
+        }
+
+        val contentText = StandardCharsets.UTF_8
+          .newDecoder()
+          .onMalformedInput(CodingErrorAction.REPORT)
+          .onUnmappableCharacter(CodingErrorAction.REPORT)
+          .decode(ByteBuffer.wrap(rawBytes))
+          .toString()
+
+        dispatchBackupJsCallback(
+          "__linenOnAndroidBackupPicked",
+          JSONObject()
+            .put("status", "ok")
+            .put("fileName", displayName)
+            .put("content", contentText)
+        )
+      } catch (_: CharacterCodingException) {
+        dispatchBackupJsCallback(
+          "__linenOnAndroidBackupPicked",
+          JSONObject()
+            .put("status", "error")
+            .put("message", "所选文件不是有效的 UTF-8 素笺备份文本，请确认选择了 .linenbackup 文件")
+        )
+      } catch (_: OutOfMemoryError) {
+        dispatchBackupJsCallback(
+          "__linenOnAndroidBackupPicked",
+          JSONObject()
+            .put("status", "error")
+            .put("message", "文件过大导致读取受限，请确认备份文件未超过 16 MB")
+        )
+      } catch (e: SecurityException) {
+        val detail = e.message?.takeIf { it.isNotBlank() } ?: "系统拒绝访问该文件"
+        dispatchBackupJsCallback(
+          "__linenOnAndroidBackupPicked",
+          JSONObject()
+            .put("status", "error")
+            .put("message", "无权限读取所选文件：$detail")
+        )
+      } catch (e: IOException) {
+        val detail = e.message?.takeIf { it.isNotBlank() } ?: "请重新选择备份文件"
+        dispatchBackupJsCallback(
+          "__linenOnAndroidBackupPicked",
+          JSONObject()
+            .put("status", "error")
+            .put("message", "读取备份文件失败：$detail")
+        )
+      } catch (e: Exception) {
+        val detail = e.message?.takeIf { it.isNotBlank() } ?: "请改用粘贴加密文本恢复"
+        dispatchBackupJsCallback(
+          "__linenOnAndroidBackupPicked",
+          JSONObject()
+            .put("status", "error")
+            .put("message", "读取备份文件异常：$detail")
+        )
+      } finally {
+        backupPickInFlight = false
+      }
+    }
+  }
+
+  private fun writeBackupUriOnIoThread(uri: Uri, targetBytes: ByteArray, fallbackFileName: String) {
+    backupIoExecutor.execute {
+      try {
+        val outputStream = try {
+          contentResolver.openOutputStream(uri, "wt")
+        } catch (_: Exception) {
+          null
+        } ?: contentResolver.openOutputStream(uri)
+
+        if (outputStream == null) {
+          dispatchBackupJsCallback(
+            "__linenOnAndroidBackupSaved",
+            JSONObject()
+              .put("status", "error")
+              .put("message", "无法写入目标保存位置，请改用「系统分享备份文件」")
+          )
+          return@execute
+        }
+
+        outputStream.use { out ->
+          out.write(targetBytes)
+          out.flush()
+        }
+
+        val savedName = queryUriDisplayName(uri) ?: fallbackFileName
+        dispatchBackupJsCallback(
+          "__linenOnAndroidBackupSaved",
+          JSONObject()
+            .put("status", "saved")
+            .put("fileName", savedName)
+        )
+      } catch (e: SecurityException) {
+        val detail = e.message?.takeIf { it.isNotBlank() } ?: "目标目录不可写"
+        dispatchBackupJsCallback(
+          "__linenOnAndroidBackupSaved",
+          JSONObject()
+            .put("status", "error")
+            .put("message", "无权限写入所选位置：$detail")
+        )
+      } catch (e: IOException) {
+        val detail = e.message?.takeIf { it.isNotBlank() } ?: "请检查可用存储空间"
+        dispatchBackupJsCallback(
+          "__linenOnAndroidBackupSaved",
+          JSONObject()
+            .put("status", "error")
+            .put("message", "写入备份文件失败：$detail")
+        )
+      } catch (e: Exception) {
+        val detail = e.message?.takeIf { it.isNotBlank() } ?: "请改用系统分享"
+        dispatchBackupJsCallback(
+          "__linenOnAndroidBackupSaved",
+          JSONObject()
+            .put("status", "error")
+            .put("message", "保存备份文件异常：$detail")
+        )
+      } finally {
+        backupSaveInFlight = false
+      }
+    }
   }
 
   private fun resolveTrustedApkFile(rawPath: String): File? {
@@ -345,6 +602,174 @@ class MainActivity : TauriActivity() {
     startInstallIntentOnUiThread(installIntent)
   }
 
+  private inner class AndroidBackupBridge {
+    @JavascriptInterface
+    fun pickBackupFile(): String {
+      if (backupPickInFlight) {
+        return buildBridgeJson("busy", "正在打开系统文件选择器，请稍候")
+      }
+      val launcher = backupPickLauncher
+        ?: return buildBridgeJson("error", "系统文件选择器尚未就绪，请稍后重试")
+
+      backupPickInFlight = true
+      runOnUiThread {
+        try {
+          val openDocIntent = Intent(Intent.ACTION_OPEN_DOCUMENT).apply {
+            addCategory(Intent.CATEGORY_OPENABLE)
+            type = "*/*"
+          }
+          launcher.launch(openDocIntent)
+        } catch (_: ActivityNotFoundException) {
+          try {
+            val fallbackIntent = Intent(Intent.ACTION_GET_CONTENT).apply {
+              addCategory(Intent.CATEGORY_OPENABLE)
+              type = "*/*"
+            }
+            launcher.launch(Intent.createChooser(fallbackIntent, "选择素笺加密备份文件"))
+          } catch (e: Exception) {
+            backupPickInFlight = false
+            val detail = e.message?.takeIf { it.isNotBlank() } ?: "未找到可用的文件管理器"
+            dispatchBackupJsCallback(
+              "__linenOnAndroidBackupPicked",
+              JSONObject()
+                .put("status", "launch_error")
+                .put("message", "无法调起系统文件选择器：$detail")
+            )
+          }
+        } catch (e: Exception) {
+          backupPickInFlight = false
+          val detail = e.message?.takeIf { it.isNotBlank() } ?: "请稍后重试"
+          dispatchBackupJsCallback(
+            "__linenOnAndroidBackupPicked",
+            JSONObject()
+              .put("status", "launch_error")
+              .put("message", "调起系统文件选择器失败：$detail")
+          )
+        }
+      }
+      return buildBridgeJson("launched", "正在打开系统文件选择器")
+    }
+
+    @JavascriptInterface
+    fun saveBackupFile(fileName: String, content: String): String {
+      if (backupSaveInFlight) {
+        return buildBridgeJson("busy", "正在打开系统保存对话框，请稍候")
+      }
+      val bytes = content.toByteArray(StandardCharsets.UTF_8)
+      if (bytes.isEmpty()) {
+        return buildBridgeJson("error", "备份内容为空，无法保存")
+      }
+      if (bytes.size > backupMaxBytes) {
+        return buildBridgeJson("error", "备份内容体积超过 16 MB 上限，已拒绝保存")
+      }
+      val launcher = backupSaveLauncher
+        ?: return buildBridgeJson("error", "系统保存对话框尚未就绪，请稍后重试")
+
+      val safeName = sanitizeBackupFileName(fileName)
+      pendingSaveFileName = safeName
+      pendingSaveBytes = bytes
+      backupSaveInFlight = true
+
+      runOnUiThread {
+        try {
+          val createDocIntent = Intent(Intent.ACTION_CREATE_DOCUMENT).apply {
+            addCategory(Intent.CATEGORY_OPENABLE)
+            type = "application/octet-stream"
+            putExtra(Intent.EXTRA_TITLE, safeName)
+          }
+          launcher.launch(createDocIntent)
+        } catch (_: ActivityNotFoundException) {
+          pendingSaveBytes = null
+          pendingSaveFileName = null
+          backupSaveInFlight = false
+          dispatchBackupJsCallback(
+            "__linenOnAndroidBackupSaved",
+            JSONObject()
+              .put("status", "error")
+              .put("message", "当前系统不支持直接另存为文件，请点击「系统分享备份文件」或「复制加密备份文本」")
+          )
+        } catch (e: Exception) {
+          pendingSaveBytes = null
+          pendingSaveFileName = null
+          backupSaveInFlight = false
+          val detail = e.message?.takeIf { it.isNotBlank() } ?: "请改用系统分享"
+          dispatchBackupJsCallback(
+            "__linenOnAndroidBackupSaved",
+            JSONObject()
+              .put("status", "error")
+              .put("message", "无法调起系统保存对话框：$detail")
+          )
+        }
+      }
+      return buildBridgeJson("launched", "请选择保存位置")
+    }
+
+    @JavascriptInterface
+    fun shareBackupFile(fileName: String, content: String): String {
+      return try {
+        val bytes = content.toByteArray(StandardCharsets.UTF_8)
+        if (bytes.isEmpty()) {
+          return buildBridgeJson("error", "备份内容为空，无法分享")
+        }
+        if (bytes.size > backupMaxBytes) {
+          return buildBridgeJson("error", "备份内容体积超过 16 MB 上限，无法分享")
+        }
+
+        val safeName = sanitizeBackupFileName(fileName)
+        val backupsDir = File(applicationContext.cacheDir, "backups")
+        if (!backupsDir.exists()) {
+          backupsDir.mkdirs()
+        }
+        // Keep cache tidy by removing older temporary share files
+        backupsDir.listFiles()?.forEach { existing ->
+          if (existing.isFile && existing.name != safeName) {
+            runCatching { existing.delete() }
+          }
+        }
+
+        val targetFile = File(backupsDir, safeName)
+        targetFile.writeBytes(bytes)
+
+        val authority = ${authorityExpr}
+        val contentUri = FileProvider.getUriForFile(this@MainActivity, authority, targetFile)
+        val sendIntent = Intent(Intent.ACTION_SEND).apply {
+          type = "application/octet-stream"
+          putExtra(Intent.EXTRA_STREAM, contentUri)
+          putExtra(Intent.EXTRA_SUBJECT, safeName)
+          putExtra(Intent.EXTRA_TITLE, safeName)
+          clipData = ClipData.newRawUri(safeName, contentUri)
+          addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+        }
+        val chooser = Intent.createChooser(sendIntent, "分享素笺加密备份文件").apply {
+          addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+        }
+
+        runOnUiThread {
+          try {
+            startActivity(chooser)
+          } catch (_: Exception) {
+            // Prevent unhandled crash if share sheet cannot be launched
+          }
+        }
+
+        JSONObject()
+          .put("status", "launched")
+          .put("fileName", safeName)
+          .put("message", "已调起系统分享面板")
+          .toString()
+      } catch (e: IllegalArgumentException) {
+        val detail = e.message?.takeIf { it.isNotBlank() } ?: "FileProvider 路径解析失败"
+        buildBridgeJson("error", "准备分享文件失败：$detail")
+      } catch (e: IOException) {
+        val detail = e.message?.takeIf { it.isNotBlank() } ?: "请检查可用存储空间"
+        buildBridgeJson("error", "写入临时分享文件失败：$detail")
+      } catch (e: Exception) {
+        val detail = e.message?.takeIf { it.isNotBlank() } ?: "请改用保存文件或复制加密文本"
+        buildBridgeJson("error", "调起系统分享失败：$detail")
+      }
+    }
+  }
+
   private inner class AndroidUpdaterBridge {
     @JavascriptInterface
     fun installApk(apkPath: String): String {
@@ -406,11 +831,57 @@ class MainActivity : TauriActivity() {
 
   override fun onWebViewCreate(webView: WebView) {
     super.onWebViewCreate(webView)
-    attachUpdaterBridge(webView)
+    attachNativeBridges(webView)
   }
 
   override fun onCreate(savedInstanceState: Bundle?) {
     super.onCreate(savedInstanceState)
+
+    // Register independent SAF launchers strictly before STARTED state (never reuse WryActivity.activityLauncher)
+    backupPickLauncher = registerForActivityResult(
+      ActivityResultContracts.StartActivityForResult()
+    ) { result ->
+      val pickedUri = if (result.resultCode == Activity.RESULT_OK) result.data?.data else null
+      if (pickedUri == null) {
+        backupPickInFlight = false
+        dispatchBackupJsCallback(
+          "__linenOnAndroidBackupPicked",
+          JSONObject().put("status", "cancelled")
+        )
+        return@registerForActivityResult
+      }
+      readPickedBackupUriOnIoThread(pickedUri)
+    }
+
+    backupSaveLauncher = registerForActivityResult(
+      ActivityResultContracts.StartActivityForResult()
+    ) { result ->
+      val targetBytes = pendingSaveBytes
+      val targetName = pendingSaveFileName ?: "linenmail-backup.linenbackup"
+      pendingSaveBytes = null
+      pendingSaveFileName = null
+
+      val targetUri = if (result.resultCode == Activity.RESULT_OK) result.data?.data else null
+      if (targetUri == null) {
+        backupSaveInFlight = false
+        dispatchBackupJsCallback(
+          "__linenOnAndroidBackupSaved",
+          JSONObject().put("status", "cancelled")
+        )
+        return@registerForActivityResult
+      }
+      if (targetBytes == null) {
+        backupSaveInFlight = false
+        dispatchBackupJsCallback(
+          "__linenOnAndroidBackupSaved",
+          JSONObject()
+            .put("status", "error")
+            .put("message", "待保存的备份内容已失效，请重新生成后重试")
+        )
+        return@registerForActivityResult
+      }
+      writeBackupUriOnIoThread(targetUri, targetBytes, targetName)
+    }
 
     val linenSurfaceColor = Color.parseColor("#FFF8F6")
     WindowCompat.setDecorFitsSystemWindows(window, false)
@@ -454,14 +925,14 @@ class MainActivity : TauriActivity() {
     // Fallback attachment for WebView instances initialized after onCreate
     window.decorView.post {
       findWebView(findViewById(android.R.id.content))?.let { webView ->
-        attachUpdaterBridge(webView)
+        attachNativeBridges(webView)
       }
     }
 
     // Route Android edge-swipe & hardware Back events into the WebView navigation stack
     onBackPressedDispatcher.addCallback(this, object : OnBackPressedCallback(true) {
       override fun handleOnBackPressed() {
-        val webView = findWebView(findViewById(android.R.id.content))
+        val webView = webViewRef ?: findWebView(findViewById(android.R.id.content))
         if (webView == null) {
           moveTaskToBack(true)
           return
@@ -497,12 +968,20 @@ class MainActivity : TauriActivity() {
       }
     }
   }
+
+  override fun onDestroy() {
+    pendingSaveBytes = null
+    pendingSaveFileName = null
+    webViewRef = null
+    backupIoExecutor.shutdownNow()
+    super.onDestroy()
+  }
 }
 `;
 
   fs.writeFileSync(mainActivityPath, patched, 'utf8');
   console.log(
-    `[patch-android] Patched ${mainActivityPath} with WindowInsets, cutout safe-area, Android back-gesture bridge & LinenAndroidUpdater`
+    `[patch-android] Patched ${mainActivityPath} with WindowInsets, cutout safe-area, Android back-gesture bridge, LinenAndroidUpdater & LinenAndroidBackup`
   );
 }
 

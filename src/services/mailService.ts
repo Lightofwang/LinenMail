@@ -175,8 +175,53 @@ function isDevMobileDemoPreview(): boolean {
   }
 }
 
+interface LinenAndroidBackupBridge {
+  pickBackupFile?: () => string;
+  saveBackupFile?: (fileName: string, content: string) => string;
+  shareBackupFile?: (fileName: string, content: string) => string;
+}
+
+interface LinenAndroidWindow extends Window {
+  LinenAndroidBackup?: LinenAndroidBackupBridge;
+  LinenAndroidUpdater?: unknown;
+  __linenOnAndroidBackupPicked?: (payload: {
+    status?: string;
+    fileName?: string;
+    content?: string;
+    message?: string;
+  }) => void;
+  __linenOnAndroidBackupSaved?: (payload: {
+    status?: string;
+    fileName?: string;
+    message?: string;
+  }) => void;
+}
+
+export class AndroidBackupBridgeLaunchError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = 'AndroidBackupBridgeLaunchError';
+  }
+}
+
+function getAndroidBackupBridge(): LinenAndroidBackupBridge | null {
+  if (typeof window === 'undefined') return null;
+  const w = window as LinenAndroidWindow;
+  return w.LinenAndroidBackup ?? null;
+}
+
+function hasAndroidNativeBridge(): boolean {
+  if (typeof window === 'undefined') return false;
+  const w = window as LinenAndroidWindow;
+  return Boolean(w.LinenAndroidBackup || w.LinenAndroidUpdater);
+}
+
 export function isMobileNativeRuntime(): boolean {
-  return (isTauriRuntime() && isMobileUserAgent()) || isDevMobileDemoPreview();
+  return (
+    hasAndroidNativeBridge() ||
+    (isTauriRuntime() && isMobileUserAgent()) ||
+    isDevMobileDemoPreview()
+  );
 }
 
 export function formatBytes(bytes: number): string {
@@ -1335,6 +1380,200 @@ export const mailService = {
       throw new Error('配置加密备份与恢复仅在素笺桌面端或 Android 客户端中可用');
     }
     return invoke<BackupExportResult>('export_encrypted_backup_text', { passphrase });
+  },
+
+  hasAndroidBackupBridge(): boolean {
+    const bridge = getAndroidBackupBridge();
+    return Boolean(
+      bridge &&
+        typeof bridge.pickBackupFile === 'function' &&
+        typeof bridge.saveBackupFile === 'function'
+    );
+  },
+
+  async pickEncryptedBackupAndroid(): Promise<PickedBackupFile | { cancelled: true } | null> {
+    const bridge = getAndroidBackupBridge();
+    if (!bridge || typeof bridge.pickBackupFile !== 'function' || typeof window === 'undefined') {
+      return null;
+    }
+    const w = window as LinenAndroidWindow;
+
+    return new Promise<PickedBackupFile | { cancelled: true } | null>((resolve, reject) => {
+      let settled = false;
+      const cleanup = () => {
+        if (w.__linenOnAndroidBackupPicked === onPicked) {
+          delete w.__linenOnAndroidBackupPicked;
+        }
+      };
+      const settleResolve = (value: PickedBackupFile | { cancelled: true } | null) => {
+        if (settled) return;
+        settled = true;
+        cleanup();
+        resolve(value);
+      };
+      const settleReject = (err: Error) => {
+        if (settled) return;
+        settled = true;
+        cleanup();
+        reject(err);
+      };
+
+      const onPicked: NonNullable<LinenAndroidWindow['__linenOnAndroidBackupPicked']> = (
+        payload
+      ) => {
+        if (!payload || payload.status === 'cancelled') {
+          settleResolve({ cancelled: true });
+          return;
+        }
+        if (payload.status === 'ok' && typeof payload.content === 'string') {
+          settleResolve({
+            fileName: payload.fileName || 'backup.linenbackup',
+            content: payload.content,
+            createdAt: '',
+            appVersion: '',
+          });
+          return;
+        }
+        if (payload.status === 'launch_error') {
+          settleReject(
+            new AndroidBackupBridgeLaunchError(payload.message || '无法调起系统文件选择器')
+          );
+          return;
+        }
+        settleReject(new Error(payload.message || '读取备份文件失败，请重试'));
+      };
+
+      w.__linenOnAndroidBackupPicked = onPicked;
+
+      try {
+        const raw = bridge.pickBackupFile!();
+        let parsed: { status?: string; message?: string } | null = null;
+        try {
+          parsed = raw ? JSON.parse(raw) : null;
+        } catch {
+          parsed = null;
+        }
+        if (parsed?.status === 'busy') {
+          settleReject(new Error(parsed.message || '正在打开系统文件选择器，请稍候'));
+          return;
+        }
+        if (parsed?.status === 'error') {
+          settleReject(
+            new AndroidBackupBridgeLaunchError(parsed.message || '调起系统文件选择器失败')
+          );
+          return;
+        }
+      } catch (err) {
+        settleReject(
+          new AndroidBackupBridgeLaunchError(
+            err instanceof Error ? err.message : String(err)
+          )
+        );
+      }
+    });
+  },
+
+  async saveEncryptedBackupAndroid(
+    fileName: string,
+    content: string
+  ): Promise<{ status: 'saved' | 'cancelled' | 'error'; fileName?: string; message?: string } | null> {
+    const bridge = getAndroidBackupBridge();
+    if (!bridge || typeof bridge.saveBackupFile !== 'function' || typeof window === 'undefined') {
+      return null;
+    }
+    const w = window as LinenAndroidWindow;
+
+    return new Promise((resolve) => {
+      let settled = false;
+      const cleanup = () => {
+        if (w.__linenOnAndroidBackupSaved === onSaved) {
+          delete w.__linenOnAndroidBackupSaved;
+        }
+      };
+      const finish = (result: {
+        status: 'saved' | 'cancelled' | 'error';
+        fileName?: string;
+        message?: string;
+      }) => {
+        if (settled) return;
+        settled = true;
+        cleanup();
+        resolve(result);
+      };
+
+      const onSaved: NonNullable<LinenAndroidWindow['__linenOnAndroidBackupSaved']> = (payload) => {
+        if (!payload || payload.status === 'cancelled') {
+          finish({ status: 'cancelled' });
+          return;
+        }
+        if (payload.status === 'saved') {
+          finish({ status: 'saved', fileName: payload.fileName || fileName });
+          return;
+        }
+        finish({
+          status: 'error',
+          message: payload.message || '保存备份文件失败，请改用系统分享或复制加密文本',
+        });
+      };
+
+      w.__linenOnAndroidBackupSaved = onSaved;
+
+      try {
+        const raw = bridge.saveBackupFile!(fileName, content);
+        let parsed: { status?: string; message?: string } | null = null;
+        try {
+          parsed = raw ? JSON.parse(raw) : null;
+        } catch {
+          parsed = null;
+        }
+        if (parsed?.status === 'busy' || parsed?.status === 'error') {
+          finish({
+            status: 'error',
+            message: parsed.message || '无法打开系统保存对话框',
+          });
+          return;
+        }
+      } catch (err) {
+        finish({
+          status: 'error',
+          message: err instanceof Error ? err.message : String(err),
+        });
+      }
+    });
+  },
+
+  async shareEncryptedBackupAndroid(
+    fileName: string,
+    content: string
+  ): Promise<{ status: 'launched' | 'error'; message?: string } | null> {
+    const bridge = getAndroidBackupBridge();
+    if (!bridge || typeof bridge.shareBackupFile !== 'function') {
+      return null;
+    }
+    try {
+      const raw = bridge.shareBackupFile(fileName, content);
+      let parsed: { status?: string; message?: string } | null = null;
+      try {
+        parsed = raw ? JSON.parse(raw) : null;
+      } catch {
+        parsed = null;
+      }
+      if (parsed?.status === 'launched') {
+        return {
+          status: 'launched',
+          message: parsed.message || '已调起系统分享面板',
+        };
+      }
+      return {
+        status: 'error',
+        message: parsed?.message || '调起系统分享失败',
+      };
+    } catch (err) {
+      return {
+        status: 'error',
+        message: err instanceof Error ? err.message : String(err),
+      };
+    }
   },
 
   async pickEncryptedBackupDesktop(): Promise<PickedBackupFile | null> {

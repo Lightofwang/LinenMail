@@ -1,6 +1,11 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { ResponsiveFormSheet } from '../components/ResponsiveFormSheet';
-import { CARDDAV_PRESETS, EMAIL_PROVIDER_PRESETS, mailService } from '../services/mailService';
+import {
+  AndroidBackupBridgeLaunchError,
+  CARDDAV_PRESETS,
+  EMAIL_PROVIDER_PRESETS,
+  mailService,
+} from '../services/mailService';
 import {
   AccountConfigInput,
   AppRoute,
@@ -154,6 +159,9 @@ export const AccountSettingsView: React.FC<AccountSettingsViewProps> = ({
   const [exportError, setExportError] = useState<string | null>(null);
   const [exportResult, setExportResult] = useState<BackupExportResult | null>(null);
   const [copiedBackupText, setCopiedBackupText] = useState(false);
+  const [savingBackupFile, setSavingBackupFile] = useState(false);
+  const [sharingBackupFile, setSharingBackupFile] = useState(false);
+  const [exportActionFeedback, setExportActionFeedback] = useState<string | null>(null);
 
   const [backupRestoreOpen, setBackupRestoreOpen] = useState(false);
   const [restoreSourceTab, setRestoreSourceTab] = useState<'file' | 'paste'>('file');
@@ -179,6 +187,7 @@ export const AccountSettingsView: React.FC<AccountSettingsViewProps> = ({
   const isNativeClient = mailService.isDesktop();
   const isMobileNative = mailService.isMobileNative();
   const isDesktopNative = isNativeClient && !isMobileNative;
+  const hasAndroidBackupBridge = mailService.hasAndroidBackupBridge();
 
   const handleCloseBackupExport = () => {
     setBackupExportOpen(false);
@@ -188,6 +197,9 @@ export const AccountSettingsView: React.FC<AccountSettingsViewProps> = ({
     setExportError(null);
     setExportResult(null);
     setCopiedBackupText(false);
+    setSavingBackupFile(false);
+    setSharingBackupFile(false);
+    setExportActionFeedback(null);
   };
 
   const handleCloseBackupRestore = () => {
@@ -420,6 +432,9 @@ export const AccountSettingsView: React.FC<AccountSettingsViewProps> = ({
     setExportError(null);
     setExportResult(null);
     setCopiedBackupText(false);
+    setSavingBackupFile(false);
+    setSharingBackupFile(false);
+    setExportActionFeedback(null);
     setBackupExportOpen(true);
   };
 
@@ -476,6 +491,7 @@ export const AccountSettingsView: React.FC<AccountSettingsViewProps> = ({
     setExportError(null);
     setExportResult(null);
     setCopiedBackupText(false);
+    setExportActionFeedback(null);
     setExportingBackup(true);
     try {
       const res = await mailService.exportEncryptedBackupText(exportPass);
@@ -539,11 +555,122 @@ export const AccountSettingsView: React.FC<AccountSettingsViewProps> = ({
     window.setTimeout(() => URL.revokeObjectURL(url), 1000);
   };
 
+  const handleSaveBackupFile = async () => {
+    if (!exportResult?.content || savingBackupFile) return;
+    setExportError(null);
+    setExportActionFeedback(null);
+    const targetName = exportResult.fileName || 'linenmail-backup.linenbackup';
+    if (hasAndroidBackupBridge) {
+      setSavingBackupFile(true);
+      try {
+        const res = await mailService.saveEncryptedBackupAndroid(targetName, exportResult.content);
+        if (!isMountedRef.current) return;
+        if (!res) {
+          handleDownloadBackupBlob();
+          return;
+        }
+        if (res.status === 'saved') {
+          setExportActionFeedback(`已保存备份文件：${res.fileName || targetName}`);
+        } else if (res.status === 'cancelled') {
+          setExportActionFeedback('已取消保存，可再次点击保存或改用系统分享');
+        } else {
+          setExportError(res.message || '保存备份文件失败，请改用「系统分享备份文件」或复制加密文本');
+        }
+      } catch (err) {
+        if (!isMountedRef.current) return;
+        setExportError(err instanceof Error ? err.message : String(err));
+      } finally {
+        if (isMountedRef.current) {
+          setSavingBackupFile(false);
+        }
+      }
+      return;
+    }
+    handleDownloadBackupBlob();
+  };
+
+  const handleShareBackupFile = async () => {
+    if (!exportResult?.content || sharingBackupFile) return;
+    setExportError(null);
+    setExportActionFeedback(null);
+    const targetName = exportResult.fileName || 'linenmail-backup.linenbackup';
+    setSharingBackupFile(true);
+    try {
+      const res = await mailService.shareEncryptedBackupAndroid(targetName, exportResult.content);
+      if (!isMountedRef.current) return;
+      if (!res) {
+        setExportError('当前环境不支持系统分享，请改用保存文件或复制加密文本');
+        return;
+      }
+      if (res.status === 'launched') {
+        setExportActionFeedback('已调起系统分享面板，可发送至微信、QQ 或鸿蒙中转站');
+      } else {
+        setExportError(res.message || '调起系统分享失败，请改用保存文件或复制加密文本');
+      }
+    } catch (err) {
+      if (!isMountedRef.current) return;
+      setExportError(err instanceof Error ? err.message : String(err));
+    } finally {
+      if (isMountedRef.current) {
+        setSharingBackupFile(false);
+      }
+    }
+  };
+
   const handlePickBackupFileClick = async () => {
     if (pickingBackupFile || restoringBackup) return;
     setRestoreError(null);
+
+    // Tier 1: Android / HarmonyOS ZhuoYiTong native SAF bridge
+    if (hasAndroidBackupBridge) {
+      setPickingBackupFile(true);
+      let shouldFallbackToWebInput = false;
+      try {
+        const picked = await mailService.pickEncryptedBackupAndroid();
+        if (!isMountedRef.current) return;
+        if (picked === null) {
+          shouldFallbackToWebInput = true;
+        } else if ('cancelled' in picked) {
+          return;
+        } else {
+          const check = inspectClientBackupEnvelope(picked.content);
+          if (!check.ok) {
+            setRestoreFileName('');
+            setRestoreContent('');
+            setRestoreMeta(null);
+            setRestoreError(check.error || '备份文件格式无效');
+            return;
+          }
+          setRestoreFileName(picked.fileName);
+          setRestoreContent(picked.content);
+          setRestoreMeta({
+            createdAt: check.createdAt || picked.createdAt || '',
+            appVersion: check.appVersion || picked.appVersion || '',
+          });
+          setRestoreSummary(null);
+        }
+      } catch (err) {
+        if (!isMountedRef.current) return;
+        if (err instanceof AndroidBackupBridgeLaunchError) {
+          shouldFallbackToWebInput = true;
+        } else {
+          setRestoreError(err instanceof Error ? err.message : String(err));
+        }
+      } finally {
+        if (isMountedRef.current) {
+          setPickingBackupFile(false);
+        }
+      }
+      if (shouldFallbackToWebInput) {
+        backupFileInputRef.current?.click();
+      }
+      return;
+    }
+
+    // Tier 2: Desktop native file dialog
     if (isDesktopNative) {
       setPickingBackupFile(true);
+      let shouldFallbackToWebInput = false;
       try {
         const picked = await mailService.pickEncryptedBackupDesktop();
         if (!isMountedRef.current) return;
@@ -558,14 +685,24 @@ export const AccountSettingsView: React.FC<AccountSettingsViewProps> = ({
         }
       } catch (err) {
         if (!isMountedRef.current) return;
-        setRestoreError(String(err));
+        const msg = err instanceof Error ? err.message : String(err);
+        if (msg.includes('MOBILE_USE_NATIVE_PICKER')) {
+          shouldFallbackToWebInput = true;
+        } else {
+          setRestoreError(msg);
+        }
       } finally {
         if (isMountedRef.current) {
           setPickingBackupFile(false);
         }
       }
+      if (shouldFallbackToWebInput) {
+        backupFileInputRef.current?.click();
+      }
       return;
     }
+
+    // Tier 3: Browser / WebView fallback input
     backupFileInputRef.current?.click();
   };
 
@@ -750,8 +887,10 @@ export const AccountSettingsView: React.FC<AccountSettingsViewProps> = ({
       <input
         ref={fileInputRef}
         type="file"
-        accept=".vcf,.csv,text/vcard,text/csv"
-        className="hidden"
+        accept={isMobileNative ? undefined : '.vcf,.csv,text/vcard,text/csv'}
+        className="sr-only"
+        tabIndex={-1}
+        aria-hidden="true"
         onChange={handleBrowserFilePick}
       />
 
@@ -1202,9 +1341,10 @@ export const AccountSettingsView: React.FC<AccountSettingsViewProps> = ({
       <input
         ref={backupFileInputRef}
         type="file"
-        accept=".linenbackup,.json,application/json,text/plain"
+        accept={isMobileNative ? undefined : '.linenbackup,.json,application/json,text/plain'}
         onChange={handleBrowserBackupFilePick}
-        className="hidden"
+        className="sr-only"
+        tabIndex={-1}
         aria-hidden="true"
       />
 
@@ -1750,21 +1890,39 @@ export const AccountSettingsView: React.FC<AccountSettingsViewProps> = ({
               )}
 
               {exportResult.content && (
-                <div className="flex flex-wrap items-center gap-2 pt-1">
-                  <button
-                    type="button"
-                    onClick={() => void handleCopyBackupText()}
-                    className="inline-flex items-center justify-center px-3.5 py-1.5 rounded-full bg-light-primary text-light-on-primary hover:bg-light-primary-container font-label text-label-md transition-colors cursor-pointer linen-touch-compact"
-                  >
-                    {copiedBackupText ? '已复制加密备份文本' : '复制加密备份文本'}
-                  </button>
-                  <button
-                    type="button"
-                    onClick={handleDownloadBackupBlob}
-                    className="inline-flex items-center justify-center px-3.5 py-1.5 rounded-full bg-light-surface-container-lowest border border-light-outline-variant/50 text-light-on-surface hover:bg-light-surface-container font-label text-label-md transition-colors cursor-pointer linen-touch-compact"
-                  >
-                    保存 .linenbackup 文件
-                  </button>
+                <div className="flex flex-col gap-2 pt-1">
+                  <div className="flex flex-wrap items-center gap-2">
+                    <button
+                      type="button"
+                      onClick={() => void handleCopyBackupText()}
+                      className="inline-flex items-center justify-center px-3.5 py-1.5 rounded-full bg-light-primary text-light-on-primary hover:bg-light-primary-container font-label text-label-md transition-colors cursor-pointer linen-touch-compact"
+                    >
+                      {copiedBackupText ? '已复制加密备份文本' : '复制加密备份文本'}
+                    </button>
+                    <button
+                      type="button"
+                      disabled={savingBackupFile}
+                      onClick={() => void handleSaveBackupFile()}
+                      className="inline-flex items-center justify-center px-3.5 py-1.5 rounded-full bg-light-surface-container-lowest border border-light-outline-variant/50 text-light-on-surface hover:bg-light-surface-container font-label text-label-md transition-colors disabled:opacity-55 cursor-pointer linen-touch-compact"
+                    >
+                      {savingBackupFile ? '正在保存...' : '保存 .linenbackup 文件'}
+                    </button>
+                    {hasAndroidBackupBridge && (
+                      <button
+                        type="button"
+                        disabled={sharingBackupFile}
+                        onClick={() => void handleShareBackupFile()}
+                        className="inline-flex items-center justify-center px-3.5 py-1.5 rounded-full bg-light-surface-container-lowest border border-light-outline-variant/50 text-light-on-surface hover:bg-light-surface-container font-label text-label-md transition-colors disabled:opacity-55 cursor-pointer linen-touch-compact"
+                      >
+                        {sharingBackupFile ? '正在调起分享...' : '系统分享备份文件'}
+                      </button>
+                    )}
+                  </div>
+                  {exportActionFeedback && (
+                    <div className="rounded-lg bg-light-surface-container-lowest/85 px-3 py-2 font-body text-label-sm text-light-on-surface">
+                      {exportActionFeedback}
+                    </div>
+                  )}
                 </div>
               )}
             </div>

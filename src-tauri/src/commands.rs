@@ -2477,7 +2477,7 @@ pub async fn pick_encrypted_backup_desktop(
     #[cfg(not(desktop))]
     {
         let _ = app;
-        Ok(None)
+        Err("MOBILE_USE_NATIVE_PICKER".to_string())
     }
 
     #[cfg(desktop)]

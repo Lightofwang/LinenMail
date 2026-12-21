@@ -26,13 +26,13 @@ export function shouldTriggerForegroundSync(input: ForegroundSyncCheck): boolean
 }
 
 /**
- * Detects mobile operating systems (Android / iOS) from the user agent string.
+ * Detects mobile operating systems (Android / iOS / HarmonyOS) from the user agent string.
  */
 export function isMobileUserAgent(userAgent?: string): boolean {
   const ua =
     userAgent ??
     (typeof navigator !== 'undefined' ? navigator.userAgent || '' : '');
-  return /Android|iPhone|iPad|iPod|Mobile/i.test(ua);
+  return /Android|iPhone|iPad|iPod|Mobile|HarmonyOS|OpenHarmony/i.test(ua);
 }
 
 /**
