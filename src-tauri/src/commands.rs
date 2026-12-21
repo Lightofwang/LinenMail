@@ -1,28 +1,23 @@
-use crate::carddav::{parse_csv_contacts, parse_vcards, sync_carddav_contacts_async};
-use crate::crypto;
-use crate::db::{format_bytes, sanitize_filename, ConfigBackupPayload, Database};
-use crate::mail_protocol::{
-    create_imap_folder_blocking, expunge_email_from_imap_blocking, expunge_emails_batch_blocking,
-    fetch_email_html_blocking, load_older_emails_blocking, move_email_to_folder_blocking,
-    move_emails_to_folder_batch_blocking, refetch_attachment_blocking,
-    refresh_imap_folders_blocking, send_email_blocking, sync_account_blocking,
-    sync_flag_to_imap_blocking, sync_imap_folder_blocking, test_connection_blocking,
-};
-use crate::models::*;
 use crate::updater;
-use base64::{engine::general_purpose::STANDARD as B64, Engine};
 use chrono::Local;
+use linenmail_core::crypto;
+#[cfg(not(desktop))]
+use linenmail_core::db::sanitize_filename;
+use linenmail_core::mail_protocol::SyncedMailNotification;
+use linenmail_core::models::*;
+use linenmail_core::{is_in_quiet_hours, MailEngine, SyncOutcome};
 use std::fs;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex, OnceLock};
+use std::sync::{Arc, Mutex};
 use tauri::{AppHandle, Emitter, Manager, State};
 #[cfg(desktop)]
 use tauri_plugin_dialog::DialogExt;
 use tauri_plugin_notification::NotificationExt;
+#[cfg(desktop)]
 use uuid::Uuid;
 
 pub struct AppState {
-    pub db: Arc<Mutex<Database>>,
+    pub engine: MailEngine,
     pub toast_queue: Arc<Mutex<Vec<FilterToastItem>>>,
     pub active_download_cancel: Arc<Mutex<Option<Arc<AtomicBool>>>>,
     pub last_update_check: Arc<Mutex<Option<UpdateCheckResult>>>,
@@ -50,8 +45,7 @@ impl Drop for ActiveDownloadGuard {
 
 #[tauri::command]
 pub fn get_workspace(state: State<'_, AppState>) -> Result<WorkspaceSnapshot, String> {
-    let db = state.db.lock().map_err(|_| "数据库锁异常".to_string())?;
-    db.get_workspace_snapshot()
+    state.engine.get_workspace_snapshot()
 }
 
 #[tauri::command]
@@ -61,18 +55,16 @@ pub fn search_emails(
     account_id: Option<String>,
     limit: Option<usize>,
 ) -> Result<Vec<EmailItem>, String> {
-    let db = state.db.lock().map_err(|_| "数据库锁异常".to_string())?;
-    let capped = limit.unwrap_or(200).clamp(1, 500);
-    db.search_emails(&query, account_id.as_deref(), capped)
+    state
+        .engine
+        .search_emails(&query, account_id.as_deref(), limit)
 }
 
 #[tauri::command]
 pub async fn test_account_connection(
     input: TestConnectionInput,
 ) -> Result<TestConnectionResult, String> {
-    tokio::task::spawn_blocking(move || test_connection_blocking(&input))
-        .await
-        .map_err(|e| format!("连接测试任务中断: {}", e))
+    MailEngine::test_account_connection(input).await
 }
 
 #[tauri::command]
@@ -80,20 +72,17 @@ pub fn save_account(
     state: State<'_, AppState>,
     input: AccountConfigInput,
 ) -> Result<ConnectedAccount, String> {
-    let db = state.db.lock().map_err(|_| "数据库锁异常".to_string())?;
-    db.save_account(&input)
+    state.engine.save_account(&input)
 }
 
 #[tauri::command]
 pub fn set_default_account(state: State<'_, AppState>, account_id: String) -> Result<(), String> {
-    let db = state.db.lock().map_err(|_| "数据库锁异常".to_string())?;
-    db.set_default_account(&account_id)
+    state.engine.set_default_account(&account_id)
 }
 
 #[tauri::command]
 pub fn delete_account(state: State<'_, AppState>, account_id: String) -> Result<(), String> {
-    let db = state.db.lock().map_err(|_| "数据库锁异常".to_string())?;
-    db.delete_account(&account_id)
+    state.engine.delete_account(&account_id)
 }
 
 #[tauri::command]
@@ -101,9 +90,8 @@ pub async fn sync_all_accounts(
     app: AppHandle,
     state: State<'_, AppState>,
 ) -> Result<SyncSummary, String> {
-    let db_arc = Arc::clone(&state.db);
-    let summary = run_sync_all_internal(&app, db_arc, true).await?;
-    Ok(summary)
+    let engine = state.engine.clone();
+    run_sync_all_internal(&app, engine, true).await
 }
 
 #[tauri::command]
@@ -113,165 +101,17 @@ pub async fn load_older_emails(
     folder_key: Option<String>,
     account_id: Option<String>,
 ) -> Result<LoadOlderResult, String> {
-    let limit = batch_size.unwrap_or(50).clamp(10, 100);
-    let target_key = folder_key
-        .map(|s| s.trim().to_string())
-        .filter(|s| !s.is_empty())
-        .unwrap_or_else(|| "inbox".to_string());
-    let scoped_account_id = account_id
-        .map(|s| s.trim().to_string())
-        .filter(|s| !s.is_empty());
-
-    if target_key != "inbox" {
-        if matches!(
-            target_key.as_str(),
-            "sent" | "trash" | "junk" | "archive" | "drafts"
-        ) {
-            let folder_accounts = {
-                let db = state.db.lock().map_err(|_| "数据库锁异常".to_string())?;
-                let folders = db.list_imap_folders_by_kind(&target_key)?;
-                let mut pairs = Vec::new();
-                for f in folders {
-                    if let Some(ref aid) = scoped_account_id {
-                        if &f.account_id != aid {
-                            continue;
-                        }
-                    }
-                    if let Some(acc) = db.get_account_with_secret(Some(&f.account_id))? {
-                        if acc.account.has_credentials {
-                            pairs.push((acc, f));
-                        }
-                    }
-                }
-                pairs
-            };
-            let db_for_task = Arc::clone(&state.db);
-            return tokio::task::spawn_blocking(move || -> Result<LoadOlderResult, String> {
-                let mut total_fetched = 0usize;
-                let mut any_more = false;
-                let mut errors = Vec::new();
-                for (acc, folder) in folder_accounts {
-                    match load_older_emails_blocking(
-                        &db_for_task,
-                        &acc,
-                        limit,
-                        &folder.folder_key,
-                        &folder.raw_name,
-                    ) {
-                        Ok((fetched, has_more)) => {
-                            total_fetched += fetched;
-                            if has_more {
-                                any_more = true;
-                            }
-                        }
-                        Err(err) => errors.push(err),
-                    }
-                }
-                Ok(LoadOlderResult {
-                    fetched_count: total_fetched,
-                    has_more: any_more,
-                    errors,
-                })
-            })
-            .await
-            .map_err(|e| format!("加载历史邮件任务中断: {}", e))?;
-        }
-
-        let (acc_opt, folder_opt) = {
-            let db = state.db.lock().map_err(|_| "数据库锁异常".to_string())?;
-            let folder = db.get_imap_folder(&target_key)?;
-            let acc = match &folder {
-                Some(f) => db.get_account_with_secret(Some(&f.account_id))?,
-                None => None,
-            };
-            (acc, folder)
-        };
-        let (Some(acc), Some(folder)) = (acc_opt, folder_opt) else {
-            return Ok(LoadOlderResult {
-                fetched_count: 0,
-                has_more: false,
-                errors: vec![],
-            });
-        };
-        let db_for_task = Arc::clone(&state.db);
-        let (fetched_count, has_more) = tokio::task::spawn_blocking(move || {
-            load_older_emails_blocking(&db_for_task, &acc, limit, &folder.folder_key, &folder.raw_name)
-        })
+    state
+        .engine
+        .load_older_emails(batch_size, folder_key, account_id)
         .await
-        .map_err(|e| format!("加载历史邮件任务中断: {}", e))??;
-
-        return Ok(LoadOlderResult {
-            fetched_count,
-            has_more,
-            errors: vec![],
-        });
-    }
-
-    let accounts = {
-        let db = state.db.lock().map_err(|_| "数据库锁异常".to_string())?;
-        db.list_accounts_with_secrets()?
-    };
-
-    let db_for_task = Arc::clone(&state.db);
-
-    let (fetched_count, has_more, errors) = tokio::task::spawn_blocking(move || {
-        let mut total_fetched = 0usize;
-        let mut any_has_more = false;
-        let mut errs = Vec::new();
-
-        for acc in accounts {
-            if !acc.account.has_credentials {
-                continue;
-            }
-            if let Some(ref aid) = scoped_account_id {
-                if &acc.account.id != aid {
-                    continue;
-                }
-            }
-            match load_older_emails_blocking(&db_for_task, &acc, limit, "inbox", "INBOX") {
-                Ok((cnt, more)) => {
-                    total_fetched += cnt;
-                    if more {
-                        any_has_more = true;
-                    }
-                }
-                Err(e) => errs.push(format!("{}: {}", acc.account.email, e)),
-            }
-        }
-        (total_fetched, any_has_more, errs)
-    })
-    .await
-    .map_err(|e| format!("加载历史邮件任务中断: {}", e))?;
-
-    Ok(LoadOlderResult {
-        fetched_count,
-        has_more,
-        errors,
-    })
 }
 
 #[tauri::command]
 pub async fn refresh_imap_folders(
     state: State<'_, AppState>,
 ) -> Result<Vec<ImapFolderItem>, String> {
-    let accounts = {
-        let db = state.db.lock().map_err(|_| "数据库锁异常".to_string())?;
-        db.list_accounts_with_secrets()?
-    };
-    let db_for_task = Arc::clone(&state.db);
-
-    tokio::task::spawn_blocking(move || -> Result<Vec<ImapFolderItem>, String> {
-        for acc in accounts {
-            if !acc.account.has_credentials {
-                continue;
-            }
-            let _ = refresh_imap_folders_blocking(&db_for_task, &acc);
-        }
-        let db = db_for_task.lock().map_err(|_| "数据库锁异常".to_string())?;
-        db.list_imap_folders()
-    })
-    .await
-    .map_err(|e| format!("刷新文件夹列表任务中断: {}", e))?
+    state.engine.refresh_imap_folders().await
 }
 
 #[tauri::command]
@@ -279,20 +119,7 @@ pub async fn sync_imap_folder(
     state: State<'_, AppState>,
     folder_id: String,
 ) -> Result<usize, String> {
-    let (acc, folder) = {
-        let db = state.db.lock().map_err(|_| "数据库锁异常".to_string())?;
-        let folder = db
-            .get_imap_folder(&folder_id)?
-            .ok_or_else(|| "未找到对应的邮箱文件夹".to_string())?;
-        let acc = db
-            .get_account_with_secret(Some(&folder.account_id))?
-            .ok_or_else(|| "未找到该文件夹所属的邮箱账户".to_string())?;
-        (acc, folder)
-    };
-    let db_for_task = Arc::clone(&state.db);
-    tokio::task::spawn_blocking(move || sync_imap_folder_blocking(&db_for_task, &acc, &folder))
-        .await
-        .map_err(|e| format!("同步文件夹任务中断: {}", e))?
+    state.engine.sync_imap_folder(folder_id).await
 }
 
 #[tauri::command]
@@ -301,17 +128,10 @@ pub async fn create_imap_folder(
     folder_name: String,
     account_id: Option<String>,
 ) -> Result<ImapFolderItem, String> {
-    let acc = {
-        let db = state.db.lock().map_err(|_| "数据库锁异常".to_string())?;
-        db.get_account_with_secret(account_id.as_deref())?
-            .ok_or_else(|| "请先连接一个邮箱账户后再新建文件夹".to_string())?
-    };
-    let db_for_task = Arc::clone(&state.db);
-    tokio::task::spawn_blocking(move || {
-        create_imap_folder_blocking(&db_for_task, &acc, &folder_name)
-    })
-    .await
-    .map_err(|e| format!("创建文件夹任务中断: {}", e))?
+    state
+        .engine
+        .create_imap_folder(folder_name, account_id)
+        .await
 }
 
 #[tauri::command]
@@ -320,203 +140,50 @@ pub async fn move_email_to_folder(
     email_id: String,
     target_folder_key: String,
 ) -> Result<(), String> {
-    let (remote_info, target_mailbox_opt, stored_folder_key, is_archive) = {
-        let db = state.db.lock().map_err(|_| "数据库锁异常".to_string())?;
-        let remote_ref = db.get_email_remote_ref(&email_id)?;
-        let account_id_opt = remote_ref.as_ref().map(|(aid, _, _)| aid.clone()).or_else(|| {
-            db.get_email_folder_and_account(&email_id)
-                .ok()
-                .flatten()
-                .and_then(|(aid, _)| aid)
-        });
-
-        let (target_mbx, resolved_key) = if target_folder_key == "inbox" {
-            (Some("INBOX".to_string()), "inbox".to_string())
-        } else if matches!(
-            target_folder_key.as_str(),
-            "trash" | "junk" | "archive" | "sent"
-        ) {
-            if let Some(ref aid) = account_id_opt {
-                if let Some(f) = db.get_imap_folder_by_kind(aid, &target_folder_key)? {
-                    (Some(f.raw_name), f.folder_key)
-                } else {
-                    (None, target_folder_key.clone())
-                }
-            } else {
-                (None, target_folder_key.clone())
-            }
-        } else if target_folder_key.starts_with("imap:") {
-            let mbx = db.get_imap_folder(&target_folder_key)?.map(|f| f.raw_name);
-            (mbx, target_folder_key.clone())
-        } else {
-            (None, target_folder_key.clone())
-        };
-
-        let acc = match &remote_ref {
-            Some((aid, _, _)) => db.get_account_with_secret(Some(aid))?,
-            None => None,
-        };
-        ((remote_ref, acc), target_mbx, resolved_key, target_folder_key == "archive")
-    };
-
-    if let ((Some((_, uid, source_mailbox)), Some(acc)), Some(target_mailbox)) =
-        (remote_info, target_mailbox_opt)
-    {
-        if acc.account.has_credentials {
-            tokio::task::spawn_blocking(move || {
-                move_email_to_folder_blocking(&acc, &source_mailbox, uid, &target_mailbox)
-            })
-            .await
-            .map_err(|e| format!("移动远端邮件任务中断: {}", e))??;
-        }
-    }
-
-    let db = state.db.lock().map_err(|_| "数据库锁异常".to_string())?;
-    db.move_email_folder(&email_id, &stored_folder_key, is_archive)
+    state
+        .engine
+        .move_email_to_folder(email_id, target_folder_key)
+        .await
 }
 
-fn sync_mutex() -> &'static tokio::sync::Mutex<()> {
-    static LOCK: OnceLock<tokio::sync::Mutex<()>> = OnceLock::new();
-    LOCK.get_or_init(|| tokio::sync::Mutex::new(()))
+fn dispatch_sync_outcome_notifications(app: &AppHandle, engine: &MailEngine, outcome: &SyncOutcome) {
+    if outcome.notify_enabled
+        && !outcome.incoming_notifications.is_empty()
+        && !is_in_quiet_hours(outcome.quiet_night_mode)
+    {
+        let labels = engine.list_labels().unwrap_or_default();
+        deliver_incoming_mail_notifications(app, &outcome.incoming_notifications, &labels);
+    }
 }
 
 pub async fn run_sync_all_internal(
     app: &AppHandle,
-    db_arc: Arc<Mutex<Database>>,
+    engine: MailEngine,
     emit_event: bool,
 ) -> Result<SyncSummary, String> {
-    let _sync_guard = sync_mutex().lock().await;
-
-    let accounts = {
-        let db = db_arc.lock().map_err(|_| "数据库锁异常".to_string())?;
-        db.list_accounts_with_secrets()?
-    };
-
-    let (notify_enabled, quiet_night) = {
-        let db = db_arc.lock().map_err(|_| "数据库锁异常".to_string())?;
-        let settings = db.get_system_settings()?;
-        let profile = db.get_user_profile()?;
-        (settings.desktop_notifications, profile.quiet_night_mode)
-    };
-
-    let db_for_task = Arc::clone(&db_arc);
-    let (fetched_count, synced_accounts, errors, notifications) =
-        tokio::task::spawn_blocking(move || {
-            let mut total_fetched = 0usize;
-            let mut synced_cnt = 0usize;
-            let mut errs = Vec::new();
-            let mut notifs = Vec::new();
-
-            for acc in accounts {
-                if !acc.account.has_credentials {
-                    continue;
-                }
-                synced_cnt += 1;
-                match sync_account_blocking(&db_for_task, &acc) {
-                    Ok((cnt, mut ns)) => {
-                        total_fetched += cnt;
-                        notifs.append(&mut ns);
-                    }
-                    Err(e) => errs.push(format!("{}: {}", acc.account.email, e)),
-                }
-            }
-            (total_fetched, synced_cnt, errs, notifs)
-        })
-        .await
-        .map_err(|e| format!("同步任务中断: {}", e))?;
-
-    let new_unread_count = notifications.len();
-
-    // Deliver new unread mail alerts (styled bottom-right overlay on desktop, native notification on mobile)
-    if notify_enabled && new_unread_count > 0 && !is_in_quiet_hours(quiet_night) {
-        let labels = db_arc
-            .lock()
-            .ok()
-            .and_then(|db| db.list_labels(&[]).ok())
-            .unwrap_or_default();
-        deliver_incoming_mail_notifications(app, &notifications, &labels);
-    }
-
-    let summary = SyncSummary {
-        fetched_count,
-        new_unread_count,
-        synced_accounts,
-        errors,
-        synced_at: Local::now().format("%H:%M:%S").to_string(),
-    };
+    let outcome = engine.sync_all_accounts().await?;
+    dispatch_sync_outcome_notifications(app, &engine, &outcome);
 
     if emit_event {
-        let _ = app.emit("linenmail://sync-complete", &summary);
+        let _ = app.emit("linenmail://sync-complete", &outcome.summary);
     }
-    Ok(summary)
+    Ok(outcome.summary)
 }
 
 #[cfg(desktop)]
 pub async fn run_sync_account_internal(
     app: &AppHandle,
-    db_arc: Arc<Mutex<Database>>,
+    engine: MailEngine,
     account_id: String,
     emit_event: bool,
 ) -> Result<SyncSummary, String> {
-    let _sync_guard = sync_mutex().lock().await;
+    let outcome = engine.sync_account(account_id).await?;
+    dispatch_sync_outcome_notifications(app, &engine, &outcome);
 
-    let target_account = {
-        let db = db_arc.lock().map_err(|_| "数据库锁异常".to_string())?;
-        db.list_accounts_with_secrets()?
-            .into_iter()
-            .find(|a| a.account.id == account_id && a.account.has_credentials)
-    };
-
-    let Some(acc) = target_account else {
-        return Ok(SyncSummary {
-            fetched_count: 0,
-            new_unread_count: 0,
-            synced_accounts: 0,
-            errors: vec![],
-            synced_at: Local::now().format("%H:%M:%S").to_string(),
-        });
-    };
-
-    let (notify_enabled, quiet_night) = {
-        let db = db_arc.lock().map_err(|_| "数据库锁异常".to_string())?;
-        let settings = db.get_system_settings()?;
-        let profile = db.get_user_profile()?;
-        (settings.desktop_notifications, profile.quiet_night_mode)
-    };
-
-    let db_for_task = Arc::clone(&db_arc);
-    let (fetched_count, errors, notifications) = tokio::task::spawn_blocking(move || {
-        match sync_account_blocking(&db_for_task, &acc) {
-            Ok((cnt, ns)) => (cnt, vec![], ns),
-            Err(e) => (0, vec![format!("{}: {}", acc.account.email, e)], vec![]),
-        }
-    })
-    .await
-    .map_err(|e| format!("实时推送同步任务中断: {}", e))?;
-
-    let new_unread_count = notifications.len();
-
-    if notify_enabled && new_unread_count > 0 && !is_in_quiet_hours(quiet_night) {
-        let labels = db_arc
-            .lock()
-            .ok()
-            .and_then(|db| db.list_labels(&[]).ok())
-            .unwrap_or_default();
-        deliver_incoming_mail_notifications(app, &notifications, &labels);
+    if emit_event && (outcome.summary.fetched_count > 0 || !outcome.summary.errors.is_empty()) {
+        let _ = app.emit("linenmail://sync-complete", &outcome.summary);
     }
-
-    let summary = SyncSummary {
-        fetched_count,
-        new_unread_count,
-        synced_accounts: 1,
-        errors,
-        synced_at: Local::now().format("%H:%M:%S").to_string(),
-    };
-
-    if emit_event && (fetched_count > 0 || !summary.errors.is_empty()) {
-        let _ = app.emit("linenmail://sync-complete", &summary);
-    }
-    Ok(summary)
+    Ok(outcome.summary)
 }
 
 #[tauri::command]
@@ -524,10 +191,7 @@ pub async fn send_email(
     state: State<'_, AppState>,
     payload: SendEmailPayload,
 ) -> Result<EmailItem, String> {
-    let db_arc = Arc::clone(&state.db);
-    tokio::task::spawn_blocking(move || send_email_blocking(&db_arc, &payload))
-        .await
-        .map_err(|e| format!("发信任务中断: {}", e))?
+    state.engine.send_email(payload).await
 }
 
 #[tauri::command]
@@ -535,38 +199,22 @@ pub fn schedule_email(
     state: State<'_, AppState>,
     item: ScheduledEmailItem,
 ) -> Result<ScheduledEmailItem, String> {
-    let db = state.db.lock().map_err(|_| "数据库锁异常".to_string())?;
-    let mut record = item;
-    if record.id.is_empty() {
-        record.id = format!("sched-{}", Uuid::new_v4());
-    }
-    record.status = "pending".into();
-    db.add_scheduled_email(&record)?;
-    Ok(record)
+    state.engine.schedule_email(item)
 }
 
 #[tauri::command]
 pub fn cancel_scheduled_email(state: State<'_, AppState>, id: String) -> Result<(), String> {
-    let db = state.db.lock().map_err(|_| "数据库锁异常".to_string())?;
-    db.cancel_scheduled_email(&id)
+    state.engine.cancel_scheduled_email(&id)
 }
 
 #[tauri::command]
 pub fn save_draft(state: State<'_, AppState>, draft: DraftItem) -> Result<DraftItem, String> {
-    let db = state.db.lock().map_err(|_| "数据库锁异常".to_string())?;
-    let mut d = draft;
-    if d.id.is_empty() {
-        d.id = format!("draft-{}", Uuid::new_v4());
-    }
-    d.updated_at = Local::now().format("%H:%M").to_string();
-    db.save_draft(&d)?;
-    Ok(d)
+    state.engine.save_draft(draft)
 }
 
 #[tauri::command]
 pub fn delete_draft(state: State<'_, AppState>, id: String) -> Result<(), String> {
-    let db = state.db.lock().map_err(|_| "数据库锁异常".to_string())?;
-    db.delete_draft(&id)
+    state.engine.delete_draft(&id)
 }
 
 #[tauri::command]
@@ -578,89 +226,15 @@ pub async fn update_email_flags(
     archived: Option<bool>,
     tag: Option<String>,
 ) -> Result<(), String> {
-    let remote_info = {
-        let db = state.db.lock().map_err(|_| "数据库锁异常".to_string())?;
-        db.update_email_flags(&email_id, unread, starred, archived, tag)?;
-        if unread.is_some() || starred.is_some() {
-            if let Some((aid, uid, mailbox)) = db.get_email_remote_ref(&email_id)? {
-                db.get_account_with_secret(Some(&aid))?
-                    .map(|acc| (acc, uid, mailbox))
-            } else {
-                None
-            }
-        } else {
-            None
-        }
-    };
-
-    // Best-effort sync flags back to remote IMAP server in background
-    if let Some((acc, uid, mailbox)) = remote_info {
-        let mut cmds = Vec::new();
-        if let Some(u) = unread {
-            cmds.push(if u { "-FLAGS (\\Seen)" } else { "+FLAGS (\\Seen)" });
-        }
-        if let Some(s) = starred {
-            cmds.push(if s { "+FLAGS (\\Flagged)" } else { "-FLAGS (\\Flagged)" });
-        }
-        if !cmds.is_empty() {
-            tokio::task::spawn_blocking(move || {
-                for cmd in cmds {
-                    let _ = sync_flag_to_imap_blocking(&acc, &mailbox, uid, cmd);
-                }
-            });
-        }
-    }
-    Ok(())
+    state
+        .engine
+        .update_email_flags(email_id, unread, starred, archived, tag)
+        .await
 }
 
 #[tauri::command]
 pub async fn delete_email(state: State<'_, AppState>, email_id: String) -> Result<bool, String> {
-    let (already_in_trash, remote_info, target_trash_mailbox) = {
-        let db = state.db.lock().map_err(|_| "数据库锁异常".to_string())?;
-        let (acc_id_opt, current_folder) = db
-            .get_email_folder_and_account(&email_id)?
-            .unwrap_or((None, String::new()));
-        let in_trash = db.is_trash_folder_key(&current_folder);
-
-        let remote_ref = db.get_email_remote_ref(&email_id)?;
-        let acc = match &remote_ref {
-            Some((aid, _, _)) => db.get_account_with_secret(Some(aid))?,
-            None => None,
-        };
-
-        if in_trash {
-            db.delete_email(&email_id)?;
-            (true, remote_ref.zip(acc), None)
-        } else {
-            let trash_folder = match acc_id_opt.as_deref() {
-                Some(aid) => db.get_imap_folder_by_kind(aid, "trash")?,
-                None => None,
-            };
-            let target_key = trash_folder
-                .as_ref()
-                .map(|f| f.folder_key.clone())
-                .unwrap_or_else(|| "trash".to_string());
-            let target_mbx = trash_folder.map(|f| f.raw_name);
-            db.move_email_folder(&email_id, &target_key, false)?;
-            (false, remote_ref.zip(acc), target_mbx)
-        }
-    };
-
-    if let Some(((_, uid, source_mailbox), acc)) = remote_info {
-        if acc.account.has_credentials {
-            if already_in_trash {
-                tokio::task::spawn_blocking(move || {
-                    let _ = expunge_email_from_imap_blocking(&acc, &source_mailbox, uid);
-                });
-            } else if let Some(target_mbx) = target_trash_mailbox {
-                tokio::task::spawn_blocking(move || {
-                    let _ = move_email_to_folder_blocking(&acc, &source_mailbox, uid, &target_mbx);
-                });
-            }
-        }
-    }
-
-    Ok(already_in_trash)
+    state.engine.delete_email(email_id).await
 }
 
 #[tauri::command]
@@ -668,26 +242,7 @@ pub async fn permanent_delete_email(
     state: State<'_, AppState>,
     email_id: String,
 ) -> Result<(), String> {
-    let remote_info = {
-        let db = state.db.lock().map_err(|_| "数据库锁异常".to_string())?;
-        let info = if let Some((aid, uid, mailbox)) = db.get_email_remote_ref(&email_id)? {
-            db.get_account_with_secret(Some(&aid))?
-                .map(|acc| (acc, uid, mailbox))
-        } else {
-            None
-        };
-        db.delete_email(&email_id)?;
-        info
-    };
-
-    if let Some((acc, uid, mailbox)) = remote_info {
-        if acc.account.has_credentials {
-            tokio::task::spawn_blocking(move || {
-                let _ = expunge_email_from_imap_blocking(&acc, &mailbox, uid);
-            });
-        }
-    }
-    Ok(())
+    state.engine.permanent_delete_email(email_id).await
 }
 
 #[tauri::command]
@@ -695,77 +250,7 @@ pub async fn empty_trash(
     state: State<'_, AppState>,
     account_id: Option<String>,
 ) -> Result<usize, String> {
-    let scoped_aid = account_id
-        .as_deref()
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .map(str::to_string);
-    let (count, grouped_remote) = {
-        let db = state.db.lock().map_err(|_| "数据库锁异常".to_string())?;
-        let trash_items = db.list_trash_emails_for_empty(scoped_aid.as_deref())?;
-        if trash_items.is_empty() {
-            return Ok(0);
-        }
-        let ids: Vec<String> = trash_items.iter().map(|(id, _)| id.clone()).collect();
-        let mut by_account: std::collections::HashMap<String, Vec<(u32, String)>> =
-            std::collections::HashMap::new();
-        for (_, remote_opt) in trash_items {
-            if let Some((aid, uid, mbx)) = remote_opt {
-                by_account.entry(aid).or_default().push((uid, mbx));
-            }
-        }
-
-        let mut tasks = Vec::new();
-        for (aid, items) in by_account {
-            if let Some(acc) = db.get_account_with_secret(Some(&aid))? {
-                if acc.account.has_credentials {
-                    tasks.push((acc, items));
-                }
-            }
-        }
-
-        db.mark_emails_permanently_deleted(&ids)?;
-        (ids.len(), tasks)
-    };
-
-    if !grouped_remote.is_empty() {
-        tokio::task::spawn_blocking(move || {
-            for (acc, items) in grouped_remote {
-                let _ = expunge_emails_batch_blocking(&acc, &items);
-            }
-        });
-    }
-
-    Ok(count)
-}
-
-fn build_attachments_from_paths(paths: Vec<std::path::PathBuf>) -> Vec<EmailAttachment> {
-    let mut result = Vec::new();
-    for path in paths {
-        let Ok(meta) = fs::metadata(&path) else {
-            continue;
-        };
-        if !meta.is_file() {
-            continue;
-        }
-        let name = path
-            .file_name()
-            .and_then(|n| n.to_str())
-            .unwrap_or("attachment.bin")
-            .to_string();
-        let size_bytes = meta.len() as i64;
-        result.push(EmailAttachment {
-            id: format!("att-{}", Uuid::new_v4()),
-            name: sanitize_filename(&name),
-            size: format_bytes(size_bytes),
-            size_bytes,
-            mime_type: guess_mime(&name),
-            local_path: Some(path.to_string_lossy().to_string()),
-            cached: true,
-            content_base64: None,
-        });
-    }
-    result
+    state.engine.empty_trash(account_id).await
 }
 
 #[tauri::command]
@@ -787,7 +272,7 @@ pub async fn pick_attachment_files(
                 .into_iter()
                 .filter_map(|fp| fp.into_path().ok())
                 .collect();
-            Ok(build_attachments_from_paths(paths))
+            Ok(MailEngine::build_attachments_from_paths(paths))
         })
         .await
         .map_err(|e| format!("打开文件选择框失败: {}", e))?
@@ -800,15 +285,7 @@ pub async fn pick_attachment_files(
 
 #[tauri::command]
 pub async fn read_attachment_paths(paths: Vec<String>) -> Result<Vec<EmailAttachment>, String> {
-    tokio::task::spawn_blocking(move || {
-        let path_bufs: Vec<std::path::PathBuf> = paths
-            .into_iter()
-            .map(|p| std::path::PathBuf::from(p.trim()))
-            .collect();
-        Ok(build_attachments_from_paths(path_bufs))
-    })
-    .await
-    .map_err(|e| format!("读取拖拽附件失败: {}", e))?
+    MailEngine::read_attachment_paths(paths).await
 }
 
 #[tauri::command]
@@ -818,47 +295,10 @@ pub async fn download_attachment(
     attachment_id: String,
     fallback_name: Option<String>,
 ) -> Result<Option<String>, String> {
-    let db_arc = Arc::clone(&state.db);
+    let engine = state.engine.clone();
     tokio::task::spawn_blocking(move || {
-        let (bytes, filename) = {
-            let db = db_arc.lock().map_err(|_| "数据库锁异常".to_string())?;
-            let rec = db.get_attachment_record(&attachment_id)?;
-            if let Some(att_rec) = rec {
-                let mut cached_bytes: Option<Vec<u8>> = None;
-                if let Some(ref rel) = att_rec.cache_rel_path {
-                    if let Ok(path) = db.safe_cache_path(rel) {
-                        if path.exists() {
-                            cached_bytes = fs::read(path).ok();
-                        }
-                    }
-                }
-
-                let data = if let Some(b) = cached_bytes {
-                    b
-                } else {
-                    // On-demand IMAP refetch if local cache was cleaned
-                    let remote = db.get_email_remote_ref(&att_rec.email_id)?;
-                    if let Some((aid, uid, mailbox)) = remote {
-                        if let Some(acc) = db.get_account_with_secret(Some(&aid))? {
-                            let refetched =
-                                refetch_attachment_blocking(&acc, &mailbox, uid, att_rec.part_index)?;
-                            if let Ok(rel) = db.write_attachment_to_cache(&att_rec.id, &att_rec.name, &refetched) {
-                                let _ = db.update_attachment_cache_path(&att_rec.id, &rel);
-                            }
-                            refetched
-                        } else {
-                            return Err("未找到所属邮箱账户，无法下载附件".into());
-                        }
-                    } else {
-                        return Err("该附件未在本地缓存，且无关联的远端邮件记录".into());
-                    }
-                };
-                (data, sanitize_filename(&att_rec.name))
-            } else {
-                let name = sanitize_filename(fallback_name.as_deref().unwrap_or("attachment.txt"));
-                return Err(format!("本地数据库中未找到附件「{}」的二进制缓存", name));
-            }
-        };
+        let (bytes, filename) = engine
+            .read_or_refetch_attachment_blocking(&attachment_id, fallback_name.as_deref())?;
 
         #[cfg(desktop)]
         {
@@ -903,61 +343,20 @@ pub async fn get_attachment_base64(
     attachment_id: String,
     fallback_name: Option<String>,
 ) -> Result<(String, String), String> {
-    let db_arc = Arc::clone(&state.db);
-    tokio::task::spawn_blocking(move || {
-        let db = db_arc.lock().map_err(|_| "数据库锁异常".to_string())?;
-        let rec = db.get_attachment_record(&attachment_id)?;
-        if let Some(att_rec) = rec {
-            let mut cached_bytes: Option<Vec<u8>> = None;
-            if let Some(ref rel) = att_rec.cache_rel_path {
-                if let Ok(path) = db.safe_cache_path(rel) {
-                    if path.exists() {
-                        cached_bytes = fs::read(path).ok();
-                    }
-                }
-            }
-
-            let data = if let Some(b) = cached_bytes {
-                b
-            } else {
-                let remote = db.get_email_remote_ref(&att_rec.email_id)?;
-                if let Some((aid, uid, mailbox)) = remote {
-                    if let Some(acc) = db.get_account_with_secret(Some(&aid))? {
-                        let refetched =
-                            refetch_attachment_blocking(&acc, &mailbox, uid, att_rec.part_index)?;
-                        if let Ok(rel) =
-                            db.write_attachment_to_cache(&att_rec.id, &att_rec.name, &refetched)
-                        {
-                            let _ = db.update_attachment_cache_path(&att_rec.id, &rel);
-                        }
-                        refetched
-                    } else {
-                        return Err("未找到所属邮箱账户，无法下载附件".into());
-                    }
-                } else {
-                    return Err("该附件未在本地缓存，且无关联的远端邮件记录".into());
-                }
-            };
-            Ok((sanitize_filename(&att_rec.name), B64.encode(data)))
-        } else {
-            let name = sanitize_filename(fallback_name.as_deref().unwrap_or("attachment.txt"));
-            Err(format!("本地数据库中未找到附件「{}」的二进制缓存", name))
-        }
-    })
-    .await
-    .map_err(|e| format!("读取附件任务中断: {}", e))?
+    state
+        .engine
+        .get_attachment_base64(attachment_id, fallback_name)
+        .await
 }
 
 #[tauri::command]
 pub fn get_cache_stats(state: State<'_, AppState>) -> Result<CacheStats, String> {
-    let db = state.db.lock().map_err(|_| "数据库锁异常".to_string())?;
-    Ok(db.get_cache_stats())
+    state.engine.get_cache_stats()
 }
 
 #[tauri::command]
 pub fn clear_attachment_cache(state: State<'_, AppState>) -> Result<CacheStats, String> {
-    let db = state.db.lock().map_err(|_| "数据库锁异常".to_string())?;
-    db.clear_attachment_cache()
+    state.engine.clear_attachment_cache()
 }
 
 #[tauri::command]
@@ -966,130 +365,37 @@ pub async fn save_filter_rule(
     rule: FilterRuleItem,
     apply_existing: bool,
 ) -> Result<i64, String> {
-    let remote_moves = if apply_existing {
-        if let Some(ref target_key) = rule.action_folder {
-            let tf = target_key.trim();
-            if tf.starts_with("imap:") {
-                let db = state.db.lock().map_err(|_| "数据库锁异常".to_string())?;
-                if let Some(target_folder) = db.get_imap_folder(tf)? {
-                    let refs = db.list_matching_remote_refs_for_rule(&rule, tf)?;
-                    let acc = db.get_account_with_secret(Some(&target_folder.account_id))?;
-                    acc.filter(|a| a.account.has_credentials).map(|a| {
-                        let filtered: Vec<(u32, String)> = refs
-                            .into_iter()
-                            .filter(|(aid, _, _)| aid == &target_folder.account_id)
-                            .map(|(_, uid, src)| (uid, src))
-                            .collect();
-                        (a, target_folder.raw_name, filtered)
-                    })
-                } else {
-                    None
-                }
-            } else {
-                None
-            }
-        } else {
-            None
-        }
-    } else {
-        None
-    };
-
-    let matched = {
-        let db = state.db.lock().map_err(|_| "数据库锁异常".to_string())?;
-        db.save_filter_rule(&rule, apply_existing)?
-    };
-
-    if let Some((acc, target_raw, items)) = remote_moves {
-        if !items.is_empty() {
-            let _ = tokio::task::spawn_blocking(move || {
-                let _ = move_emails_to_folder_batch_blocking(&acc, &items, &target_raw);
-            })
-            .await;
-        }
-    }
-
-    Ok(matched)
+    state.engine.save_filter_rule(rule, apply_existing).await
 }
 
 #[tauri::command]
 pub async fn run_filter_rule(state: State<'_, AppState>, id: String) -> Result<i64, String> {
-    let (rule, remote_moves) = {
-        let db = state.db.lock().map_err(|_| "数据库锁异常".to_string())?;
-        let Some(rule) = db.get_filter_rule(&id)? else {
-            return Err("未找到对应的过滤规则".into());
-        };
-        let moves = if let Some(ref target_key) = rule.action_folder {
-            let tf = target_key.trim();
-            if tf.starts_with("imap:") {
-                if let Some(target_folder) = db.get_imap_folder(tf)? {
-                    let refs = db.list_matching_remote_refs_for_rule(&rule, tf)?;
-                    let acc = db.get_account_with_secret(Some(&target_folder.account_id))?;
-                    acc.filter(|a| a.account.has_credentials).map(|a| {
-                        let filtered: Vec<(u32, String)> = refs
-                            .into_iter()
-                            .filter(|(aid, _, _)| aid == &target_folder.account_id)
-                            .map(|(_, uid, src)| (uid, src))
-                            .collect();
-                        (a, target_folder.raw_name, filtered)
-                    })
-                } else {
-                    None
-                }
-            } else {
-                None
-            }
-        } else {
-            None
-        };
-        (rule, moves)
-    };
-
-    let matched = {
-        let db = state.db.lock().map_err(|_| "数据库锁异常".to_string())?;
-        db.apply_rule_to_existing_emails(&rule)?
-    };
-
-    if let Some((acc, target_raw, items)) = remote_moves {
-        if !items.is_empty() {
-            let _ = tokio::task::spawn_blocking(move || {
-                let _ = move_emails_to_folder_batch_blocking(&acc, &items, &target_raw);
-            })
-            .await;
-        }
-    }
-
-    Ok(matched)
+    state.engine.run_filter_rule(id).await
 }
 
 #[tauri::command]
 pub fn toggle_filter_rule(state: State<'_, AppState>, id: String) -> Result<(), String> {
-    let db = state.db.lock().map_err(|_| "数据库锁异常".to_string())?;
-    db.toggle_filter_rule(&id)
+    state.engine.toggle_filter_rule(&id)
 }
 
 #[tauri::command]
 pub fn delete_filter_rule(state: State<'_, AppState>, id: String) -> Result<(), String> {
-    let db = state.db.lock().map_err(|_| "数据库锁异常".to_string())?;
-    db.delete_filter_rule(&id)
+    state.engine.delete_filter_rule(&id)
 }
 
 #[tauri::command]
 pub fn save_smart_folder(state: State<'_, AppState>, folder: SmartFolderItem) -> Result<(), String> {
-    let db = state.db.lock().map_err(|_| "数据库锁异常".to_string())?;
-    db.save_smart_folder(&folder)
+    state.engine.save_smart_folder(&folder)
 }
 
 #[tauri::command]
 pub fn toggle_smart_folder(state: State<'_, AppState>, id: String) -> Result<(), String> {
-    let db = state.db.lock().map_err(|_| "数据库锁异常".to_string())?;
-    db.toggle_smart_folder(&id)
+    state.engine.toggle_smart_folder(&id)
 }
 
 #[tauri::command]
 pub fn delete_smart_folder(state: State<'_, AppState>, id: String) -> Result<(), String> {
-    let db = state.db.lock().map_err(|_| "数据库锁异常".to_string())?;
-    db.delete_smart_folder(&id)
+    state.engine.delete_smart_folder(&id)
 }
 
 #[tauri::command]
@@ -1099,26 +405,22 @@ pub fn save_label(
     name: String,
     dot_class: String,
 ) -> Result<(), String> {
-    let db = state.db.lock().map_err(|_| "数据库锁异常".to_string())?;
-    db.save_label(&id, &name, &dot_class)
+    state.engine.save_label(&id, &name, &dot_class)
 }
 
 #[tauri::command]
 pub fn delete_label(state: State<'_, AppState>, id: String) -> Result<(), String> {
-    let db = state.db.lock().map_err(|_| "数据库锁异常".to_string())?;
-    db.delete_label(&id)
+    state.engine.delete_label(&id)
 }
 
 #[tauri::command]
 pub fn save_llm_profile(state: State<'_, AppState>, profile: LlmProfile) -> Result<(), String> {
-    let db = state.db.lock().map_err(|_| "数据库锁异常".to_string())?;
-    db.save_llm_profile(&profile)
+    state.engine.save_llm_profile(&profile)
 }
 
 #[tauri::command]
 pub fn activate_llm_profile(state: State<'_, AppState>, id: String) -> Result<(), String> {
-    let db = state.db.lock().map_err(|_| "数据库锁异常".to_string())?;
-    db.activate_llm_profile(&id)
+    state.engine.activate_llm_profile(&id)
 }
 
 #[tauri::command]
@@ -1126,8 +428,7 @@ pub fn delete_llm_profile(
     state: State<'_, AppState>,
     id: String,
 ) -> Result<Option<String>, String> {
-    let db = state.db.lock().map_err(|_| "数据库锁异常".to_string())?;
-    db.delete_llm_profile(&id)
+    state.engine.delete_llm_profile(&id)
 }
 
 #[tauri::command]
@@ -1135,209 +436,7 @@ pub async fn invoke_llm_chat(
     state: State<'_, AppState>,
     req: LlmChatRequest,
 ) -> Result<String, String> {
-    let explicit_profile_id = req
-        .profile_id
-        .as_deref()
-        .map(str::trim)
-        .filter(|s| !s.is_empty());
-    let has_explicit_profile_id = explicit_profile_id.is_some();
-    let has_custom_base_url = req
-        .base_url
-        .as_deref()
-        .map(|s| !s.trim().is_empty())
-        .unwrap_or(false);
-
-    let (base_url, api_key, model, temperature, api_format) = {
-        let db = state.db.lock().map_err(|_| "数据库锁异常".to_string())?;
-        // Only fall back to a stored profile secret when either:
-        // (1) caller explicitly targeted a profile_id (e.g. editing an existing profile with empty key), OR
-        // (2) caller did not provide a custom base_url (normal runtime chat using the active profile).
-        // When testing a brand-new custom base_url without profile_id, NEVER borrow another profile's key.
-        let stored = if has_explicit_profile_id || !has_custom_base_url {
-            db.get_llm_profile_secret(explicit_profile_id)?
-        } else {
-            None
-        };
-        let (s_url, s_key, s_model, s_temp, s_fmt) = match stored {
-            Some((p, k)) => (p.base_url, k, p.model, p.temperature, p.api_format),
-            None => (
-                String::new(),
-                String::new(),
-                String::new(),
-                0.3,
-                None,
-            ),
-        };
-        (
-            req.base_url.filter(|s| !s.trim().is_empty()).unwrap_or(s_url),
-            req.api_key.filter(|s| !s.trim().is_empty()).unwrap_or(s_key),
-            req.model.filter(|s| !s.trim().is_empty()).unwrap_or(s_model),
-            req.temperature.unwrap_or(s_temp),
-            req.api_format.filter(|s| !s.trim().is_empty()).or(s_fmt),
-        )
-    };
-
-    if base_url.trim().is_empty() {
-        return Err("尚未配置 AI 模型接口地址，请先在系统设置中添加模型".to_string());
-    }
-    if model.trim().is_empty() {
-        return Err("尚未配置模型名称 (Model ID)".to_string());
-    }
-
-    validate_llm_endpoint(&base_url)?;
-    let trimmed_base = base_url.trim().trim_end_matches('/');
-    let lower_base = trimmed_base.to_lowercase();
-    let use_anthropic = match api_format.as_deref().map(|s| s.trim().to_lowercase()) {
-        Some(ref f) if f == "anthropic" || f == "claude" => true,
-        Some(ref f) if f == "openai" => false,
-        _ => lower_base.contains("anthropic") || lower_base.ends_with("/messages"),
-    };
-
-    let client = reqwest::Client::builder()
-        .timeout(std::time::Duration::from_secs(45))
-        .build()
-        .map_err(|e| format!("初始化 HTTP 客户端失败: {}", e))?;
-
-    let resp = if use_anthropic {
-        let endpoint = if lower_base.ends_with("/messages") {
-            trimmed_base.to_string()
-        } else if lower_base.ends_with("/v1") {
-            format!("{}/messages", trimmed_base)
-        } else if lower_base.contains("anthropic.com") && !lower_base.contains("/v1/") {
-            format!("{}/v1/messages", trimmed_base)
-        } else {
-            format!("{}/messages", trimmed_base)
-        };
-
-        let mut system_parts: Vec<String> = Vec::new();
-        let mut chat_messages: Vec<serde_json::Value> = Vec::new();
-        for msg in &req.messages {
-            if msg.role.eq_ignore_ascii_case("system") {
-                if !msg.content.trim().is_empty() {
-                    system_parts.push(msg.content.clone());
-                }
-            } else {
-                let role = if msg.role.eq_ignore_ascii_case("assistant") {
-                    "assistant"
-                } else {
-                    "user"
-                };
-                chat_messages.push(serde_json::json!({
-                    "role": role,
-                    "content": msg.content,
-                }));
-            }
-        }
-        if chat_messages.is_empty() {
-            chat_messages.push(serde_json::json!({
-                "role": "user",
-                "content": "ping",
-            }));
-        }
-
-        let clamped_temp = temperature.clamp(0.0, 1.0);
-        let mut payload = serde_json::json!({
-            "model": model,
-            "max_tokens": 4096,
-            "temperature": clamped_temp,
-            "messages": chat_messages,
-        });
-        if !system_parts.is_empty() {
-            if let Some(obj) = payload.as_object_mut() {
-                obj.insert(
-                    "system".to_string(),
-                    serde_json::Value::String(system_parts.join("\n\n")),
-                );
-            }
-        }
-
-        let mut request_builder = client
-            .post(&endpoint)
-            .header("anthropic-version", "2023-06-01")
-            .json(&payload);
-        if !api_key.is_empty() {
-            request_builder = request_builder.header("x-api-key", &api_key);
-        }
-
-        request_builder
-            .send()
-            .await
-            .map_err(|e| format!("请求 Claude 接口失败: {}", e))?
-    } else {
-        let endpoint = if lower_base.ends_with("/chat/completions") {
-            trimmed_base.to_string()
-        } else {
-            format!("{}/chat/completions", trimmed_base)
-        };
-
-        let mut request_builder = client.post(&endpoint).json(&serde_json::json!({
-            "model": model,
-            "temperature": temperature,
-            "messages": req.messages,
-        }));
-        if !api_key.is_empty() {
-            request_builder = request_builder.bearer_auth(&api_key);
-        }
-
-        request_builder
-            .send()
-            .await
-            .map_err(|e| format!("请求 AI 接口失败: {}", e))?
-    };
-
-    if !resp.status().is_success() {
-        let status = resp.status();
-        let err_snippet: String = resp
-            .text()
-            .await
-            .unwrap_or_default()
-            .chars()
-            .take(160)
-            .collect();
-        if err_snippet.trim().is_empty() {
-            return Err(format!("AI 接口返回错误状态码 {}", status));
-        }
-        return Err(format!("AI 接口返回错误 {}：{}", status, err_snippet.trim()));
-    }
-
-    let body: serde_json::Value = resp
-        .json()
-        .await
-        .map_err(|e| format!("解析 AI 响应失败: {}", e))?;
-
-    if use_anthropic {
-        if let Some(blocks) = body["content"].as_array() {
-            let text = blocks
-                .iter()
-                .filter_map(|b| b["text"].as_str())
-                .collect::<Vec<_>>()
-                .join("\n");
-            if !text.trim().is_empty() {
-                return Ok(text);
-            }
-        }
-        if let Some(fallback) = body["choices"][0]["message"]["content"].as_str() {
-            if !fallback.trim().is_empty() {
-                return Ok(fallback.to_string());
-            }
-        }
-        return Err("Claude 返回内容为空".to_string());
-    }
-
-    if let Some(content) = body["choices"][0]["message"]["content"].as_str() {
-        return Ok(content.to_string());
-    }
-    if let Some(blocks) = body["content"].as_array() {
-        let text = blocks
-            .iter()
-            .filter_map(|b| b["text"].as_str())
-            .collect::<Vec<_>>()
-            .join("\n");
-        if !text.trim().is_empty() {
-            return Ok(text);
-        }
-    }
-    Err("AI 返回内容为空".to_string())
+    state.engine.invoke_llm_chat(req).await
 }
 
 #[tauri::command]
@@ -1347,12 +446,11 @@ pub fn get_email_translation(
     target_lang: Option<String>,
     engine: Option<String>,
 ) -> Result<Option<EmailTranslationRecord>, String> {
-    let db = state.db.lock().map_err(|_| "数据库锁异常".to_string())?;
-    if let (Some(lang), Some(eng)) = (target_lang, engine) {
-        db.get_email_translation(&email_id, &lang, &eng)
-    } else {
-        db.get_latest_email_translation(&email_id)
-    }
+    state.engine.get_email_translation(
+        &email_id,
+        target_lang.as_deref(),
+        engine.as_deref(),
+    )
 }
 
 #[tauri::command]
@@ -1360,8 +458,7 @@ pub fn save_email_translation(
     state: State<'_, AppState>,
     record: EmailTranslationRecord,
 ) -> Result<(), String> {
-    let db = state.db.lock().map_err(|_| "数据库锁异常".to_string())?;
-    db.save_email_translation(&record)
+    state.engine.save_email_translation(&record)
 }
 
 #[tauri::command]
@@ -1369,8 +466,7 @@ pub fn get_email_summary(
     state: State<'_, AppState>,
     cache_key: String,
 ) -> Result<Option<EmailSummaryRecord>, String> {
-    let db = state.db.lock().map_err(|_| "数据库锁异常".to_string())?;
-    db.get_email_summary(&cache_key)
+    state.engine.get_email_summary(&cache_key)
 }
 
 #[tauri::command]
@@ -1378,8 +474,7 @@ pub fn save_email_summary(
     state: State<'_, AppState>,
     record: EmailSummaryRecord,
 ) -> Result<(), String> {
-    let db = state.db.lock().map_err(|_| "数据库锁异常".to_string())?;
-    db.save_email_summary(&record)
+    state.engine.save_email_summary(&record)
 }
 
 #[tauri::command]
@@ -1387,45 +482,12 @@ pub async fn fetch_email_html(
     state: State<'_, AppState>,
     email_id: String,
 ) -> Result<Option<String>, String> {
-    let (cached, remote_info) = {
-        let db = state.db.lock().map_err(|_| "数据库锁异常".to_string())?;
-        if let Some(existing) = db.get_email_html(&email_id)? {
-            (Some(existing), None)
-        } else {
-            let remote = if let Some((aid, uid, mailbox)) = db.get_email_remote_ref(&email_id)? {
-                db.get_account_with_secret(Some(&aid))?
-                    .map(|acc| (acc, mailbox, uid))
-            } else {
-                None
-            };
-            (None, remote)
-        }
-    };
-
-    if let Some(existing) = cached {
-        return Ok(Some(existing));
-    }
-
-    let Some((acc, mailbox, uid)) = remote_info else {
-        return Ok(None);
-    };
-
-    let html = tokio::task::spawn_blocking(move || fetch_email_html_blocking(&acc, &mailbox, uid))
-        .await
-        .map_err(|e| format!("拉取富文本正文任务中断: {}", e))??;
-
-    {
-        let db = state.db.lock().map_err(|_| "数据库锁异常".to_string())?;
-        let _ = db.update_email_html(&email_id, &html);
-    }
-
-    Ok(Some(html))
+    state.engine.fetch_email_html(email_id).await
 }
 
 #[tauri::command]
 pub fn save_user_profile(state: State<'_, AppState>, profile: UserProfile) -> Result<(), String> {
-    let db = state.db.lock().map_err(|_| "数据库锁异常".to_string())?;
-    db.set_kv("user_profile", &profile)
+    state.engine.save_user_profile(&profile)
 }
 
 #[tauri::command]
@@ -1433,8 +495,7 @@ pub fn save_system_settings(
     state: State<'_, AppState>,
     settings: SystemSettingsState,
 ) -> Result<(), String> {
-    let db = state.db.lock().map_err(|_| "数据库锁异常".to_string())?;
-    db.set_kv("system_settings", &settings)
+    state.engine.save_system_settings(&settings)
 }
 
 #[tauri::command]
@@ -1442,8 +503,7 @@ pub fn toggle_contact_star(
     state: State<'_, AppState>,
     email: String,
 ) -> Result<Vec<String>, String> {
-    let db = state.db.lock().map_err(|_| "数据库锁异常".to_string())?;
-    db.toggle_contact_star(&email)
+    state.engine.toggle_contact_star(&email)
 }
 
 #[cfg(desktop)]
@@ -1582,7 +642,7 @@ fn resolve_label_notify_color(tag: Option<&str>, labels: &[LabelItem]) -> Option
 
 #[cfg(any(desktop, test))]
 fn resolve_incoming_toast_appearance(
-    n: &crate::mail_protocol::SyncedMailNotification,
+    n: &SyncedMailNotification,
     labels: &[LabelItem],
 ) -> (String, String) {
     let custom_color = n
@@ -1618,9 +678,7 @@ fn resolve_incoming_toast_appearance(
 }
 
 #[cfg(any(desktop, test))]
-fn incoming_notification_priority(
-    n: &crate::mail_protocol::SyncedMailNotification,
-) -> u8 {
+fn incoming_notification_priority(n: &SyncedMailNotification) -> u8 {
     let custom_color = n
         .notify_color
         .as_deref()
@@ -1654,10 +712,10 @@ fn incoming_notification_priority(
 
 #[cfg(any(desktop, test))]
 fn select_top_incoming_notifications(
-    notifications: &[crate::mail_protocol::SyncedMailNotification],
+    notifications: &[SyncedMailNotification],
     max_items: usize,
-) -> Vec<&crate::mail_protocol::SyncedMailNotification> {
-    let mut indexed: Vec<(usize, &crate::mail_protocol::SyncedMailNotification)> =
+) -> Vec<&SyncedMailNotification> {
+    let mut indexed: Vec<(usize, &SyncedMailNotification)> =
         notifications.iter().enumerate().collect();
     indexed.sort_by(|(idx_a, a), (idx_b, b)| {
         incoming_notification_priority(b)
@@ -1670,7 +728,7 @@ fn select_top_incoming_notifications(
 
 fn deliver_incoming_mail_notifications(
     app: &AppHandle,
-    notifications: &[crate::mail_protocol::SyncedMailNotification],
+    notifications: &[SyncedMailNotification],
     #[allow(unused_variables)] labels: &[LabelItem],
 ) {
     if notifications.is_empty() {
@@ -1854,25 +912,7 @@ pub async fn mark_read_from_toast(
         return Ok(());
     }
 
-    let remote_info = {
-        let db = state.db.lock().map_err(|_| "数据库锁异常".to_string())?;
-        db.update_email_flags(&email_id, Some(false), None, None, None)?;
-        let r = db.get_email_remote_ref(&email_id)?;
-        let acc = match &r {
-            Some((aid, _, _)) => db.get_account_with_secret(Some(aid))?,
-            None => None,
-        };
-        (r, acc)
-    };
-
-    if let (Some((_, uid, mailbox)), Some(acc)) = remote_info {
-        if acc.account.has_credentials {
-            let _ = tokio::task::spawn_blocking(move || {
-                let _ = sync_flag_to_imap_blocking(&acc, &mailbox, uid, "+FLAGS.SILENT (\\Seen)");
-            })
-            .await;
-        }
-    }
+    state.engine.mark_email_read_and_sync(email_id).await?;
 
     let summary = SyncSummary {
         fetched_count: 0,
@@ -1944,8 +984,7 @@ pub fn send_test_notification(
 
 #[tauri::command]
 pub fn get_carddav_config(state: State<'_, AppState>) -> Result<CardDavConfigState, String> {
-    let db = state.db.lock().map_err(|_| "数据库锁异常".to_string())?;
-    db.get_carddav_config_state()
+    state.engine.get_carddav_config()
 }
 
 #[tauri::command]
@@ -1953,60 +992,7 @@ pub async fn sync_carddav_contacts(
     state: State<'_, AppState>,
     input: CardDavConfigInput,
 ) -> Result<ContactSyncResult, String> {
-    let server_url = input.server_url.trim().to_string();
-    if server_url.is_empty() {
-        return Err("请填写 CardDAV 服务器地址".into());
-    }
-
-    let (resolved_user, resolved_pass) = {
-        let db = state.db.lock().map_err(|_| "数据库锁异常".to_string())?;
-        let mut user = input.username.trim().to_string();
-        let mut pass = input.password.trim().to_string();
-
-        if input.use_default_account && (user.is_empty() || pass.is_empty()) {
-            if let Some(acc) = db.get_account_with_secret(None)? {
-                if user.is_empty() {
-                    user = acc.account.email.clone();
-                }
-                if pass.is_empty() {
-                    pass = acc.auth_code.clone();
-                }
-            }
-        }
-
-        if pass.is_empty() {
-            pass = db.get_carddav_stored_password()?;
-        }
-
-        (user, pass)
-    };
-
-    if resolved_user.is_empty() || resolved_pass.is_empty() {
-        return Err("缺少 CardDAV 登录账号或授权码，请先连接邮箱或手动填写".into());
-    }
-
-    let contacts = sync_carddav_contacts_async(&server_url, &resolved_user, &resolved_pass).await?;
-
-    let (imported_count, total_directory_count) = {
-        let db = state.db.lock().map_err(|_| "数据库锁异常".to_string())?;
-        let imported = db.upsert_directory_contacts_batch(&contacts)?;
-        let _ = db.save_carddav_config(&input, Some(imported));
-        let total = db.list_directory_contacts()?.len();
-        (imported, total)
-    };
-
-    let msg = if imported_count > 0 {
-        format!("已从 CardDAV 同步 {} 位企业通讯录联系人", imported_count)
-    } else {
-        "连接成功，但服务器未返回带邮箱地址的联系人".into()
-    };
-
-    Ok(ContactSyncResult {
-        imported_count,
-        total_directory_count,
-        source_label: "CardDAV 企业通讯录".into(),
-        message: msg,
-    })
+    state.engine.sync_carddav_contacts(input).await
 }
 
 #[tauri::command]
@@ -2016,7 +1002,7 @@ pub async fn import_contacts_file(
 ) -> Result<Option<ContactSyncResult>, String> {
     #[cfg(desktop)]
     {
-        let db_arc = Arc::clone(&state.db);
+        let engine = state.engine.clone();
         tokio::task::spawn_blocking(move || {
             let Some(picked) = app
                 .dialog()
@@ -2031,45 +1017,7 @@ pub async fn import_contacts_file(
             let path = picked
                 .into_path()
                 .map_err(|_| "所选文件路径不受支持".to_string())?;
-            let bytes = fs::read(&path).map_err(|e| format!("读取通讯录文件失败: {}", e))?;
-            let raw_text = String::from_utf8_lossy(&bytes).to_string();
-
-            let ext = path
-                .extension()
-                .and_then(|s| s.to_str())
-                .unwrap_or("")
-                .to_lowercase();
-
-            let contacts =
-                if ext == "csv" || (!raw_text.contains("BEGIN:VCARD") && raw_text.contains(',')) {
-                    parse_csv_contacts(&raw_text, "import")
-                } else {
-                    parse_vcards(&raw_text, "import")
-                };
-
-            if contacts.is_empty() {
-                return Err(
-                    "未在文件中解析到有效联系人邮箱，请确认文件为标准 UTF-8 编码的 .vcf 或 .csv 格式"
-                        .into(),
-                );
-            }
-
-            let db = db_arc.lock().map_err(|_| "数据库锁异常".to_string())?;
-            let imported_count = db.upsert_directory_contacts_batch(&contacts)?;
-            let total_directory_count = db.list_directory_contacts()?.len();
-
-            let file_name = path
-                .file_name()
-                .and_then(|n| n.to_str())
-                .unwrap_or("通讯录文件")
-                .to_string();
-
-            Ok(Some(ContactSyncResult {
-                imported_count,
-                total_directory_count,
-                source_label: file_name.clone(),
-                message: format!("已从「{}」导入 {} 位联系人", file_name, imported_count),
-            }))
+            engine.import_contacts_file_path(&path).map(Some)
         })
         .await
         .map_err(|e| format!("导入通讯录任务中断: {}", e))?
@@ -2086,90 +1034,12 @@ pub fn import_contacts_text(
     content: String,
     file_name: String,
 ) -> Result<ContactSyncResult, String> {
-    let ext = file_name
-        .rsplit('.')
-        .next()
-        .unwrap_or("")
-        .to_lowercase();
-    let contacts = if ext == "csv" || (!content.contains("BEGIN:VCARD") && content.contains(',')) {
-        parse_csv_contacts(&content, "import")
-    } else {
-        parse_vcards(&content, "import")
-    };
-
-    if contacts.is_empty() {
-        return Err(
-            "未在文件中解析到有效联系人邮箱，请确认文件为标准 UTF-8 编码的 .vcf 或 .csv 格式"
-                .into(),
-        );
-    }
-
-    let db = state.db.lock().map_err(|_| "数据库锁异常".to_string())?;
-    let imported_count = db.upsert_directory_contacts_batch(&contacts)?;
-    let total_directory_count = db.list_directory_contacts()?.len();
-    let clean_name = if file_name.trim().is_empty() {
-        "通讯录文件".to_string()
-    } else {
-        file_name
-    };
-
-    Ok(ContactSyncResult {
-        imported_count,
-        total_directory_count,
-        source_label: clean_name.clone(),
-        message: format!("已从「{}」导入 {} 位联系人", clean_name, imported_count),
-    })
-}
-
-fn validate_llm_endpoint(raw: &str) -> Result<(), String> {
-    let trimmed = raw.trim().to_lowercase();
-    if trimmed.starts_with("https://") {
-        return Ok(());
-    }
-    if trimmed.starts_with("http://localhost:")
-        || trimmed.starts_with("http://127.0.0.1:")
-        || trimmed == "http://localhost"
-        || trimmed == "http://127.0.0.1"
-    {
-        return Ok(());
-    }
-    Err("出于安全考虑，仅支持 HTTPS 协议或本地 localhost/127.0.0.1 大模型接口".into())
-}
-
-fn guess_mime(filename: &str) -> String {
-    let lower = filename.to_lowercase();
-    if lower.ends_with(".pdf") {
-        "application/pdf".into()
-    } else if lower.ends_with(".png") {
-        "image/png".into()
-    } else if lower.ends_with(".jpg") || lower.ends_with(".jpeg") {
-        "image/jpeg".into()
-    } else if lower.ends_with(".csv") {
-        "text/csv".into()
-    } else if lower.ends_with(".txt") || lower.ends_with(".md") {
-        "text/plain".into()
-    } else if lower.ends_with(".zip") {
-        "application/zip".into()
-    } else {
-        "application/octet-stream".into()
-    }
-}
-
-fn is_in_quiet_hours(quiet_night_mode: bool) -> bool {
-    if !quiet_night_mode {
-        return false;
-    }
-    use chrono::Timelike;
-    let hour = Local::now().hour();
-    hour >= 21 || hour < 8
+    state.engine.import_contacts_text(&content, &file_name)
 }
 
 #[tauri::command]
 pub fn get_app_version_info(state: State<'_, AppState>) -> Result<AppVersionInfo, String> {
-    let portable_mode = {
-        let db = state.db.lock().map_err(|_| "数据库锁异常".to_string())?;
-        db.portable_mode
-    };
+    let portable_mode = state.engine.portable_mode()?;
     Ok(updater::detect_app_version_info(portable_mode))
 }
 
@@ -2178,14 +1048,12 @@ pub async fn check_for_updates(
     state: State<'_, AppState>,
     mirror_url: Option<String>,
 ) -> Result<UpdateCheckResult, String> {
-    let (portable_mode, saved_mirror) = {
-        let db = state.db.lock().map_err(|_| "数据库锁异常".to_string())?;
-        let mirror = db
-            .get_system_settings()
-            .map(|s| s.update_mirror_url)
-            .unwrap_or_default();
-        (db.portable_mode, mirror)
-    };
+    let portable_mode = state.engine.portable_mode()?;
+    let saved_mirror = state
+        .engine
+        .get_system_settings()
+        .map(|s| s.update_mirror_url)
+        .unwrap_or_default();
     let effective_mirror = mirror_url.unwrap_or(saved_mirror);
     let result = updater::check_for_updates_async(portable_mode, &effective_mirror).await?;
 
@@ -2249,14 +1117,12 @@ pub async fn download_update_package(
         token: Arc::clone(&task_cancel),
     };
 
-    let (data_dir, configured_mirror) = {
-        let db = state.db.lock().map_err(|_| "数据库锁异常".to_string())?;
-        let mirror = db
-            .get_system_settings()
-            .map(|s| s.update_mirror_url)
-            .unwrap_or_default();
-        (db.data_dir.clone(), mirror)
-    };
+    let data_dir = state.engine.data_dir()?;
+    let configured_mirror = state
+        .engine
+        .get_system_settings()
+        .map(|s| s.update_mirror_url)
+        .unwrap_or_default();
 
     let downloaded = updater::download_update_package_async(
         &app,
@@ -2308,7 +1174,7 @@ pub async fn install_downloaded_update(
             .map_err(|_| "更新检查锁异常".to_string())?;
         guard.clone()
     };
-    let db = Arc::clone(&state.db);
+    let db = state.engine.db();
     updater::install_downloaded_update_async(&app, db, downloaded, last_check).await
 }
 
@@ -2317,36 +1183,12 @@ pub fn open_release_page(
     state: State<'_, AppState>,
     url: Option<String>,
 ) -> Result<String, String> {
-    let configured_mirror = {
-        let db = state.db.lock().map_err(|_| "数据库锁异常".to_string())?;
-        db.get_system_settings()
-            .map(|s| s.update_mirror_url)
-            .unwrap_or_default()
-    };
+    let configured_mirror = state
+        .engine
+        .get_system_settings()
+        .map(|s| s.update_mirror_url)
+        .unwrap_or_default();
     updater::open_release_page_validated(url.as_deref().unwrap_or(""), &configured_mirror)
-}
-
-fn build_encrypted_backup_bundle(
-    db_arc: Arc<Mutex<Database>>,
-    passphrase: String,
-) -> Result<(String, String, BackupCounts, String), String> {
-    crypto::validate_export_passphrase(&passphrase)?;
-    let (payload, counts) = {
-        let db = db_arc.lock().map_err(|_| "数据库锁异常".to_string())?;
-        db.export_config_backup_payload()?
-    };
-    let plaintext = serde_json::to_string(&payload)
-        .map_err(|e| format!("序列化配置数据失败: {}", e))?;
-    let now = Local::now();
-    let created_at = now.to_rfc3339();
-    let file_name = format!("linenmail-backup-{}.linenbackup", now.format("%Y%m%d-%H%M%S"));
-    let encrypted = crypto::encrypt_backup_envelope(
-        &plaintext,
-        &passphrase,
-        &created_at,
-        env!("CARGO_PKG_VERSION"),
-    )?;
-    Ok((file_name, encrypted, counts, created_at))
 }
 
 #[tauri::command]
@@ -2356,12 +1198,12 @@ pub async fn export_encrypted_backup_text(
     passphrase: String,
 ) -> Result<BackupExportResult, String> {
     crypto::validate_export_passphrase(&passphrase)?;
-    let db_arc = Arc::clone(&state.db);
+    let engine = state.engine.clone();
     let app_for_blocking = app.clone();
 
     tokio::task::spawn_blocking(move || {
-        let (file_name, encrypted, counts, created_at) =
-            build_encrypted_backup_bundle(db_arc, passphrase)?;
+        let (file_name, encrypted, counts, created_at) = engine
+            .build_encrypted_backup_bundle_blocking(&passphrase, Some(env!("CARGO_PKG_VERSION")))?;
 
         #[cfg(not(desktop))]
         let saved_path: Option<String> = {
@@ -2427,12 +1269,15 @@ pub async fn export_encrypted_backup_desktop(
     #[cfg(desktop)]
     {
         crypto::validate_export_passphrase(&passphrase)?;
-        let db_arc = Arc::clone(&state.db);
+        let engine = state.engine.clone();
         let app_for_blocking = app.clone();
 
         tokio::task::spawn_blocking(move || {
-            let (file_name, encrypted, counts, created_at) =
-                build_encrypted_backup_bundle(db_arc, passphrase)?;
+            let (file_name, encrypted, counts, created_at) = engine
+                .build_encrypted_backup_bundle_blocking(
+                    &passphrase,
+                    Some(env!("CARGO_PKG_VERSION")),
+                )?;
 
             let picked = app_for_blocking
                 .dialog()
@@ -2532,29 +1377,10 @@ pub async fn import_encrypted_backup_text(
     passphrase: String,
     mode: String,
 ) -> Result<BackupImportSummary, String> {
-    let normalized_mode = mode.trim().to_string();
-    if normalized_mode != "merge" && normalized_mode != "replace" {
-        return Err("不支持的恢复策略（仅允许 merge 或 replace）".to_string());
-    }
-    if passphrase.is_empty() {
-        return Err("请输入备份解密口令".to_string());
-    }
-
-    let db_arc = Arc::clone(&state.db);
-    tokio::task::spawn_blocking(move || {
-        let (plaintext, meta) = crypto::decrypt_backup_envelope(&content, &passphrase)?;
-        let payload: ConfigBackupPayload = serde_json::from_str(&plaintext)
-            .map_err(|_| "备份内容结构无效或已损坏，无法恢复配置".to_string())?;
-        let db = db_arc.lock().map_err(|_| "数据库锁异常".to_string())?;
-        db.import_config_backup_payload(
-            &payload,
-            &normalized_mode,
-            &meta.created_at,
-            &meta.app_version,
-        )
-    })
-    .await
-    .map_err(|e| format!("恢复加密备份任务异常: {}", e))?
+    state
+        .engine
+        .import_encrypted_backup_text(content, passphrase, mode)
+        .await
 }
 
 #[cfg(desktop)]
@@ -2619,7 +1445,6 @@ pub fn start_window_drag(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::mail_protocol::SyncedMailNotification;
 
     fn make_notif(
         email_id: &str,

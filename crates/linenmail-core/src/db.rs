@@ -1,8 +1,6 @@
 use crate::crypto::LocalCipher;
 use crate::models::*;
 use chrono::{DateTime, Datelike, Local, TimeZone};
-#[cfg(not(any(target_os = "android", target_os = "ios")))]
-use directories::ProjectDirs;
 use rusqlite::{params, params_from_iter, types::Value, Connection, OptionalExtension};
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -57,6 +55,10 @@ impl Database {
 
     pub fn initialize_with_dirs(candidate_dirs: Vec<PathBuf>) -> Result<Self, String> {
         let (data_dir, portable_mode) = resolve_data_dir_candidates(candidate_dirs)?;
+        Self::open(data_dir, portable_mode)
+    }
+
+    pub fn open(data_dir: PathBuf, portable_mode: bool) -> Result<Self, String> {
         fs::create_dir_all(&data_dir).map_err(|e| format!("无法创建数据目录 ({}): {}", data_dir.display(), e))?;
 
         let attachments_dir = data_dir.join("attachments");
@@ -4361,12 +4363,6 @@ fn resolve_data_dir_candidates(candidates: Vec<PathBuf>) -> Result<(PathBuf, boo
                         return Ok((portable_dir, true));
                     }
                 }
-            }
-        }
-        if let Some(proj) = ProjectDirs::from("cn", "LinenMail", "LinenMail") {
-            let local_dir = proj.data_local_dir().to_path_buf();
-            if fs::create_dir_all(&local_dir).is_ok() {
-                return Ok((local_dir, false));
             }
         }
     }

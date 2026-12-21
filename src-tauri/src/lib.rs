@@ -1,24 +1,17 @@
-mod carddav;
 mod commands;
-mod crypto;
-mod db;
-mod mail_protocol;
-mod models;
 mod updater;
 
 use commands::AppState;
-use db::Database;
+use linenmail_core::MailEngine;
 use std::sync::{Arc, Mutex};
 use tauri::Manager;
 
 #[cfg(desktop)]
-use chrono::Local;
-#[cfg(desktop)]
 use commands::{run_sync_account_internal, run_sync_all_internal};
 #[cfg(desktop)]
-use mail_protocol::{run_account_imap_idle_loop, send_email_blocking};
+use directories::ProjectDirs;
 #[cfg(desktop)]
-use models::SendEmailPayload;
+use linenmail_core::mail_protocol::run_account_imap_idle_loop;
 #[cfg(desktop)]
 use std::collections::{HashMap, HashSet};
 #[cfg(desktop)]
@@ -120,9 +113,9 @@ fn setup_desktop_tray(app: &tauri::App) -> Result<(), Box<dyn std::error::Error>
             "sync" => {
                 let handle = app.clone();
                 let state = app.state::<AppState>();
-                let db = Arc::clone(&state.db);
+                let engine = state.engine.clone();
                 tauri::async_runtime::spawn(async move {
-                    let _ = run_sync_all_internal(&handle, db, true).await;
+                    let _ = run_sync_all_internal(&handle, engine, true).await;
                 });
             }
             "quit" => {
@@ -159,7 +152,7 @@ pub fn run() {
     }));
 
     // Install pure-Rust ring crypto provider once for rustls (IMAP/SMTP/HTTPS on Windows, macOS, Android)
-    let _ = rustls::crypto::ring::default_provider().install_default();
+    linenmail_core::install_crypto_provider();
 
     let builder = tauri::Builder::default().plugin(tauri_plugin_notification::init());
 
@@ -168,6 +161,11 @@ pub fn run() {
 
     let builder = builder.setup(move |app| {
         let mut candidate_dirs: Vec<std::path::PathBuf> = Vec::new();
+        // Preserve historical desktop data directory priority (ProjectDirs::data_local_dir before Tauri app_data_dir)
+        #[cfg(desktop)]
+        if let Some(proj) = ProjectDirs::from("cn", "LinenMail", "LinenMail") {
+            candidate_dirs.push(proj.data_local_dir().to_path_buf());
+        }
         if let Ok(d) = app.path().app_data_dir() {
             candidate_dirs.push(d);
         }
@@ -179,8 +177,8 @@ pub fn run() {
         }
 
         let first_hint = candidate_dirs.first().cloned();
-        let database = match Database::initialize_with_dirs(candidate_dirs) {
-            Ok(db) => db,
+        let engine = match MailEngine::initialize_with_dirs(candidate_dirs) {
+            Ok(eng) => eng,
             Err(e) => {
                 let detail = format!("本地数据库初始化失败：{}", e);
                 write_startup_log(first_hint.as_deref(), "FATAL", &detail);
@@ -208,12 +206,13 @@ pub fn run() {
             }
         };
 
-        let db_data_dir = database.data_dir.clone();
+        let db_data_dir = engine
+            .data_dir()
+            .unwrap_or_else(|_| std::env::temp_dir().join("linenmail-data"));
         updater::cleanup_stale_update_artifacts(&db_data_dir, env!("CARGO_PKG_VERSION"));
 
-        let db_arc = Arc::new(Mutex::new(database));
         app.manage(AppState {
-            db: Arc::clone(&db_arc),
+            engine: engine.clone(),
             toast_queue: Arc::new(Mutex::new(Vec::new())),
             active_download_cancel: Arc::new(Mutex::new(None)),
             last_update_check: Arc::new(Mutex::new(None)),
@@ -242,13 +241,14 @@ pub fn run() {
 
             commands::restore_and_focus_main_window(app.handle());
 
-            let db_for_bg = Arc::clone(&db_arc);
+            let engine_for_bg = engine.clone();
             let idle_workers: Arc<Mutex<HashMap<String, IdleWorkerEntry>>> =
                 Arc::new(Mutex::new(HashMap::new()));
 
             // Desktop IMAP IDLE supervisor: maintains a dedicated RFC 2177 IDLE connection
             // per account whenever sync_frequency == "实时推送", delivering new mail within ~1-2s.
-            let db_for_idle = Arc::clone(&db_arc);
+            let engine_for_idle = engine.clone();
+            let db_for_idle = engine.db();
             let idle_handle = app.handle().clone();
             let idle_workers_sup = Arc::clone(&idle_workers);
             tauri::async_runtime::spawn(async move {
@@ -339,7 +339,7 @@ pub fn run() {
 
                         for (acc, stop_flag, active_flag) in to_spawn {
                             let trigger_handle = idle_handle.clone();
-                            let trigger_db = Arc::clone(&db_for_idle);
+                            let trigger_engine = engine_for_idle.clone();
                             let trigger_acc_id = acc.account.id.clone();
                             let thread_name = format!("linenmail-idle-{}", trigger_acc_id);
                             let _ = std::thread::Builder::new().name(thread_name).spawn(move || {
@@ -357,10 +357,11 @@ pub fn run() {
                                         }
                                         last_trigger = Some(Instant::now());
                                         let h = trigger_handle.clone();
-                                        let db = Arc::clone(&trigger_db);
+                                        let eng = trigger_engine.clone();
                                         let aid = trigger_acc_id.clone();
                                         tauri::async_runtime::spawn(async move {
-                                            let _ = run_sync_account_internal(&h, db, aid, true).await;
+                                            let _ =
+                                                run_sync_account_internal(&h, eng, aid, true).await;
                                         });
                                     },
                                 );
@@ -385,48 +386,16 @@ pub fn run() {
                     }
 
                     // 1. Dispatch due scheduled emails
-                    let due_items = {
-                        let now_ms = Local::now().timestamp_millis();
-                        db_for_bg
-                            .lock()
-                            .ok()
-                            .and_then(|db| db.list_due_scheduled_emails(now_ms).ok())
-                            .unwrap_or_default()
-                    };
-
-                    for item in due_items {
-                        let db_send = Arc::clone(&db_for_bg);
-                        let payload = SendEmailPayload {
-                            account_id: item.account_id.clone(),
-                            recipients: item.recipients.clone(),
-                            cc: item.cc.clone(),
-                            subject: item.subject.clone(),
-                            body: item.body.clone(),
-                            body_html: item.body_html.clone(),
-                            attachments: item.attachments.clone(),
-                            inline_images: item.inline_images.clone(),
-                            in_reply_to: item.in_reply_to.clone(),
-                            references: item.references.clone(),
-                        };
-                        let send_res = tokio::task::spawn_blocking(move || {
-                            send_email_blocking(&db_send, &payload)
-                        })
-                        .await;
-                        if let Ok(Ok(_)) = send_res {
-                            if let Ok(db) = db_for_bg.lock() {
-                                let _ = db.mark_scheduled_status(&item.id, "sent");
-                            }
-                            let _ = bg_handle.emit("linenmail://scheduled-sent", &item.id);
-                        }
+                    let sent_ids = engine_for_bg.dispatch_due_scheduled_emails().await;
+                    for sent_id in sent_ids {
+                        let _ = bg_handle.emit("linenmail://scheduled-sent", &sent_id);
                     }
 
                     // 2. Check sync frequency and perform incremental background sync
-                    let freq = db_for_bg
-                        .lock()
-                        .ok()
-                        .and_then(|db| db.get_system_settings().ok())
+                    let freq = engine_for_bg
+                        .get_system_settings()
                         .map(|s| s.sync_frequency)
-                        .unwrap_or_else(|| "每 5 分钟".into());
+                        .unwrap_or_else(|_| "每 5 分钟".into());
 
                     let all_idle_active = idle_workers_poll
                         .lock()
@@ -454,7 +423,7 @@ pub fn run() {
                         if last_sync.elapsed() >= Duration::from_secs(secs) {
                             last_sync = Instant::now();
                             let _ =
-                                run_sync_all_internal(&bg_handle, Arc::clone(&db_for_bg), true)
+                                run_sync_all_internal(&bg_handle, engine_for_bg.clone(), true)
                                     .await;
                         }
                     }
@@ -484,7 +453,7 @@ pub fn run() {
             }
             let minimize = window
                 .try_state::<AppState>()
-                .and_then(|state| state.db.lock().ok().and_then(|db| db.get_system_settings().ok()))
+                .and_then(|state| state.engine.get_system_settings().ok())
                 .map(|s| s.minimize_to_tray)
                 .unwrap_or(true);
             if minimize {

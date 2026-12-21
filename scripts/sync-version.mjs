@@ -10,9 +10,23 @@ import path from 'node:path';
 const rootDir = process.cwd();
 const tauriConfPath = path.join(rootDir, 'src-tauri', 'tauri.conf.json');
 const cargoTomlPath = path.join(rootDir, 'src-tauri', 'Cargo.toml');
+const coreCargoTomlPath = path.join(rootDir, 'crates', 'linenmail-core', 'Cargo.toml');
 const packageJsonPath = path.join(rootDir, 'package.json');
 
 const SEMVER_RE = /^\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?$/;
+
+function updateCargoPackageVersion(filePath, finalVersion, label) {
+  const cargoToml = fs.readFileSync(filePath, 'utf8');
+  const updatedCargo = cargoToml.replace(
+    /(\[package\][\s\S]*?^version\s*=\s*")([^"]+)(")/m,
+    `$1${finalVersion}$3`
+  );
+  if (updatedCargo === cargoToml && !cargoToml.includes(`version = "${finalVersion}"`)) {
+    console.error(`[sync-version] Failed to locate [package] version in ${label}`);
+    process.exit(1);
+  }
+  fs.writeFileSync(filePath, updatedCargo, 'utf8');
+}
 
 function resolveTagVersion() {
   const explicitArg = process.argv[2]?.trim();
@@ -48,17 +62,11 @@ if (tagVersion) {
   tauriConf.version = finalVersion;
   fs.writeFileSync(tauriConfPath, `${JSON.stringify(tauriConf, null, 2)}\n`, 'utf8');
 
-  // 2. Update [package] version in src-tauri/Cargo.toml
-  const cargoToml = fs.readFileSync(cargoTomlPath, 'utf8');
-  const updatedCargo = cargoToml.replace(
-    /(\[package\][\s\S]*?^version\s*=\s*")([^"]+)(")/m,
-    `$1${finalVersion}$3`
-  );
-  if (updatedCargo === cargoToml && !cargoToml.includes(`version = "${finalVersion}"`)) {
-    console.error('[sync-version] Failed to locate [package] version in src-tauri/Cargo.toml');
-    process.exit(1);
+  // 2. Update [package] version in src-tauri/Cargo.toml (and shared crates/linenmail-core/Cargo.toml)
+  updateCargoPackageVersion(cargoTomlPath, finalVersion, 'src-tauri/Cargo.toml');
+  if (fs.existsSync(coreCargoTomlPath)) {
+    updateCargoPackageVersion(coreCargoTomlPath, finalVersion, 'crates/linenmail-core/Cargo.toml');
   }
-  fs.writeFileSync(cargoTomlPath, updatedCargo, 'utf8');
 
   // 3. Update package.json
   const pkgJson = JSON.parse(fs.readFileSync(packageJsonPath, 'utf8'));

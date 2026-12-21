@@ -1,4 +1,7 @@
 @import "tailwindcss";
+@source not "../harmony";
+@source not "../crates";
+@source not "../src-tauri";
 
 @theme {
   --color-accent: #0D9488;

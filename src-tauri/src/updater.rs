@@ -1,5 +1,5 @@
-use crate::db::Database;
-use crate::models::{
+use linenmail_core::db::Database;
+use linenmail_core::models::{
     AppVersionInfo, InstallUpdateResult, UpdateCheckResult, UpdateDownloadResult,
     UpdateProgressEvent,
 };
