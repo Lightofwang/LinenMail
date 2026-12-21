@@ -9,6 +9,7 @@
 
 ## 待补齐架构加固与演进池 (Backlog)
 - [ ] **P0 - 安全边界加固**：确认 `aiClient.ts` 的 API 请求走 Rust 后端转发，确保解密后的 API Key 彻底不出 Rust 内存
+- [ ] **P0 - Android / 鸿蒙卓易通端加密备份文件选择与导出修复**：移除移动端 `<input type="file">` 对自定义扩展名 `.linenbackup` 的 `accept` 过滤（解决 Tauri/wry `MimeTypeMap` 丢弃未知后缀导致文件置灰不可选），在 `MainActivity.kt` 新增原生 Android SAF（`ACTION_OPEN_DOCUMENT` / `ACTION_CREATE_DOCUMENT` + `ACTION_SEND`）JS Bridge `LinenAndroidBackup` 彻底兼容鸿蒙卓易通与各类安卓 ROM，并加固 `isMobileUserAgent` 鸿蒙 UA 识别防止误走桌面空命令
 - [ ] **P0 - IMAP 多文件夹与状态机完善**：支持 Sent / Trash / Spam 双向同步，增加 `UIDVALIDITY` 变更检测与服务端彻底删除（Expunge）本地清理
 - [x] **P1 - 跨平台自动更新引擎与发布清单**：基于 Rust 原生 `updater.rs` + 多平台 `latest.json`（含 SHA-256 校验），适配 Windows NSIS / Windows 便携版 / macOS Ad-Hoc DMG / Android APK
 - [x] **P1 - Windows 默认新邮件弹窗与过滤器差异化样式体系**：支持全局默认新邮件右下角提醒样式（可独立配置与测试），并与过滤规则的「跟随默认 / 专属覆盖 / 静默免打扰」三态模型联动
@@ -2355,6 +2356,104 @@ LinenMail 当前存在 **Windows NSIS 安装版**、**Windows 便携版 (`portab
 ### 4. 改动文件范围
 - `src/views/ComposeView.tsx`（核心修复）
 - `src/App.tsx`（如补充后台发送失败提示回调）
+
+### 5. 给施工 AI 的可直接复制指令
+> 请严格参照本规格书及仓库根目录 `GEMINI.md` 施工，完整 Prompt 见本次架构师对话输出《AI Studio 施工专用 Prompt》。
+
+---
+
+## Bug 修复规格书：Android 与鸿蒙卓易通端无法选择/保存 `.linenbackup` 备份文件修复 (Android Backup File Picker & Export Fix Spec)
+
+> **制定日期**：2026-12-21
+> **架构基线**：`abc224b`（v1.1.5+）
+> **线上复现现象**：在鸿蒙手机（卓易通环境）使用 LinenMail Android APP 测试配置同步/恢复功能时，无法选择 `.linenbackup` 备份文件。
+
+---
+
+### 1. 根因精准定位（4 层源码实证 — 核心为 APP 代码缺陷，并非手机/卓易通故障）
+
+1. **P0 主凶：`accept=".linenbackup,.json,application/json,text/plain"` 被 Tauri v2 底层 `wry` 丢弃自定义后缀，导致 `.linenbackup` 全部置灰/隐藏**
+   - 源码实证：`src/views/AccountSettingsView.tsx:1202-1209` + `wry-0.57.4/src/android/kotlin/RustWebChromeClient.kt:407-460`。
+   - `RustWebChromeClient.getValidTypes()` 调用 `MimeTypeMap.getMimeTypeFromExtension("linenbackup")`，因 `.linenbackup` 不是系统注册扩展名返回 `null` 并直接丢弃；最终传给系统文件选择器的 `Intent.EXTRA_MIME_TYPES` 仅剩 `["application/json", "text/plain"]`。
+   - `.linenbackup` 在 Android / 卓易通文件管理器中通常识别为 `application/octet-stream` 或未知 MIME 类型，因此被过滤掉或置灰不可点击。
+   - 同理，`src/views/AccountSettingsView.tsx:753` 的联系人导入 `<input accept=".vcf,.csv,text/vcard,text/csv">` 也存在部分国产 ROM / 卓易通置灰隐患，应一并在移动端放开。
+2. **P0 叠加坑：Android WebView 缺少原生 SAF 文件选择/保存桥接，且 `<input className="hidden">` 与 `<a href="blob:..." download>` 在 Android WebView / 卓易通中兼容性差**
+   - WebView 默认的 `ACTION_GET_CONTENT` 与 `display: none` 文件输入在卓易通等容器环境下易受限或无响应；
+   - 移动端导出侧「保存 `.linenbackup` 文件」（`src/views/AccountSettingsView.tsx:529-540`）依赖 `URL.createObjectURL(blob)` + `<a download>`，在 Android WebView 中不会触发系统保存下载。
+3. **P1 隐藏坑：`isMobileUserAgent()` 漏判鸿蒙/平板桌面 UA 时会误走桌面空实现**
+   - 源码实证：`src/utils/mobileSync.ts:31-36`、`src/views/AccountSettingsView.tsx:180-181, 545-568`、`src-tauri/src/commands.rs:2477-2481`。
+   - 一旦 UA 不含 `Android`/`Mobile`（例如某些鸿蒙卓易通/平板桌面模式 UA），`isDesktopNative` 会被误判为 `true`，从而调用 `pick_encrypted_backup_desktop()`；而 Rust 端 `#[cfg(not(desktop))]` 分支直接静默返回 `Ok(None)`，表现为点击按钮毫无反应、无报错。
+4. **安全红线确认（凭证零泄露）**
+   - `.linenbackup` 本身已是 PBKDF2-HMAC-SHA256 + AES-256-GCM 密文信封，跨 Android JS Bridge 传递的仅为密文 JSON；
+   - 解密与本机设备密钥重加密仍严格限制在 Rust 后端 `import_encrypted_backup_text` + `crypto.rs` 中，严禁在前端或 Kotlin 层接触明文邮箱密码 / API Key，100% 遵守架构红线。
+
+---
+
+### 2. 完整修复方案（双保险：原生 SAF Bridge + WebView 兜底，零新增 Cargo 依赖、零改 SQLite 表）
+
+#### 一、Android 原生 SAF Bridge（`scripts/patch-android-project.mjs` → `MainActivity.kt` 注入 `LinenAndroidBackup`）
+1. **生命周期铁律**：
+   - 在 `MainActivity.onCreate()` 内（`STARTED` 状态之前）独立注册两个 `ActivityResultLauncher<Intent>`：`backupPickLauncher` 与 `backupSaveLauncher`；
+   - **严禁**复用 `WryActivity.activityLauncher`（防止与 WebView 文件选择器冲突），**严禁**在点击回调中注册 launcher（防止 `IllegalStateException` 闪退）。
+2. **选择备份文件 `pickBackupFile(): String`**：
+   - 维护 `@Volatile private var backupPickInFlight = false` 防止连点重入；
+   - 必须在 `runOnUiThread` 启动 `Intent(Intent.ACTION_OPEN_DOCUMENT)`，配置 `addCategory(Intent.CATEGORY_OPENABLE)`、`type = "*/*"`（不做扩展名/MIME 过滤，彻底保证 `.linenbackup` 可选）；若捕获 `ActivityNotFoundException`，自动降级为 `Intent.createChooser(Intent(Intent.ACTION_GET_CONTENT).apply { addCategory(Intent.CATEGORY_OPENABLE); type = "*/*" }, "选择素笺加密备份文件")`；
+   - 若用户取消（`resultCode != RESULT_OK` 或 `data?.data == null`）：立即重置 `backupPickInFlight = false`，并通过 `webView.post { webView.evaluateJavascript(...) }` 回调前端 `{ status: "cancelled" }`，确保按钮绝不卡在「正在读取文件...」；
+   - 若选中 `Uri`：切换至单线程/后台 IO 线程读取 `contentResolver.openInputStream(uri)`：
+     - **硬性防 OOM 限流**：流式读取上限 `16 * 1024 * 1024` 字节（16 MB），一旦超出立即停止读取并回调 `{ status: "error", message: "备份文件体积超过 16 MB 上限，已拒绝读取" }`；
+     - 通过 `contentResolver.query` 读取 `OpenableColumns.DISPLAY_NAME` 获取真实文件名；
+     - 以 UTF-8 解码，使用 `JSONObject` 安全序列化（严禁手拼 JSON 字符串）后在主线程通过 `webView.evaluateJavascript` 回调 `window.__linenOnAndroidBackupPicked(payload)`。
+3. **保存备份文件 `saveBackupFile(fileName: String, content: String): String`**：
+   - 校验 `content` UTF-8 字节长度 ≤ 16 MB，清洗文件名非法字符；
+   - 在 `runOnUiThread` 启动 `Intent(Intent.ACTION_CREATE_DOCUMENT)`（`addCategory(Intent.CATEGORY_OPENABLE)`、`type = "application/octet-stream"`、`putExtra(Intent.EXTRA_TITLE, safeName)`）；
+   - 用户确认位置后在后台 IO 线程通过 `contentResolver.openOutputStream(uri)` 写入 UTF-8 字节并回调 `{ status: "saved", fileName }`；用户取消回调 `{ status: "cancelled" }`。
+4. **系统分享兜底 `shareBackupFile(fileName: String, content: String): String`**：
+   - 将密文写入 `File(cacheDir, "backups/$safeName")`（复用现有 `FileProvider` 的 `linen_cache` 路径，零额外存储权限）；
+   - 使用 `Intent.ACTION_SEND` + `EXTRA_STREAM` + `FLAG_GRANT_READ_URI_PERMISSION` + `Intent.createChooser` 调起系统分享（支持微信、QQ、鸿蒙中转站等）。
+5. **幂等挂载**：
+   - 在 `onWebViewCreate` 与 `onCreate` 的 `decorView.post` 兜底钩子中一并挂载 `LinenAndroidBackup`（参考现有 `LinenAndroidUpdater` 的 `@Volatile` 幂等标志模式）。
+
+#### 二、前端 Bridge 封装与平台判定加固（`src/utils/mobileSync.ts`、`src/services/mailService.ts`）
+1. **`src/utils/mobileSync.ts`**：`isMobileUserAgent()` 补充 `HarmonyOS|OpenHarmony` 匹配，避免鸿蒙/卓易通非标准 UA 被漏判。
+2. **`src/services/mailService.ts`**：
+   - `isMobileNativeRuntime()` 增加原生 Bridge 检测：`Boolean((window as any).LinenAndroidBackup || (window as any).LinenAndroidUpdater)`，只要原生 Android Bridge 存在即 100% 认定为移动端原生环境，彻底免疫桌面模式 UA 误判；
+   - 新增 3 个封装方法（Promise + 全局单次回调注册，带 `finally` 清理防泄漏；若 Bridge 不存在返回 `null` 由调用方降级）：
+     - `pickEncryptedBackupAndroid(): Promise<PickedBackupFile | { cancelled: true } | null>`
+     - `saveEncryptedBackupAndroid(fileName: string, content: string): Promise<{ status: 'saved' | 'cancelled' | 'error'; fileName?: string; message?: string } | null>`
+     - `shareEncryptedBackupAndroid(fileName: string, content: string): Promise<{ status: 'launched' | 'error'; message?: string } | null>`
+
+#### 三、前端备份与联系人 `<input type="file">` 兼容修复（`src/views/AccountSettingsView.tsx`）
+1. **移除移动端 `accept` 限制并改用 `sr-only`**：
+   - 备份文件 `<input ref={backupFileInputRef}>`：移动端 `accept={isMobileNative ? undefined : '.linenbackup,.json,application/json,text/plain'}`，`className` 由 `hidden` 改为 `sr-only`；
+   - 联系人导入 `<input ref={fileInputRef}>`：同步改为移动端 `accept={isMobileNative ? undefined : '.vcf,.csv,text/vcard,text/csv'}` 与 `sr-only`。
+2. **`handlePickBackupFileClick()` 三级分流**：
+   1. 若存在 `LinenAndroidBackup`（Android / 鸿蒙卓易通原生）：优先走 `mailService.pickEncryptedBackupAndroid()`，返回内容仍经 `inspectClientBackupEnvelope` 校验；若返回 `null`（Bridge 不可用）或抛出非取消异常，自动降级触发 `backupFileInputRef.current?.click()`；
+   2. 桌面端（`isDesktopNative`）：走 `mailService.pickEncryptedBackupDesktop()`；
+   3. 浏览器/兜底：走 `backupFileInputRef.current?.click()`。
+3. **移动端导出弹窗闭环**：
+   - 点击「保存 `.linenbackup` 文件」时若存在 `LinenAndroidBackup`，优先调用 `saveEncryptedBackupAndroid`（SAF 另存为至用户可见的手机/卓易通目录）并给出成功/取消提示；
+   - 移动端并列提供「系统分享备份文件」按钮调用 `shareEncryptedBackupAndroid`（方便直接发微信/QQ/鸿蒙中转站）；非 Android 原生再走 `Blob` 下载。
+
+#### 四、Rust 后端兜底防护（`src-tauri/src/commands.rs`）
+- `pick_encrypted_backup_desktop` 的 `#[cfg(not(desktop))]` 分支由静默返回 `Ok(None)` 改为返回明确错误 `Err("MOBILE_USE_NATIVE_PICKER".to_string())`，杜绝因任何未来平台误判导致的“点按钮毫无反应”。
+
+---
+
+### 3. QA 排雷与验收清单
+1. **鸿蒙卓易通 & 原生 Android 选择备份**：点击「选择 `.linenbackup` 备份文件」正常拉起系统文件选择器，`.linenbackup` 文件**不再置灰**，选中后正确解析导出时间与版本号，输入正确口令可完整恢复。
+2. **取消选择不卡死**：在系统文件选择器中点返回/取消后，状态立即重置、按钮恢复可点击，不卡在「正在读取文件...」。
+3. **体积上限与非备份文件防护**：选择 > 16 MB 的视频/APK 或非 UTF-8 二进制文件时，不闪退、不 OOM，给出清晰中文错误提示。
+4. **移动端导出闭环**：移动端生成加密备份后，点击「保存 `.linenbackup` 文件」能拉起 SAF 保存到可见目录；点击「系统分享备份文件」能调起系统分享面板；「复制加密备份文本」依然可用。
+5. **桌面端零回归 + 编译与脚本验证**：`npx tsc --noEmit`、`npm run build`、`cargo check --manifest-path src-tauri/Cargo.toml`、`cargo test --manifest-path src-tauri/Cargo.toml --lib`、`node --check scripts/patch-android-project.mjs` 全部通过（且 `src-tauri/src/` 零新增 `.unwrap()` / `.expect()`）。
+
+---
+
+### 4. 改动文件范围
+- `scripts/patch-android-project.mjs`
+- `src/utils/mobileSync.ts`
+- `src/services/mailService.ts`
+- `src/views/AccountSettingsView.tsx`
+- `src-tauri/src/commands.rs`
 
 ### 5. 给施工 AI 的可直接复制指令
 > 请严格参照本规格书及仓库根目录 `GEMINI.md` 施工，完整 Prompt 见本次架构师对话输出《AI Studio 施工专用 Prompt》。
