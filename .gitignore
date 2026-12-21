@@ -10,3 +10,16 @@ src-tauri/target/
 src-tauri/gen/
 linenmail-data/
 build-release-notes.md
+crates/*/target/
+harmony/oh_modules/
+harmony/node_modules/
+harmony/.hvigor/
+harmony/.idea/
+harmony/.cache/
+harmony/.tmp/
+harmony/.cxx/
+harmony/local.properties
+harmony/**/build/
+harmony/**/.test/
+harmony/.appanalyzer/
+harmony/entry/libs/**/*.so

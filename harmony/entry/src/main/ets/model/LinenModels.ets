@@ -1,0 +1,403 @@
+export class MailAttachment {
+  name: string = '';
+  sizeText: string = '';
+  mimeType: string = 'application/octet-stream';
+  cached: boolean = false;
+
+  constructor(name: string, sizeText: string, mimeType?: string, cached?: boolean) {
+    this.name = name;
+    this.sizeText = sizeText;
+    this.mimeType = mimeType ?? 'application/octet-stream';
+    this.cached = cached ?? false;
+  }
+
+  get isImage(): boolean {
+    return this.mimeType.indexOf('image/') === 0;
+  }
+}
+
+export interface EmailSeed {
+  id: string;
+  accountId: string;
+  sender: string;
+  emailAddress: string;
+  initials: string;
+  subject: string;
+  preview: string;
+  timeLabel: string;
+  fullTime: string;
+  unread?: boolean;
+  starred?: boolean;
+  folder?: string;
+  tag?: string;
+  attachment?: MailAttachment | null;
+  paragraphs: string[];
+  signoff: string;
+  to?: string;
+  cc?: string;
+}
+
+@ObservedV2
+export class EmailItem {
+  id: string = '';
+  accountId: string = '';
+  sender: string = '';
+  emailAddress: string = '';
+  initials: string = '';
+  subject: string = '';
+  preview: string = '';
+  timeLabel: string = '';
+  fullTime: string = '';
+  @Trace unread: boolean = false;
+  @Trace starred: boolean = false;
+  @Trace folder: string = 'inbox';
+  @Trace tag: string = '';
+  attachment: MailAttachment | null = null;
+  paragraphs: string[] = [];
+  signoff: string = '';
+  to: string = '';
+  cc: string = '';
+
+  constructor(seed: EmailSeed) {
+    this.id = seed.id;
+    this.accountId = seed.accountId;
+    this.sender = seed.sender;
+    this.emailAddress = seed.emailAddress;
+    this.initials = seed.initials;
+    this.subject = seed.subject;
+    this.preview = seed.preview;
+    this.timeLabel = seed.timeLabel;
+    this.fullTime = seed.fullTime;
+    this.unread = seed.unread ?? false;
+    this.starred = seed.starred ?? false;
+    this.folder = seed.folder ?? 'inbox';
+    this.tag = seed.tag ?? '';
+    this.attachment = seed.attachment ?? null;
+    this.paragraphs = seed.paragraphs;
+    this.signoff = seed.signoff;
+    this.to = seed.to ?? '';
+    this.cc = seed.cc ?? '';
+  }
+
+  get domain(): string {
+    const at = this.emailAddress.indexOf('@');
+    return at >= 0 ? this.emailAddress.substring(at + 1) : this.emailAddress;
+  }
+
+  get bodyText(): string {
+    return this.paragraphs.join('\n');
+  }
+}
+
+export class ContactAttachmentItem {
+  name: string = '';
+  sizeText: string = '';
+  dateLabel: string = '';
+  direction: string = '对方发送';
+  isImage: boolean = false;
+
+  constructor(name: string, sizeText: string, dateLabel: string, direction: string, isImage: boolean) {
+    this.name = name;
+    this.sizeText = sizeText;
+    this.dateLabel = dateLabel;
+    this.direction = direction;
+    this.isImage = isImage;
+  }
+}
+
+export class ContactThreadItem {
+  subject: string = '';
+  timeLabel: string = '';
+  snippet: string = '';
+  emailId: string = '';
+
+  constructor(subject: string, timeLabel: string, snippet: string, emailId: string) {
+    this.subject = subject;
+    this.timeLabel = timeLabel;
+    this.snippet = snippet;
+    this.emailId = emailId;
+  }
+}
+
+export interface ContactSeed {
+  id: string;
+  name: string;
+  role: string;
+  emailAddress: string;
+  initials: string;
+  group: string;
+  groupLabel: string;
+  starred?: boolean;
+  lastActive: string;
+  attachments: ContactAttachmentItem[];
+  threads: ContactThreadItem[];
+}
+
+@ObservedV2
+export class ContactItem {
+  id: string = '';
+  name: string = '';
+  role: string = '';
+  emailAddress: string = '';
+  initials: string = '';
+  group: string = 'team';
+  groupLabel: string = '团队协作';
+  @Trace starred: boolean = false;
+  lastActive: string = '';
+  attachments: ContactAttachmentItem[] = [];
+  threads: ContactThreadItem[] = [];
+
+  constructor(seed: ContactSeed) {
+    this.id = seed.id;
+    this.name = seed.name;
+    this.role = seed.role;
+    this.emailAddress = seed.emailAddress;
+    this.initials = seed.initials;
+    this.group = seed.group;
+    this.groupLabel = seed.groupLabel;
+    this.starred = seed.starred ?? false;
+    this.lastActive = seed.lastActive;
+    this.attachments = seed.attachments;
+    this.threads = seed.threads;
+  }
+}
+
+export interface AccountSeed {
+  id: string;
+  emailAddress: string;
+  badgeChar: string;
+  description: string;
+  isDefault?: boolean;
+  provider: string;
+  imapHost: string;
+  imapPort: number;
+  smtpHost: string;
+  smtpPort: number;
+}
+
+@ObservedV2
+export class AccountItem {
+  id: string = '';
+  emailAddress: string = '';
+  badgeChar: string = '';
+  description: string = '';
+  @Trace isDefault: boolean = false;
+  provider: string = '';
+  imapHost: string = '';
+  imapPort: number = 993;
+  smtpHost: string = '';
+  smtpPort: number = 465;
+  lastSyncAt: string = '刚刚';
+
+  constructor(seed: AccountSeed) {
+    this.id = seed.id;
+    this.emailAddress = seed.emailAddress;
+    this.badgeChar = seed.badgeChar;
+    this.description = seed.description;
+    this.isDefault = seed.isDefault ?? false;
+    this.provider = seed.provider;
+    this.imapHost = seed.imapHost;
+    this.imapPort = seed.imapPort;
+    this.smtpHost = seed.smtpHost;
+    this.smtpPort = seed.smtpPort;
+  }
+
+  get compactLabel(): string {
+    const at = this.emailAddress.indexOf('@');
+    return at > 0 ? this.emailAddress.substring(0, at) : this.emailAddress;
+  }
+}
+
+export class LabelItem {
+  id: string = '';
+  labelName: string = '';
+  count: number = 0;
+  color: string = '#903F00';
+
+  constructor(id: string, labelName: string, count: number, color: string) {
+    this.id = id;
+    this.labelName = labelName;
+    this.count = count;
+    this.color = color;
+  }
+}
+
+@ObservedV2
+export class FilterRuleItem {
+  id: string = '';
+  ruleName: string = '';
+  condition: string = '';
+  actionText: string = '';
+  hits: number = 0;
+  @Trace enabled: boolean = true;
+  logic: string = 'OR';
+  actionTag: string = '';
+  notifyEnabled: boolean = true;
+  notifyColor: string = '';
+  notifyStyle: string = '';
+
+  constructor(id: string, ruleName: string, condition: string, actionText: string,
+    hits: number, enabled: boolean, logic: string, actionTag: string,
+    notifyEnabled: boolean, notifyColor: string, notifyStyle: string) {
+    this.id = id;
+    this.ruleName = ruleName;
+    this.condition = condition;
+    this.actionText = actionText;
+    this.hits = hits;
+    this.enabled = enabled;
+    this.logic = logic;
+    this.actionTag = actionTag;
+    this.notifyEnabled = notifyEnabled;
+    this.notifyColor = notifyColor;
+    this.notifyStyle = notifyStyle;
+  }
+}
+
+export interface LlmProfileSeed {
+  id: string;
+  profileName: string;
+  baseUrl: string;
+  model: string;
+  apiFormat: string;
+  active?: boolean;
+  enableTranslate?: boolean;
+  enablePolish?: boolean;
+}
+
+@ObservedV2
+export class LlmProfileItem {
+  id: string = '';
+  profileName: string = '';
+  baseUrl: string = '';
+  model: string = '';
+  apiFormat: string = 'openai';
+  @Trace active: boolean = false;
+  enableTranslate: boolean = true;
+  enablePolish: boolean = true;
+  hasApiKey: boolean = true;
+
+  constructor(seed: LlmProfileSeed) {
+    this.id = seed.id;
+    this.profileName = seed.profileName;
+    this.baseUrl = seed.baseUrl;
+    this.model = seed.model;
+    this.apiFormat = seed.apiFormat;
+    this.active = seed.active ?? false;
+    this.enableTranslate = seed.enableTranslate ?? true;
+    this.enablePolish = seed.enablePolish ?? true;
+  }
+}
+
+@ObservedV2
+export class DraftItem {
+  id: string = '';
+  recipients: string[] = [];
+  cc: string = '';
+  subject: string = '';
+  body: string = '';
+  attachment: MailAttachment | null = null;
+  updatedAt: string = '';
+  accountEmail: string = '';
+
+  constructor(id: string, recipients: string[], cc: string, subject: string, body: string,
+    attachment: MailAttachment | null, updatedAt: string, accountEmail: string) {
+    this.id = id;
+    this.recipients = recipients;
+    this.cc = cc;
+    this.subject = subject;
+    this.body = body;
+    this.attachment = attachment;
+    this.updatedAt = updatedAt;
+    this.accountEmail = accountEmail;
+  }
+
+  get summary(): string {
+    if (this.subject.length > 0) {
+      return this.subject;
+    }
+    if (this.body.length > 0) {
+      return this.body.substring(0, 40);
+    }
+    return '(无主题)';
+  }
+}
+
+export class ComposePrefill {
+  draftId: string = '';
+  accountId: string = '';
+  recipients: string[] = [];
+  cc: string = '';
+  subject: string = '';
+  body: string = '';
+  attachment: MailAttachment | null = null;
+  inReplyToId: string = '';
+
+  reset(): void {
+    this.draftId = '';
+    this.accountId = '';
+    this.recipients = [];
+    this.cc = '';
+    this.subject = '';
+    this.body = '';
+    this.attachment = null;
+    this.inReplyToId = '';
+  }
+}
+
+@ObservedV2
+export class UserProfileModel {
+  @Trace displayName: string = '周明远';
+  @Trace initial: string = '周';
+  @Trace primaryEmail: string = 'zhou@linenmail.cn';
+  @Trace signature: string = '祝好，\n周明远 · 产品设计负责人\nAtelier Studio';
+  @Trace minimalReading: boolean = true;
+  @Trace conversationThreading: boolean = true;
+}
+
+@ObservedV2
+export class SystemSettingsModel {
+  @Trace desktopNotifications: boolean = true;
+  @Trace quietNightMode: boolean = false;
+  @Trace syncFrequency: string = '实时推送';
+  @Trace defaultNotifyColor: string = 'terracotta';
+  @Trace defaultNotifyStyle: string = 'letterpress';
+  @Trace blocklistCount: number = 1;
+  @Trace cacheText: string = '已缓存 18 个附件（14.6 MB） · SQLite 数据库 4.2 MB';
+  @Trace cacheBytesText: string = '18.8 MB';
+  @Trace translationTargetLang: string = 'auto';
+  @Trace autoCheckUpdates: boolean = true;
+  @Trace appVersion: string = '1.0.0';
+}
+
+export class ProviderPreset {
+  id: string = '';
+  providerName: string = '';
+  imapHost: string = '';
+  imapPort: number = 993;
+  smtpHost: string = '';
+  smtpPort: number = 465;
+  hint: string = '';
+
+  constructor(id: string, providerName: string, imapHost: string, smtpHost: string, smtpPort: number, hint: string) {
+    this.id = id;
+    this.providerName = providerName;
+    this.imapHost = imapHost;
+    this.smtpHost = smtpHost;
+    this.smtpPort = smtpPort;
+    this.hint = hint;
+  }
+}
+
+export class NotifyStyleOption {
+  id: string = '';
+  optionName: string = '';
+  description: string = '';
+  accent: string = '';
+
+  constructor(id: string, optionName: string, description: string, accent: string) {
+    this.id = id;
+    this.optionName = optionName;
+    this.description = description;
+    this.accent = accent;
+  }
+}

@@ -10,6 +10,7 @@
 ## 待补齐架构加固与演进池 (Backlog)
 - [ ] **P0 - 安全边界加固**：确认 `aiClient.ts` 的 API 请求走 Rust 后端转发，确保解密后的 API Key 彻底不出 Rust 内存
 - [ ] **P0 - Android / 鸿蒙卓易通端加密备份文件选择与导出修复**：移除移动端 `<input type="file">` 对自定义扩展名 `.linenbackup` 的 `accept` 过滤（解决 Tauri/wry `MimeTypeMap` 丢弃未知后缀导致文件置灰不可选），在 `MainActivity.kt` 新增原生 Android SAF（`ACTION_OPEN_DOCUMENT` / `ACTION_CREATE_DOCUMENT` + `ACTION_SEND`）JS Bridge `LinenAndroidBackup` 彻底兼容鸿蒙卓易通与各类安卓 ROM，并加固 `isMobileUserAgent` 鸿蒙 UA 识别防止误走桌面空命令
+- [ ] **P1 - Monorepo 合并与统一 Rust 后端（`crates/linenmail-core` + `crates/linenmail-ohos` + `harmony/`）**：保住根目录 React + Tauri 结构零破坏，将鸿蒙原生 ArkUI 工程脱敏迁入 `harmony/`，抽离零 Tauri 依赖的纯 Rust 共享引擎 `crates/linenmail-core`，通过独立入口 `path` 依赖保持既有 Win/macOS/Android CI 路径不变，鸿蒙端经 `napi-ohos`（`ohrs`）编译 `liblinenmail_ohos.so` 对接原生前端
 - [ ] **P0 - IMAP 多文件夹与状态机完善**：支持 Sent / Trash / Spam 双向同步，增加 `UIDVALIDITY` 变更检测与服务端彻底删除（Expunge）本地清理
 - [x] **P1 - 跨平台自动更新引擎与发布清单**：基于 Rust 原生 `updater.rs` + 多平台 `latest.json`（含 SHA-256 校验），适配 Windows NSIS / Windows 便携版 / macOS Ad-Hoc DMG / Android APK
 - [x] **P1 - Windows 默认新邮件弹窗与过滤器差异化样式体系**：支持全局默认新邮件右下角提醒样式（可独立配置与测试），并与过滤规则的「跟随默认 / 专属覆盖 / 静默免打扰」三态模型联动
@@ -2457,3 +2458,145 @@ LinenMail 当前存在 **Windows NSIS 安装版**、**Windows 便携版 (`portab
 
 ### 5. 给施工 AI 的可直接复制指令
 > 请严格参照本规格书及仓库根目录 `GEMINI.md` 施工，完整 Prompt 见本次架构师对话输出《AI Studio 施工专用 Prompt》。
+
+---
+
+## 架构规格书：Monorepo 合并与统一 Rust 后端（`linenmail-core` + `linenmail-ohos` + `harmony/`）(Unified Rust Core & HarmonyOS Architecture Spec)
+
+> **制定日期**：2026-12-21
+> **架构基线**：`2cc6c92`（v1.1.6+）
+> **核心目标**：将独立的鸿蒙原生版前端工程（`LinenMailHarmony`，HarmonyOS NEXT / Stage 模型 / ArkUI `@ObservedV2`）与主仓 `LinenMail` 合并为统一 Monorepo，实现 **“统一纯 Rust 后端（`crates/linenmail-core`）+ 双平台薄壳（`src-tauri` & `crates/linenmail-ohos`）+ 双原生前端（React 19 & ArkTS）”**，在不破坏 AI Studio 预览与 Windows / macOS / Android 现有构建链路的前提下，全端共享一套经过实战检验的 IMAP/SMTP/MIME/CardDAV/SQLite/AES-GCM/AI 引擎。
+
+---
+
+### 1. 总体架构与 Monorepo 目录拓扑
+
+为保证 **AI Studio 根目录预览** 与 `.github/workflows/build-{windows,macos,android}.yml` **零路径破坏**，保留仓库根目录 `package.json`、`vite.config.ts`、`src/` 与 `src-tauri/` 位置完全不变，仅新增 `crates/` 与 `harmony/`：
+
+```text
+LinenMail/                                # 唯一 Git 仓库
+├── package.json / vite.config.ts         # 【不动】继续服务 AI Studio & Tauri 前端
+├── tsconfig.json                         # exclude 增加 "harmony", "crates", "src-tauri"
+├── src/                                  # 【不动】前端 A：React 19 (Win / macOS / Android)
+│
+├── crates/                               # 【新增】跨平台共享 Rust 核心与鸿蒙适配壳
+│   ├── linenmail-core/                   # 【统一后端核心】纯 Rust（0 Tauri 依赖、0 OHOS 依赖）
+│   │   ├── Cargo.toml
+│   │   └── src/
+│   │       ├── lib.rs                    # 统一导出公共模块与 MailEngine
+│   │       ├── models.rs                 # 全端统一数据模型与 serde camelCase DTO
+│   │       ├── crypto.rs                 # AES-256-GCM 主密钥与 PBKDF2 .linenbackup 信封
+│   │       ├── db.rs                     # SQLite (rusqlite bundled) 幂等迁移、过滤、缓存
+│   │       ├── mail_protocol.rs          # IMAP / SMTP / MIME / GBK / 会话串（纯 rustls + ring）
+│   │       ├── carddav.rs                # RFC 6352 CardDAV 同步
+│   │       └── engine.rs                 # 平台无关 MailEngine（从 commands.rs 抽离的纯业务编排）
+│   │
+│   └── linenmail-ohos/                   # 【鸿蒙 N-API 壳】基于 napi-ohos + ohrs 编译为 .so
+│       ├── Cargo.toml                    # 独立入口：path 依赖 ../linenmail-core
+│       ├── build.rs                      # napi_build_ohos::setup()
+│       └── src/lib.rs                    # 暴露异步 #[napi] Promise 接口与 JSON DTO 转发
+│
+├── src-tauri/                            # 【Tauri 壳】位置不动，Cargo.toml 增加 path 依赖 ../crates/linenmail-core
+│   └── src/
+│       ├── lib.rs / updater.rs           # 桌面托盘、Windows 悬浮通知、便携模式启动、自更新
+│       └── commands.rs                   # 瘦身为 Tauri IPC 薄封装，委托调用 linenmail_core
+│
+└── harmony/                              # 【已迁入】前端 B：HarmonyOS NEXT 原生 ArkUI 工程
+    ├── build-profile.json5               # 已脱敏（signingConfigs: []，本地 DevEco 自动签名勿提交）
+    └── entry/
+        ├── libs/arm64-v8a/               # 存放编译产物 liblinenmail_ohos.so（默认 gitignore）
+        └── src/main/ets/                 # 暖纸张 ArkUI 界面 + LinenNativeBridge.ets + LinenStore.ets
+```
+
+---
+
+### 2. 关键工程决策与边缘排雷（必守）
+
+1. **采用“独立入口 + 相对 `path` 依赖”而非仓库根 Cargo Workspace（零 CI 破坏红线）**
+   - **严禁**在仓库根目录创建覆盖 `src-tauri` 的根 Workspace `Cargo.toml`！
+   - 根因：`build-windows.yml`、`build-macos.yml`、`build-android.yml` 均直接定位 `src-tauri/target/...` 与 `src-tauri/Cargo.lock`；若引入根 Workspace，Cargo 会将 `target/` 和 `Cargo.lock` 上移至仓库根目录导致全部发布流水线失效。
+   - 正确做法：`src-tauri/Cargo.toml` 与 `crates/linenmail-ohos/Cargo.toml` 各自作为独立入口，分别声明 `linenmail-core = { path = "../crates/linenmail-core" }`（`crates/linenmail-ohos` 使用 `path = "../linenmail-core"`）。由此：
+     - `src-tauri/target/` 路径 100% 保持原位，三大发布流水线零回归；
+     - `crates/linenmail-ohos`（依赖 `napi-ohos`）与桌面/Android 工具链完全隔离，不会污染 `cargo check --manifest-path src-tauri/Cargo.toml`。
+2. **TypeScript 与 CI 隔离红线**
+   - `tsconfig.json` 的 `exclude` 必须包含 `"harmony"`、`"crates"`、`"src-tauri"`，防止 `npx tsc --noEmit` 误扫 `harmony/hvigorfile.ts` 触发 `@ohos/hvigor-ohos-plugin` 缺失报错。
+   - **Tailwind CSS v4 扫描隔离（顺手加固）**：`src/index.css` 当前使用 `@import "tailwindcss";`，默认扫描仓库根目录未 gitignore 的文件（并入 `harmony/` 后会误扫 `.ets` 产生约 `0.16 kB` 无关 CSS）。阶段 2 施工时顺手在 `src/index.css` 中添加 `@source not "../harmony";`、`@source not "../crates";`、`@source not "../src-tauri";`，确保 Web CSS 打包零污染。
+   - `.github/workflows/ci-check.yml` 的 `paths-ignore` 包含 `"harmony/**"`，避免纯鸿蒙 UI 改动触发无关 Web CI。
+   - 根目录 `.gitignore` 严格忽略 `crates/*/target/`、`harmony/oh_modules/`、`harmony/.hvigor/`、`harmony/.idea/`、`harmony/local.properties`、`harmony/**/build/` 与 `harmony/entry/libs/**/*.so`。
+3. **凭证零泄露与签名脱敏红线**
+   - **源码安全**：`harmony/build-profile.json5` 严禁提交任何本机绝对路径（`C:\Users\...`）与调试证书密码（`storePassword` / `keyPassword` / `.p12` / `.cer` / `.p7b`）。开发者在 DevEco Studio 打开 `LinenMail/harmony` 后本地生成调试签名即可，禁止将本地签名变更提交至 Git。
+   - **运行时安全**：邮箱密码、授权码、OAuth Token、AI API Key 解密与消费严格锁定在 `crates/linenmail-core` 内存内；无论是 React 前端还是鸿蒙 ArkTS 前端，均**严禁返回或接触明文凭据**（AI 润色/翻译/3 行提炼统一通过 `linenmail-core` 发起 HTTPS 请求）。
+4. **数据库向后兼容与路径隔离红线**
+   - `crates/linenmail-core` 的 `Database::open(data_dir: PathBuf, portable_mode: bool)` 统一承接既有 SQLite Schema、幂等迁移脚本与 `portable.flag` 逻辑，100% 兼容老版 `linenmail.db` 与 `.linenbackup` 加密备份。
+   - 鸿蒙端启动时通过 `initEngine(context.filesDir)` 传入应用沙箱目录（`portable_mode = false`），后续可按需扩展 `KeyProvider` Trait 接入鸿蒙 HUKS 硬件密钥库，且保持 `.linenbackup` PBKDF2-HMAC-SHA256 + AES-256-GCM 信封格式与 Win/macOS/Android **100% 互通**。
+5. **Rust 零 Panic 与 ArkTS 异步防卡顿红线**
+   - `crates/linenmail-core` 与 `crates/linenmail-ohos` 生产路径严禁新增 `.unwrap()` / `.expect()`，一律使用 `?` / `map_err`。
+   - `crates/linenmail-ohos` 中所有网络（IMAP/SMTP/CardDAV/AI）、磁盘 I/O 与加解密方法必须声明为 `#[napi] pub async fn`（基于 `tokio` 异步执行并返回 `Promise`），严禁阻塞鸿蒙 ArkTS 主线程。
+
+---
+
+### 3. 四阶段渐进落地计划
+
+#### 阶段 1：鸿蒙前端脱敏并入与仓库隔离（已完成）
+- [x] 将 `LinenMailHarmony` 干净源码复制迁入 `harmony/`（排除 `oh_modules/`、`.hvigor/`、`build/`、`.idea/`、`local.properties`、`.agents/`，保留原目录不动）。
+- [x] 脱敏 `harmony/build-profile.json5`（清空 `signingConfigs`）及 `harmony/docs/sync/` 内的本机绝对路径，完成全量隐私复扫 0 泄露。
+- [x] 更新根 `.gitignore`、`tsconfig.json`、`.github/workflows/ci-check.yml`，验证 `npx tsc --noEmit`、`npm run build`、`cargo check` 全部绿灯。
+
+#### 阶段 2：抽离共享纯 Rust 核心 `crates/linenmail-core`（下一轮 AI Studio 施工目标）
+1. **新建 `crates/linenmail-core/Cargo.toml` 与 `src/lib.rs`**：
+   - 仅引入平台无关纯 Rust 依赖：`serde`、`serde_json`、`rusqlite`（`bundled`）、`imap`、`rustls`（`ring`, `std`, `tls12`）、`webpki-roots`、`mail-parser`（`full_encoding`）、`encoding_rs`、`lettre`（`smtp-transport`, `builder`, `rustls-tls`, `hostname`）、`reqwest`（`json`, `rustls-tls`, `stream`）、`tokio`、`chrono`、`uuid`、`aes-gcm`、`sha2`、`rand`、`base64`；**绝不引入 `tauri`、`tauri-plugin-*`、`directories` 等任何框架/桌面 crate**。
+2. **无损迁移核心模块（保留全部既有单元测试）**：
+   - 将 `src-tauri/src/{models,crypto,db,mail_protocol,carddav}.rs` 迁至 `crates/linenmail-core/src/`；
+   - 将相关结构体、字段与函数调整为合适的 `pub` 可见性（保持 `serde` 字段名、默认值与 SQLite 迁移逻辑一字不差）；
+   - 确保原 `db::tests`、`crypto::tests`、`mail_protocol::compose_mime_tests` 全部在 `cargo test --manifest-path crates/linenmail-core/Cargo.toml` 下通过。
+3. **抽离平台无关业务编排 `crates/linenmail-core/src/engine.rs`**：
+   - 定义 `pub struct MailEngine`（持有 `db: Arc<Mutex<Database>>`、`data_dir: PathBuf`、`portable_mode: bool` 等纯 Rust 状态，不依赖 `AppHandle` / `State` / `Emitter`）；
+   - 首批至少将以下纯业务逻辑从 `src-tauri/src/commands.rs` 抽入 `MailEngine`（返回纯 `Result<T, String>`）：
+     - 工作区初始化与快照读取（`get_workspace_snapshot`、账号/文件夹/邮件/标签/规则/联系人/草稿/设置/资料 CRUD）；
+     - 邮件收发与同步核心（`test_account_connection`、`sync_account`、`sync_all_accounts`、`sync_imap_folder`、`load_older_emails`、`send_email`、`update_email_flags`、`batch_update_email_flags`、`delete_email`、`permanent_delete_email`）；
+     - 附件缓存、全文搜索、过滤规则执行与 CardDAV 同步；
+     - AI 大模型后端转发（润色、翻译、3 行提炼与缓存读写）；
+     - `.linenbackup` 加密配置备份核心（`build_encrypted_backup_bundle`、`import_encrypted_backup_text`）。
+   - 若同步过程中需要通知上层新邮件列表（供 Tauri 触发 Windows 弹窗或供鸿蒙触发 `NotificationKit`），通过纯数据返回值（如 `SyncOutcome { summary, incoming_notifications }`）返回给平台壳自行派发，绝不把 UI/弹窗耦合进 `linenmail-core`！
+4. **瘦身 `src-tauri/`**：
+   - `src-tauri/Cargo.toml` 添加 `linenmail-core = { path = "../crates/linenmail-core" }`；
+   - `src-tauri/src/commands.rs`、`lib.rs`、`updater.rs` 通过 `use linenmail_core::{...};` 复用模型、数据库、协议与 `MailEngine`，仅保留 Tauri IPC 包装、托盘、Windows 悬浮通知弹窗、桌面 `tauri-plugin-dialog` 文件框、自更新引擎与桌面端既有单元测试（如 `commands::tests`、`updater::tests`）；
+   - **全部 Tauri Command 名称、参数名、返回 JSON 结构保持 100% 向后兼容**，前端 `src/services/mailService.ts` 与 `src/types/mail.ts` 零破坏。
+5. **版本同步脚本兼容**：
+   - 更新 `scripts/sync-version.mjs`：若存在 `crates/linenmail-core/Cargo.toml`，在打 `v*` tag 时同步更新其 `[package] version`。
+
+#### 阶段 3：构建鸿蒙原生 N-API 壳 `crates/linenmail-ohos`（最小垂直闭环）
+1. **工程脚手架**：
+   - 新建 `crates/linenmail-ohos/`（`crate-type = ["cdylib"]`），依赖 `linenmail-core = { path = "../linenmail-core" }`、`napi-ohos`、`napi-derive-ohos`、`tokio`、`serde_json`，构建脚本 `build.rs` 调用 `napi_build_ohos::setup()`。
+   - 使用 `ohrs`（`cargo install ohrs`）+ DevEco Studio 自带 HarmonyOS SDK `native/llvm` 工具链编译 `aarch64-unknown-linux-ohos` 产出 `liblinenmail_ohos.so` 与 `index.d.ts`。
+2. **首期最小垂直闭环接口（全异步 Promise + JSON DTO）**：
+   - `initEngine(filesDir: string): Promise<void>`（初始化全局单例 `MailEngine`，安装 `rustls::crypto::ring::default_provider()`，打开 `filesDir/linenmail.db`）；
+   - `getWorkspaceSnapshot(): Promise<string>`（返回完整 `WorkspaceSnapshot` JSON）；
+   - `importEncryptedBackupText(content: string, passphrase: string, mode: string): Promise<string>`（直接导入主仓 `.linenbackup` 加密备份）；
+   - `exportEncryptedBackupText(passphrase: string): Promise<string>`；
+   - `syncAllAccounts(): Promise<string>` / `syncAccount(accountId: string): Promise<string>`；
+   - `testAccountConnection(inputJson: string): Promise<string>`。
+   - 后续按需补齐 `sendEmail`、`fetchEmailBody`、`saveAttachment`、`searchEmails`、`runAiAction`、`syncCardDav` 等完整 `MailEngine` 接口。
+
+#### 阶段 4：鸿蒙 ArkUI 前端接入与原生体验超越（`harmony/`）
+1. 在 `harmony/entry/src/main/ets/service/` 新增 `LinenNativeBridge.ets` 与 DTO → `@ObservedV2` Mapper：
+   - 封装 `liblinenmail_ohos.so` 异步调用与统一错误处理；
+   - 将 Rust 返回的统一 camelCase JSON 映射为 `EmailItem`、`AccountItem`、`ContactItem` 等 `@ObservedV2` / `@Trace` 实例，逐步替换 `LinenStore.ets` 中的 `LinenSeedData` 假数据。
+2. 发挥鸿蒙原生系统能力：
+   - `.linenbackup` 与邮件附件使用鸿蒙原生 `@kit.CoreFileKit` (`DocumentViewPicker`) 选择与保存，彻底绕开卓易通限制；
+   - 富文本 HTML 邮件使用 `ArkWeb` 沙盒安全渲染并拦截远程追踪像素；
+   - 新邮件提醒接入 `@kit.NotificationKit` 与 `@kit.LiveViewKit` 实况窗。
+
+---
+
+### 4. QA 排雷与验收清单（针对阶段 2 施工验收）
+1. **独立核心单测全绿**：`cargo test --manifest-path crates/linenmail-core/Cargo.toml` 全部通过（覆盖加密信封、SQLite 跨端备份合并/覆盖、摘要缓存、LLM 不变量、MIME 构造与头注入防护）。
+2. **Tauri 壳编译与单测全绿**：`cargo check --manifest-path src-tauri/Cargo.toml` 与 `cargo test --manifest-path src-tauri/Cargo.toml --lib` 零错误零新增 warning，既有全部 23 项（含迁移至 core 的测试总数）一个不少全部通过。
+3. **前端零回归**：`npx tsc --noEmit`、`npm run build`、`node --check scripts/sync-version.mjs` 全部退出码 `0`。
+4. **零 Tauri 污染验证**：`crates/linenmail-core/Cargo.toml` 与 `crates/linenmail-core/src/` 中 `tauri` 引用数为 `0`，零新增 `.unwrap()` / `.expect()`。
+5. **CI 路径兼容验证**：`src-tauri/target/` 仍为 Tauri 默认构建输出目录，未破坏 `build-windows.yml` / `build-macos.yml` / `build-android.yml` 产物路径。
+
+---
+
+### 5. 给施工 AI 的可直接复制指令（阶段 2）
+> 请严格参照本规格书第 1–4 节（重点落实「阶段 2：抽离共享纯 Rust 核心 `crates/linenmail-core`」）及仓库根目录 `GEMINI.md` 施工，完整 Prompt 见本次架构师对话输出《AI Studio 阶段 2 施工专用 Prompt》。

@@ -1,0 +1,16 @@
+﻿{
+  "string": [
+    {
+      "name": "module_desc",
+      "value": "素笺 LinenMail 鸿蒙客户端"
+    },
+    {
+      "name": "EntryAbility_desc",
+      "value": "回归纸张般宁静的轻量邮件客户端"
+    },
+    {
+      "name": "EntryAbility_label",
+      "value": "素笺"
+    }
+  ]
+}

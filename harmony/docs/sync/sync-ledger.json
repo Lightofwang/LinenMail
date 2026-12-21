@@ -1,0 +1,689 @@
+{
+  "schemaVersion": "1.0",
+  "project": {
+    "name": "LinenMailHarmony",
+    "bundleName": "com.denee.LinenMailHarmony",
+    "targetSdkVersion": "26.0.0"
+  },
+  "upstream": {
+    "repoPath": "..",
+    "branch": "main",
+    "latestTag": "v1.1.4",
+    "baselineCommit": "c81e63921ea6c4706cd83ab71bfac00042da694d",
+    "lastScannedCommit": "c81e63921ea6c4706cd83ab71bfac00042da694d",
+    "lastScannedAt": "2026-12-15",
+    "churnWindowDays": 7,
+    "highChurnCommitThreshold": 4
+  },
+  "modules": [
+    {
+      "id": "M01",
+      "phase": "P0",
+      "name": "视觉设计系统与暖纸张主题",
+      "priority": "P0",
+      "status": "not_started",
+      "dependsOn": [],
+      "upstreamPaths": [
+        "src/index.css",
+        "src/components/SwitchToggle.tsx",
+        "src/components/Avatar.tsx",
+        "src/components/ErrorBoundary.tsx"
+      ],
+      "upstreamSpecAnchors": [
+        "全端新版本提示条「素笺」纸感视觉重构"
+      ],
+      "harmonyPaths": [
+        "entry/src/main/resources/base/element/color.json",
+        "entry/src/main/resources/dark/element/color.json",
+        "entry/src/main/ets/theme/",
+        "entry/src/main/ets/components/common/"
+      ],
+      "syncedUpstreamCommit": null,
+      "parityPlusHighlights": [
+        "原生 ResourceManager 浅色暖宣纸 + 深色墨夜纸感双主题无缝切换",
+        "ArkUI 原生弹簧曲线与触觉反馈 (vibrator) 统一微交互",
+        "全场景字阶与自适应栅格间距 token 体系"
+      ],
+      "notes": "提取素笺暖纸张色值、字体层级、基础开关与头像组件规范，建议作为第 1 批起手。",
+      "lastUpdated": "2026-12-15"
+    },
+    {
+      "id": "M02",
+      "phase": "P0",
+      "name": "本地加密数据库与安全凭证底座 (RelationalStore + HUKS)",
+      "priority": "P0",
+      "status": "not_started",
+      "dependsOn": [],
+      "upstreamPaths": [
+        "src-tauri/src/db.rs",
+        "src-tauri/src/crypto.rs",
+        "src-tauri/src/models.rs",
+        "src/types/mail.ts"
+      ],
+      "upstreamSpecAnchors": [
+        "「大道至简」8 项产品减法与信息架构精简重构",
+        "SQLite 并发与搜索优化"
+      ],
+      "harmonyPaths": [
+        "entry/src/main/ets/model/",
+        "entry/src/main/ets/security/",
+        "entry/src/main/ets/storage/"
+      ],
+      "syncedUpstreamCommit": null,
+      "parityPlusHighlights": [
+        "使用 HUKS 硬件级密钥管理替代本地 .linenmail.key 文件，明文凭证永不出安全服务层",
+        "RelationalStore 开启 WAL 模式并原生支持 FTS 全文检索与幂等版本迁移",
+        "ArkTS 领域模型直接对齐上游精简后最新契约，避免历史冗余字段污染 UI"
+      ],
+      "notes": "核心数据层与加密基石；注意 db.rs 近期随功能迭代也有一定修改，落地时保持表结构幂等可扩展。",
+      "lastUpdated": "2026-12-15"
+    },
+    {
+      "id": "M03",
+      "phase": "P0",
+      "name": "应用导航骨架与一多响应框架",
+      "priority": "P0",
+      "status": "not_started",
+      "dependsOn": [
+        "M01"
+      ],
+      "upstreamPaths": [
+        "src/App.tsx",
+        "src/components/MobileBottomNav.tsx",
+        "src/components/AppHeader.tsx",
+        "src/utils/mobileBackHandler.ts"
+      ],
+      "upstreamSpecAnchors": [
+        "手机端四大主 Tab 顶部栏视觉与高度大一统",
+        "手机端收件箱顶部极简双层紧致重构"
+      ],
+      "harmonyPaths": [
+        "entry/src/main/ets/pages/Index.ets",
+        "entry/src/main/ets/navigation/",
+        "entry/src/main/ets/layout/"
+      ],
+      "syncedUpstreamCommit": null,
+      "parityPlusHighlights": [
+        "基于 ArkUI Navigation + Breakpoint 断点实现手机单栏 / 折叠屏双栏 / 平板三栏一次开发多端部署",
+        "系统级沉浸式安全区避让与原生侧滑返回栈无缝衔接",
+        "60/120Hz 原生页面转场与 Tab 切换零白屏"
+      ],
+      "notes": "依赖 M01 主题 token；上游 App.tsx 近期提交频繁，搭建骨架时先固化路由与断点接口。",
+      "lastUpdated": "2026-12-15"
+    },
+    {
+      "id": "M04",
+      "phase": "P1",
+      "name": "IMAP/SMTP 邮件协议引擎与 MIME 解析",
+      "priority": "P1",
+      "status": "not_started",
+      "dependsOn": [
+        "M02"
+      ],
+      "upstreamPaths": [
+        "src-tauri/src/mail_protocol.rs",
+        "src-tauri/src/commands.rs"
+      ],
+      "upstreamSpecAnchors": [
+        "IMAP 多文件夹与状态机完善",
+        "RFC 5322 回复协议头对齐"
+      ],
+      "harmonyPaths": [
+        "entry/src/main/ets/protocol/",
+        "entry/src/main/cpp/"
+      ],
+      "syncedUpstreamCommit": null,
+      "parityPlusHighlights": [
+        "BODY.PEEK[] 无损增量拉取、UIDVALIDITY 变更检测与未读/星标/删除双向同步",
+        "完整兼容 GBK/GB18030/UTF-8 编码与嵌套 MIME/CID 内联图",
+        "支持纯 ArkTS TLSSocket 与 ohos-rs NAPI 复用 Rust 协议栈双路线评估"
+      ],
+      "notes": "进入本模块施工前必须先与用户确认：路线 A (纯 ArkTS TLSSocket) 还是路线 B (ohos-rs NAPI 复用上游 Rust 核心)。",
+      "lastUpdated": "2026-12-15"
+    },
+    {
+      "id": "M05",
+      "phase": "P1",
+      "name": "邮箱引导向导与多账户管理",
+      "priority": "P1",
+      "status": "not_started",
+      "dependsOn": [
+        "M01",
+        "M02",
+        "M03",
+        "M04"
+      ],
+      "upstreamPaths": [
+        "src/views/OnboardingView.tsx",
+        "src/views/AccountSettingsView.tsx",
+        "src/components/AccountSwitcher.tsx",
+        "src/utils/accountScope.ts"
+      ],
+      "upstreamSpecAnchors": [
+        "Android 移动端全量去桌面冗余审计与精简",
+        "「大道至简」8 项产品减法与信息架构精简重构"
+      ],
+      "harmonyPaths": [
+        "entry/src/main/ets/pages/onboarding/",
+        "entry/src/main/ets/pages/account/"
+      ],
+      "syncedUpstreamCommit": null,
+      "parityPlusHighlights": [
+        "内置 QQ/163/Gmail/Outlook/企业邮一键预设与 IMAP/SMTP 实时双向握手检测",
+        "遵循上游最新裁剪：账户页仅保留个人资料、默认签名、关联邮箱、通讯录入口与安全备份"
+      ],
+      "notes": "跳过上游已删减的账户偏好区块，直接落地纯净化后的账户与资料页。",
+      "lastUpdated": "2026-12-15"
+    },
+    {
+      "id": "M06",
+      "phase": "P1",
+      "name": "收件箱列表、文件夹条与增量同步",
+      "priority": "P1",
+      "status": "not_started",
+      "dependsOn": [
+        "M02",
+        "M03",
+        "M04",
+        "M05"
+      ],
+      "upstreamPaths": [
+        "src/views/MainInboxView.tsx",
+        "src/components/MailFolderStrip.tsx",
+        "src/utils/folderMatching.ts",
+        "src/utils/mobileSync.ts",
+        "src/utils/swipeReadGesture.ts",
+        "src/utils/dateFormat.ts"
+      ],
+      "upstreamSpecAnchors": [
+        "手机端收件箱顶部极简双层紧致重构",
+        "手机端四大主 Tab 顶部栏视觉与高度大一统"
+      ],
+      "harmonyPaths": [
+        "entry/src/main/ets/pages/inbox/",
+        "entry/src/main/ets/components/mail/"
+      ],
+      "syncedUpstreamCommit": null,
+      "parityPlusHighlights": [
+        "ArkUI List + LazyForEach 虚拟滚动，万级邮件零掉帧",
+        "原生 ListItem swipeAction 左右滑动手势（已读/标星/归档/删除）配合触觉反馈",
+        "折叠屏/平板态下左列表右阅读即时分栏联动"
+      ],
+      "notes": "上游 MainInboxView.tsx 为最高频迭代热区，必须等底座稳定并核对最新重构规格后再切入。",
+      "lastUpdated": "2026-12-15"
+    },
+    {
+      "id": "M07",
+      "phase": "P1",
+      "name": "邮件详情阅读、清爽信头、安全 HTML 与附件",
+      "priority": "P1",
+      "status": "not_started",
+      "dependsOn": [
+        "M06"
+      ],
+      "upstreamPaths": [
+        "src/components/EmailBodyRenderer.tsx",
+        "src/components/EmailHeaderDetailsPanel.tsx",
+        "src/utils/safeHtmlRenderer.tsx",
+        "src/utils/mailHeaderDisplay.ts",
+        "src/utils/textClean.ts"
+      ],
+      "upstreamSpecAnchors": [
+        "修复已发送邮件收发件人展示歧义并补齐抄送（CC）与完整信头展示",
+        "「大道至简」8 项产品减法与信息架构精简重构"
+      ],
+      "harmonyPaths": [
+        "entry/src/main/ets/pages/detail/",
+        "entry/src/main/ets/components/reader/"
+      ],
+      "syncedUpstreamCommit": null,
+      "parityPlusHighlights": [
+        "直接采用唯一清爽信头设计（无极简模式套娃开关），准确区分已发送收发件人与 CC 徽章",
+        "ArkWeb 隔离沙盒渲染富文本 HTML，默认拦截远程追踪像素并支持按需加载外图",
+        "CoreFileKit + SaveButton 安全控件实现免权限弹窗附件另存与预览"
+      ],
+      "notes": "继承上游 12-15 刚修复的发件/抄送信头歧义逻辑。",
+      "lastUpdated": "2026-12-15"
+    },
+    {
+      "id": "M08",
+      "phase": "P1",
+      "name": "写信、回复/回复全部、内联图与 5 秒撤回",
+      "priority": "P1",
+      "status": "not_started",
+      "dependsOn": [
+        "M04",
+        "M05",
+        "M07"
+      ],
+      "upstreamPaths": [
+        "src/views/ComposeView.tsx",
+        "src/components/RecipientAutocompleteInput.tsx",
+        "src/utils/composeRichText.ts"
+      ],
+      "upstreamSpecAnchors": [
+        "全端邮件回复体验重构",
+        "写信支持 Ctrl+V 粘贴截图（内联 cid: 图片）与极简所见即所得排版",
+        "「大道至简」8 项产品减法与信息架构精简重构"
+      ],
+      "harmonyPaths": [
+        "entry/src/main/ets/pages/compose/",
+        "entry/src/main/ets/components/compose/"
+      ],
+      "syncedUpstreamCommit": null,
+      "parityPlusHighlights": [
+        "手机端默认折叠底部快捷回复条，点击后平滑展开且严格修复芯片高度问题",
+        "支持系统剪贴板图片粘贴与 PhotoViewPicker 选图生成 cid 内联图",
+        "仅保留 5 秒撤回单开关，正确处理 delaySec === 0 即时真发"
+      ],
+      "notes": "跳过快捷回复伪 AI 模板按钮与 5/10/30s 三档选择器，直接对齐最新极简写信规范。",
+      "lastUpdated": "2026-12-15"
+    },
+    {
+      "id": "M09",
+      "phase": "P2",
+      "name": "草稿箱与定时发送队列",
+      "priority": "P2",
+      "status": "not_started",
+      "dependsOn": [
+        "M02",
+        "M04",
+        "M08"
+      ],
+      "upstreamPaths": [
+        "src/views/DraftsView.tsx",
+        "src-tauri/src/lib.rs"
+      ],
+      "upstreamSpecAnchors": [
+        "写信支持 HTML 正文与内联图草稿及定时邮件"
+      ],
+      "harmonyPaths": [
+        "entry/src/main/ets/pages/drafts/",
+        "entry/src/main/ets/services/scheduler/"
+      ],
+      "syncedUpstreamCommit": null,
+      "parityPlusHighlights": [
+        "本地草稿自动防抖落盘（含 HTML 正文与 cid 内联图）+ 远端草稿箱同步",
+        "结合鸿蒙 WorkScheduler / 后台定时代理确保定时队列可靠触发"
+      ],
+      "notes": "实现本地与远端草稿统一视图及定时队列状态管理。",
+      "lastUpdated": "2026-12-15"
+    },
+    {
+      "id": "M10",
+      "phase": "P2",
+      "name": "本地全文搜索、拼音检索与高亮",
+      "priority": "P2",
+      "status": "not_started",
+      "dependsOn": [
+        "M02",
+        "M06"
+      ],
+      "upstreamPaths": [
+        "src/utils/pinyinSearch.ts",
+        "src/utils/searchHighlight.ts",
+        "src/components/HighlightText.tsx",
+        "src-tauri/src/db.rs"
+      ],
+      "upstreamSpecAnchors": [
+        "SQLite 并发与搜索优化"
+      ],
+      "harmonyPaths": [
+        "entry/src/main/ets/services/search/",
+        "entry/src/main/ets/components/search/"
+      ],
+      "syncedUpstreamCommit": null,
+      "parityPlusHighlights": [
+        "RelationalStore FTS5 全文索引 + 中文全拼/首字母检索，万级邮件毫秒级响应",
+        "ArkUI Span/Text 精准关键词高亮与命中片段摘要"
+      ],
+      "notes": "避开前端内存过滤瓶颈，直接把搜索下沉到 RelationalStore FTS。",
+      "lastUpdated": "2026-12-15"
+    },
+    {
+      "id": "M11",
+      "phase": "P2",
+      "name": "RFC 5322 会话串阅读模式",
+      "priority": "P2",
+      "status": "not_started",
+      "dependsOn": [
+        "M04",
+        "M07"
+      ],
+      "upstreamPaths": [
+        "src/components/ThreadConversationReader.tsx",
+        "src/utils/emailThreading.ts",
+        "src/utils/threadParser.ts"
+      ],
+      "upstreamSpecAnchors": [
+        "RFC 5322 回复协议头对齐（In-Reply-To / References）+ 可选「会话串」阅读模式"
+      ],
+      "harmonyPaths": [
+        "entry/src/main/ets/components/reader/ThreadConversationReader.ets",
+        "entry/src/main/ets/utils/threading/"
+      ],
+      "syncedUpstreamCommit": null,
+      "parityPlusHighlights": [
+        "严格依据 Message-ID / In-Reply-To / References 聚合并支持手动开关",
+        "支持单封展开/折叠历史引用与整串滚动定位"
+      ],
+      "notes": "依赖 M04 完整提取并持久化 RFC 5322 会话头。",
+      "lastUpdated": "2026-12-15"
+    },
+    {
+      "id": "M12",
+      "phase": "P2",
+      "name": "个人标签、自动过滤规则与黑名单",
+      "priority": "P2",
+      "status": "not_started",
+      "dependsOn": [
+        "M02",
+        "M06"
+      ],
+      "upstreamPaths": [
+        "src/views/SystemSettingsView.tsx",
+        "src-tauri/src/db.rs",
+        "src-tauri/src/commands.rs"
+      ],
+      "upstreamSpecAnchors": [
+        "「大道至简」8 项产品减法与信息架构精简重构"
+      ],
+      "harmonyPaths": [
+        "entry/src/main/ets/services/rules/",
+        "entry/src/main/ets/pages/settings/"
+      ],
+      "syncedUpstreamCommit": null,
+      "parityPlusHighlights": [
+        "直接采用合并后的「过滤与拦截」单卡片分段视图（自动过滤规则 / 发件人黑名单）",
+        "支持 AND/OR 规则引擎、历史邮件一键追溯执行，移除桌面数字键 1-9 角标"
+      ],
+      "notes": "按上游最新减法规格，黑名单直接并入过滤与拦截。",
+      "lastUpdated": "2026-12-15"
+    },
+    {
+      "id": "M13",
+      "phase": "P2",
+      "name": "联系人通讯录与 CardDAV / VCF / CSV 同步",
+      "priority": "P2",
+      "status": "not_started",
+      "dependsOn": [
+        "M02",
+        "M05"
+      ],
+      "upstreamPaths": [
+        "src/views/ContactsView.tsx",
+        "src-tauri/src/carddav.rs",
+        "src-tauri/src/commands.rs"
+      ],
+      "upstreamSpecAnchors": [
+        "信息架构解耦 — 联系人同步与导入迁移至「账户与管理」页"
+      ],
+      "harmonyPaths": [
+        "entry/src/main/ets/pages/contacts/",
+        "entry/src/main/ets/services/carddav/"
+      ],
+      "syncedUpstreamCommit": null,
+      "parityPlusHighlights": [
+        "保留往来附件与会话记录聚合视图，支持 CardDAV 与 VCF/CSV 导入",
+        "可选按需授权对接鸿蒙系统联系人 (@kit.ContactsKit) 进行写信自动补全"
+      ],
+      "notes": "遵循上游信息架构解耦，同步与导入配置入口收口到账户管理页。",
+      "lastUpdated": "2026-12-15"
+    },
+    {
+      "id": "M14",
+      "phase": "P3",
+      "name": "大模型配置与 AI 助手（翻译 / 润色 / 3 行提炼）",
+      "priority": "P3",
+      "status": "not_started",
+      "dependsOn": [
+        "M02",
+        "M07",
+        "M08"
+      ],
+      "upstreamPaths": [
+        "src/utils/aiClient.ts",
+        "src/utils/emailSummary.ts",
+        "src/components/EmailSummaryCard.tsx",
+        "src-tauri/src/commands.rs"
+      ],
+      "upstreamSpecAnchors": [
+        "AI 助手按需「长邮件 3 行提炼（结论 / 待办 / 截止时间）」",
+        "AI 翻译与大模型配置支持编辑与删除"
+      ],
+      "harmonyPaths": [
+        "entry/src/main/ets/services/ai/",
+        "entry/src/main/ets/components/ai/"
+      ],
+      "syncedUpstreamCommit": null,
+      "parityPlusHighlights": [
+        "API Key 全程在 HUKS + 原生网络 Service 层内消费，绝不传回 UI 状态层",
+        "支持单封/整串 3 行提炼、Think 标签剥离与基于 contentHash 的本地缓存"
+      ],
+      "notes": "支持 OpenAI 兼容与 Anthropic 原生双协议，同时预留接入鸿蒙盘古小艺意图能力扩展位。",
+      "lastUpdated": "2026-12-15"
+    },
+    {
+      "id": "M15",
+      "phase": "P3",
+      "name": "极简 5 块系统设置与缓存管理",
+      "priority": "P3",
+      "status": "not_started",
+      "dependsOn": [
+        "M01",
+        "M02",
+        "M03",
+        "M12"
+      ],
+      "upstreamPaths": [
+        "src/views/SystemSettingsView.tsx",
+        "src/data/productionDefaults.ts"
+      ],
+      "upstreamSpecAnchors": [
+        "「大道至简」8 项产品减法与信息架构精简重构",
+        "Android 移动端全量去桌面冗余审计与精简"
+      ],
+      "harmonyPaths": [
+        "entry/src/main/ets/pages/settings/"
+      ],
+      "syncedUpstreamCommit": null,
+      "parityPlusHighlights": [
+        "直接落地精简后 5 大区块：过滤与拦截 / 个人标签 / AI 大模型 / 偏好、通知与同步 / 关于",
+        "内联夜间免打扰、会话串开关、5 秒撤回开关；彻底剥离托盘、便携模式、快捷键开关"
+      ],
+      "notes": "高度参考上游 2026-12-15 发布的减法规范，拒绝历史 7 区块结构。",
+      "lastUpdated": "2026-12-15"
+    },
+    {
+      "id": "M16",
+      "phase": "P3",
+      "name": ".linenbackup 加密配置跨端备份与恢复",
+      "priority": "P3",
+      "status": "not_started",
+      "dependsOn": [
+        "M02",
+        "M05",
+        "M12",
+        "M14",
+        "M15"
+      ],
+      "upstreamPaths": [
+        "src/views/AccountSettingsView.tsx",
+        "src-tauri/src/commands.rs",
+        "src-tauri/src/crypto.rs"
+      ],
+      "upstreamSpecAnchors": [
+        "配置一键加密备份与恢复",
+        "Android 移动端全量去桌面冗余审计与精简"
+      ],
+      "harmonyPaths": [
+        "entry/src/main/ets/services/backup/"
+      ],
+      "syncedUpstreamCommit": null,
+      "parityPlusHighlights": [
+        "算法格式与安卓/Windows 端 .linenbackup 100% 双向互通",
+        "严格遵循跨端无损红线：透传保存桌面字段，恢复后再导出不覆盖原值"
+      ],
+      "notes": "通过 CryptoArchitectureKit 实现与上游一致的密码派生加解密校验流程。",
+      "lastUpdated": "2026-12-15"
+    },
+    {
+      "id": "M17",
+      "phase": "P4",
+      "name": "鸿蒙原生通知、后台代理提醒与实况窗",
+      "priority": "P4",
+      "status": "not_started",
+      "dependsOn": [
+        "M06",
+        "M08",
+        "M12",
+        "M15"
+      ],
+      "upstreamPaths": [
+        "src/utils/filterNotificationStyles.ts",
+        "src/views/SystemSettingsView.tsx"
+      ],
+      "upstreamSpecAnchors": [
+        "桌面弹窗层级收口与移动端设置隔离"
+      ],
+      "harmonyPaths": [
+        "entry/src/main/ets/services/notification/",
+        "entry/src/main/ets/services/liveview/"
+      ],
+      "syncedUpstreamCommit": null,
+      "parityPlusHighlights": [
+        "NotificationKit 原生通知分组与快捷操作按钮（标为已读 / 快速归档）",
+        "大附件发送、批量同步进度接入鸿蒙 LiveViewKit 实况窗胶囊实时展示",
+        "WorkScheduler 后台周期拉信与夜间免打扰精确协同"
+      ],
+      "notes": "鸿蒙原生核心超越模块之一，替代安卓端单纯前台轮询通知。",
+      "lastUpdated": "2026-12-15"
+    },
+    {
+      "id": "M18",
+      "phase": "P4",
+      "name": "鸿蒙生态增强（Intents / ShareKit / 生物识别锁）与更新机制",
+      "priority": "P4",
+      "status": "not_started",
+      "dependsOn": [
+        "M07",
+        "M15"
+      ],
+      "upstreamPaths": [
+        "src-tauri/src/updater.rs",
+        "src/components/UpdateNoticeBanner.tsx",
+        "src/components/ReleaseNotesMarkdown.tsx"
+      ],
+      "upstreamSpecAnchors": [
+        "全端新版本提示条「素笺」纸感视觉重构",
+        "软件更新说明安全 Markdown 渲染器"
+      ],
+      "harmonyPaths": [
+        "entry/src/main/ets/services/ecosystem/",
+        "entry/src/main/ets/services/updater/"
+      ],
+      "syncedUpstreamCommit": null,
+      "parityPlusHighlights": [
+        "支持系统分享面板 (ShareKit) 接收文件直达写信页附件",
+        "UserAuthenticationKit 指纹/面容应用锁保护本地敏感邮件",
+        "IntentsKit 语音/小艺建议直达写信或查未读，更新检测适配鸿蒙应用市场规范"
+      ],
+      "notes": "不搬运安卓 APK 自更新安装逻辑，保留素笺纸感更新日志展示组件风格。",
+      "lastUpdated": "2026-12-15"
+    }
+  ],
+  "excludedLegacyItems": [
+    {
+      "id": "L01",
+      "name": "Windows/macOS 系统托盘与无边框窗口拖动",
+      "category": "desktop_only",
+      "upstreamHints": [
+        "src/components/DesktopTitleBar.tsx",
+        "systemSettings.minimizeToTray"
+      ],
+      "reason": "移动端与鸿蒙 Stage 模型无桌面右下角托盘驻留及 Windows 无边框拖拽需求。",
+      "harmonyPolicy": "不在 UI 中实现；仅在 .linenbackup 导入导出结构中静默保留 minimizeToTray 字段。"
+    },
+    {
+      "id": "L02",
+      "name": "Windows 绿色便携模式 (portable.flag)",
+      "category": "desktop_only",
+      "upstreamHints": [
+        "portable.flag",
+        "linenmail-data/",
+        "CacheStats.portableMode"
+      ],
+      "reason": "鸿蒙应用运行在独立沙盒目录，不存在 U 盘绿色便携目录。",
+      "harmonyPolicy": "完全跳过；设备存储说明仅展示简洁本地加密沙盒状态。"
+    },
+    {
+      "id": "L03",
+      "name": "Windows 右下角 4 款 Webview 悬浮弹窗",
+      "category": "desktop_only",
+      "upstreamHints": [
+        "src/components/ToastOverlayApp.tsx",
+        "src/components/FilterToastCard.tsx",
+        "src/components/DemoToastShowcase.tsx"
+      ],
+      "reason": "属于 Windows 多窗口悬浮卡片机制，鸿蒙端应使用原生 NotificationKit 与 LiveViewKit。",
+      "harmonyPolicy": "不搬运悬浮窗窗口代码；仅保留过滤器“跟随默认 / 静默免打扰”等移动端通知语义。"
+    },
+    {
+      "id": "L04",
+      "name": "全局单键键盘快捷键与数字键 1-9 标签角标",
+      "category": "desktop_only",
+      "upstreamHints": [
+        "profile.enableShortcuts",
+        "src/views/MainInboxView.tsx"
+      ],
+      "reason": "上游已在 Android 去桌面冗余规格中明确隐藏移动端单键快捷键与数字角标。",
+      "harmonyPolicy": "触屏/移动端隐藏设置开关与角标；仅在 .linenbackup 中无损透传 enableShortcuts 原值。"
+    },
+    {
+      "id": "L05",
+      "name": "桌面 OS 外部文件拖拽监听与提示",
+      "category": "desktop_only",
+      "upstreamHints": [
+        "onDragDropEvent",
+        "src/views/ComposeView.tsx"
+      ],
+      "reason": "Tauri 桌面窗口级拖拽事件在移动端无效。",
+      "harmonyPolicy": "鸿蒙端使用 CoreFileKit 文件选择器及鸿蒙原生拖放框架（如平板分屏拖入）按需适配，不照搬桌面提示。"
+    },
+    {
+      "id": "L06",
+      "name": "上游「大道至简 8 项减法」已移除空壳与冗余项",
+      "category": "deprecated_upstream",
+      "upstreamHints": [
+        "vacationResponder",
+        "autoForward",
+        "handleAiSuggestReply",
+        "minimalReading",
+        "undoSeconds 5/10/30s",
+        "smartFoldersCount"
+      ],
+      "reason": "上游在 2026-12-15 已正式裁剪空壳自动转发/休假开关、快捷回复伪 AI、极简阅读套娃开关、撤回三档及智能文件夹幽灵文案。",
+      "harmonyPolicy": "严禁搬运上述 UI；仅在 .linenbackup 兼容层保留字段透传。"
+    },
+    {
+      "id": "L07",
+      "name": "Android 应用内 APK 下载与自安装器",
+      "category": "desktop_only",
+      "upstreamHints": [
+        "install_android_apk",
+        "src-tauri/src/updater.rs"
+      ],
+      "reason": "鸿蒙应用分发遵守 AppGallery / HAP 规范，禁止绕过系统机制自下安装 APK。",
+      "harmonyPolicy": "不搬运 APK 下载安装器；仅参考上游纸感更新提示条与安全 Markdown 更新日志渲染。"
+    }
+  ],
+  "upstreamChangesQueue": [],
+  "history": [
+    {
+      "date": "2026-12-15",
+      "action": "init_baseline",
+      "commit": "c81e63921ea6c4706cd83ab71bfac00042da694d",
+      "summary": "初始化 LinenMailHarmony 同步账本，锚定上游 main 分支 v1.1.4 (c81e639)，划分 M01-M18 模块并排除 7 类历史包袱与桌面冗余。"
+    }
+  ]
+}
