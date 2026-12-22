@@ -1,7 +1,7 @@
 {
   "app": {
-    "bundleName": "com.denee.LinenMailHarmony",
-    "vendor": "example",
+    "bundleName": "com.denee.linenmail",
+    "vendor": "denee",
     "versionCode": 1000000,
     "versionName": "1.0.0",
     "buildVersion": "1",
