@@ -23,4 +23,10 @@ harmony/local.properties
 harmony/**/build/
 harmony/**/.test/
 harmony/.appanalyzer/
+harmony/.sign/
+harmony/**/*.p12
+harmony/**/*.cer
+harmony/**/*.p7b
+harmony/**/*.csr
+harmony/entry/oh-package-lock.json5
 harmony/entry/libs/**/*.so
