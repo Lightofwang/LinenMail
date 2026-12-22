@@ -82,10 +82,13 @@ jobs:
       - name: Setup Rust stable toolchain
         uses: dtolnay/rust-toolchain@stable
 
+      - name: Generate Cargo.lock for linenmail-core
+        run: cargo generate-lockfile --manifest-path crates/linenmail-core/Cargo.toml
+
       - name: Cache Cargo dependencies
         uses: Swatinem/rust-cache@v2
         with:
-          workspaces: crates/linenmail-core
+          workspaces: "crates/linenmail-core -> target"
 
       - name: Run linenmail-core unit tests
         run: cargo test --manifest-path crates/linenmail-core/Cargo.toml

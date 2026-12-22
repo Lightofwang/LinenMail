@@ -7,7 +7,14 @@ use serde::{de::DeserializeOwned, Serialize};
 use std::path::PathBuf;
 use std::sync::{Mutex, OnceLock};
 
-static ENGINE: OnceLock<Mutex<Option<MailEngine>>> = OnceLock::new();
+#[derive(Clone)]
+struct EngineSlot {
+    engine: MailEngine,
+    data_dir: PathBuf,
+}
+
+static ENGINE: OnceLock<Mutex<Option<EngineSlot>>> = OnceLock::new();
+static INIT_LOCK: OnceLock<tokio::sync::Mutex<()>> = OnceLock::new();
 
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -24,8 +31,12 @@ struct AttachmentBase64Dto {
     base64: String,
 }
 
-fn engine_slot() -> &'static Mutex<Option<MailEngine>> {
+fn engine_slot() -> &'static Mutex<Option<EngineSlot>> {
     ENGINE.get_or_init(|| Mutex::new(None))
+}
+
+fn init_lock() -> &'static tokio::sync::Mutex<()> {
+    INIT_LOCK.get_or_init(|| tokio::sync::Mutex::new(()))
 }
 
 fn get_engine() -> Result<MailEngine> {
@@ -33,7 +44,8 @@ fn get_engine() -> Result<MailEngine> {
         .lock()
         .map_err(|_| Error::from_reason("引擎状态锁异常"))?;
     guard
-        .clone()
+        .as_ref()
+        .map(|slot| slot.engine.clone())
         .ok_or_else(|| Error::from_reason("LinenMail 引擎尚未初始化，请先调用 initEngine(filesDir)"))
 }
 
@@ -63,7 +75,8 @@ where
 // ============================================================================
 
 /// Initialize the singleton `MailEngine` inside HarmonyOS application sandbox `filesDir`.
-/// Safe to invoke idempotently across Ability restarts.
+/// Serialized with an async mutex so concurrent cold-start calls never race on `.linenmail.key`
+/// creation or open duplicate engines.
 #[napi]
 pub async fn init_engine(files_dir: String) -> Result<()> {
     let trimmed = files_dir.trim().to_string();
@@ -71,65 +84,55 @@ pub async fn init_engine(files_dir: String) -> Result<()> {
         return Err(Error::from_reason("filesDir 不能为空"));
     }
 
+    let _init_guard = init_lock().lock().await;
     linenmail_core::install_crypto_provider();
     let target_dir = PathBuf::from(&trimmed);
 
-    // Fast path: already initialized for the same sandbox directory
+    // Fast path: compare cached data_dir without acquiring SQLite DB lock
     {
         let guard = engine_slot()
             .lock()
             .map_err(|_| Error::from_reason("引擎状态锁异常"))?;
         if let Some(existing) = guard.as_ref() {
-            if let Ok(existing_dir) = existing.data_dir() {
-                if existing_dir == target_dir {
-                    return Ok(());
-                }
+            if existing.data_dir == target_dir {
+                return Ok(());
             }
         }
     }
 
-    let engine = run_blocking("初始化本地数据库引擎", move || {
-        MailEngine::open(target_dir, false)
+    let slot = run_blocking("初始化本地数据库引擎", move || {
+        let engine = MailEngine::open(target_dir.clone(), false)?;
+        let resolved_dir = engine.data_dir().unwrap_or(target_dir);
+        Ok(EngineSlot {
+            engine,
+            data_dir: resolved_dir,
+        })
     })
     .await?;
 
     let mut guard = engine_slot()
         .lock()
         .map_err(|_| Error::from_reason("引擎状态锁异常"))?;
-    *guard = Some(engine);
+    *guard = Some(slot);
     Ok(())
 }
 
-/// Inspect current engine initialization status and sandbox data directory.
+/// Inspect current engine initialization status and sandbox data directory without touching DB locks.
 #[napi]
 pub async fn get_engine_status() -> Result<String> {
-    let engine_opt = {
+    let cached_dir = {
         let guard = engine_slot()
             .lock()
             .map_err(|_| Error::from_reason("引擎状态锁异常"))?;
-        guard.clone()
+        guard
+            .as_ref()
+            .map(|slot| slot.data_dir.to_string_lossy().to_string())
     };
 
-    let status = match engine_opt {
-        Some(engine) => {
-            let data_dir = run_blocking("读取引擎数据目录", move || {
-                engine
-                    .data_dir()
-                    .map(|p| p.to_string_lossy().to_string())
-            })
-            .await
-            .ok();
-            EngineStatusDto {
-                initialized: true,
-                data_dir,
-                version: env!("CARGO_PKG_VERSION").to_string(),
-            }
-        }
-        None => EngineStatusDto {
-            initialized: false,
-            data_dir: None,
-            version: env!("CARGO_PKG_VERSION").to_string(),
-        },
+    let status = EngineStatusDto {
+        initialized: cached_dir.is_some(),
+        data_dir: cached_dir,
+        version: env!("CARGO_PKG_VERSION").to_string(),
     };
     to_json(&status)
 }
@@ -474,26 +477,28 @@ pub async fn clear_attachment_cache() -> Result<String> {
 }
 
 // ============================================================================
-// 8. Filter Rules & Personal Labels
+// 8. Filter Rules, Smart Folders & Personal Labels
 // ============================================================================
 
 #[napi]
-pub async fn save_filter_rule(rule_json: String, apply_existing: bool) -> Result<i64> {
+pub async fn save_filter_rule(rule_json: String, apply_existing: bool) -> Result<u32> {
     let engine = get_engine()?;
     let rule: FilterRuleItem = from_json(&rule_json, "FilterRuleItem")?;
-    engine
+    let matched = engine
         .save_filter_rule(rule, apply_existing)
         .await
-        .map_err(Error::from_reason)
+        .map_err(Error::from_reason)?;
+    Ok(u32::try_from(matched.max(0)).unwrap_or(u32::MAX))
 }
 
 #[napi]
-pub async fn run_filter_rule(id: String) -> Result<i64> {
+pub async fn run_filter_rule(id: String) -> Result<u32> {
     let engine = get_engine()?;
-    engine
+    let matched = engine
         .run_filter_rule(id)
         .await
-        .map_err(Error::from_reason)
+        .map_err(Error::from_reason)?;
+    Ok(u32::try_from(matched.max(0)).unwrap_or(u32::MAX))
 }
 
 #[napi]
@@ -506,6 +511,25 @@ pub async fn toggle_filter_rule(id: String) -> Result<()> {
 pub async fn delete_filter_rule(id: String) -> Result<()> {
     let engine = get_engine()?;
     run_blocking("删除过滤规则", move || engine.delete_filter_rule(&id)).await
+}
+
+#[napi]
+pub async fn save_smart_folder(folder_json: String) -> Result<()> {
+    let engine = get_engine()?;
+    let folder: SmartFolderItem = from_json(&folder_json, "SmartFolderItem")?;
+    run_blocking("保存智能文件夹", move || engine.save_smart_folder(&folder)).await
+}
+
+#[napi]
+pub async fn toggle_smart_folder(id: String) -> Result<()> {
+    let engine = get_engine()?;
+    run_blocking("切换智能文件夹状态", move || engine.toggle_smart_folder(&id)).await
+}
+
+#[napi]
+pub async fn delete_smart_folder(id: String) -> Result<()> {
+    let engine = get_engine()?;
+    run_blocking("删除智能文件夹", move || engine.delete_smart_folder(&id)).await
 }
 
 #[napi]

@@ -3273,7 +3273,6 @@ fn decode_numeric_html_entities(input: &str) -> String {
     out
 }
 
-#[cfg(desktop)]
 #[allow(dead_code)]
 enum IdleSessionExit {
     Stopped,
@@ -3281,7 +3280,6 @@ enum IdleSessionExit {
     Disconnected(String),
 }
 
-#[cfg(desktop)]
 fn escape_imap_quoted(input: &str) -> String {
     let mut out = String::with_capacity(input.len());
     for ch in input.chars() {
@@ -3295,7 +3293,6 @@ fn escape_imap_quoted(input: &str) -> String {
     out
 }
 
-#[cfg(desktop)]
 fn is_tagged_line(line: &str, tag: &str) -> bool {
     let trimmed = line.trim_start();
     matches!(
@@ -3304,7 +3301,6 @@ fn is_tagged_line(line: &str, tag: &str) -> bool {
     )
 }
 
-#[cfg(desktop)]
 fn is_tagged_ok(line: &str, tag: &str) -> bool {
     let trimmed = line.trim_start();
     if let Some(rest) = trimmed.strip_prefix(tag) {
@@ -3319,7 +3315,6 @@ fn is_tagged_ok(line: &str, tag: &str) -> bool {
     }
 }
 
-#[cfg(desktop)]
 fn line_advertises_idle(line: &str) -> bool {
     if !line.to_ascii_uppercase().contains("CAPABILITY") {
         return false;
@@ -3328,7 +3323,6 @@ fn line_advertises_idle(line: &str) -> bool {
         .any(|tok| tok.trim_matches(|c| c == '[' || c == ']' || c == '(' || c == ')').eq_ignore_ascii_case("IDLE"))
 }
 
-#[cfg(desktop)]
 fn parse_untagged_exists_or_recent(line: &str) -> Option<(u32, bool)> {
     let trimmed = line.trim();
     let rest = trimmed.strip_prefix('*')?.trim_start();
@@ -3345,7 +3339,6 @@ fn parse_untagged_exists_or_recent(line: &str) -> Option<(u32, bool)> {
     }
 }
 
-#[cfg(desktop)]
 fn open_raw_imap_tls(
     host: &str,
     port: u16,
@@ -3391,7 +3384,6 @@ fn open_raw_imap_tls(
     Ok(std::io::BufReader::new(stream))
 }
 
-#[cfg(desktop)]
 fn read_imap_line_interruptible<R: std::io::BufRead>(
     reader: &mut R,
     partial: &mut Vec<u8>,
@@ -3399,7 +3391,6 @@ fn read_imap_line_interruptible<R: std::io::BufRead>(
     deadline: Instant,
     last_wall: &mut std::time::SystemTime,
 ) -> Result<Option<String>, String> {
-    use std::io::BufRead;
     loop {
         if stop_flag.load(Ordering::Relaxed) {
             return Ok(None);
@@ -3438,7 +3429,6 @@ fn read_imap_line_interruptible<R: std::io::BufRead>(
     }
 }
 
-#[cfg(desktop)]
 fn send_imap_raw(
     reader: &mut std::io::BufReader<StreamOwned<ClientConnection, TcpStream>>,
     cmd: &str,
@@ -3453,7 +3443,6 @@ fn send_imap_raw(
         .map_err(|e| format!("IMAP IDLE 刷新失败: {}", e))
 }
 
-#[cfg(desktop)]
 fn read_until_tag(
     reader: &mut std::io::BufReader<StreamOwned<ClientConnection, TcpStream>>,
     partial: &mut Vec<u8>,
@@ -3483,7 +3472,6 @@ fn read_until_tag(
     }
 }
 
-#[cfg(desktop)]
 fn run_single_idle_session<F>(
     host: &str,
     port: u16,
@@ -3782,10 +3770,9 @@ where
     }
 }
 
-/// Long-running desktop IMAP IDLE loop for a single account.
+/// Long-running IMAP IDLE loop for a single account.
 /// Automatically reconnects with exponential backoff on network/sleep drops,
 /// and exits cleanly when `stop_flag` is set or when the server does not support IDLE.
-#[cfg(desktop)]
 pub fn run_account_imap_idle_loop<F>(
     rec: AccountSecretRecord,
     stop_flag: Arc<AtomicBool>,
