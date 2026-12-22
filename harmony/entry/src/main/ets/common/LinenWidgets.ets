@@ -52,13 +52,14 @@ export struct LinenFilterChip {
 
   build() {
     Text(this.chipLabel)
-      .fontSize(12.5)
-      .fontWeight(this.chipSelected ? FontWeight.Bold : FontWeight.Medium)
+      .fontSize(12)
+      .fontWeight(this.chipSelected ? FontWeight.Bold : FontWeight.Normal)
       .fontColor(this.chipSelected ? LinenColors.onSurface : LinenColors.onSurfaceVariant)
-      .padding({ left: 13, right: 13, top: 7, bottom: 7 })
-      .borderRadius(999)
+      .height(28)
+      .padding({ left: 11, right: 11 })
+      .borderRadius(14)
       .backgroundColor(this.chipSelected ? LinenColors.surfaceHighest : LinenColors.surfaceLow)
-      .margin({ right: 8 })
+      .margin({ right: 6 })
       .onClick(() => this.onChipTap())
   }
 }

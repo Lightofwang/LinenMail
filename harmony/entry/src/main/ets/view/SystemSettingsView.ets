@@ -953,8 +953,8 @@ export struct SystemSettingsView {
   build() {
     Stack({ alignContent: Alignment.BottomEnd }) {
       Column() {
-        Row({ space: 8 }) {
-          LinenIcon({ iconName: 'sliders', iconSize: 20, iconColor: LinenColors.primary })
+        Row({ space: 6 }) {
+          LinenIcon({ iconName: 'slidersFilled', iconSize: 20, iconColor: LinenColors.primary })
           Text('系统设置')
             .fontSize(19)
             .fontWeight(FontWeight.Bold)
@@ -962,11 +962,13 @@ export struct SystemSettingsView {
             .layoutWeight(1)
           LinenIcon({ iconName: 'check', iconSize: 15, iconColor: LinenColors.secondary })
           Text('更改自动生效')
-            .fontSize(11)
+            .fontSize(11.5)
             .fontColor(LinenColors.secondary)
         }
         .width('100%')
-        .padding({ left: 16, right: 16, top: 8, bottom: 8 })
+        .height(44)
+        .padding({ left: 14, right: 14 })
+        .margin({ top: 4, bottom: 4 })
 
         Scroll(this.scroller) {
           Column({ space: 12 }) {

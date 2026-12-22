@@ -1,4 +1,4 @@
-﻿import { LinenColors } from '../theme/LinenTheme';
+import { LinenColors } from '../theme/LinenTheme';
 
 @ComponentV2
 export struct LinenIcon {
@@ -35,16 +35,28 @@ export struct LinenIcon {
       .height(this.iconSize)
       .objectFit(ImageFit.Contain)
       .interpolation(ImageInterpolation.High)
-      .colorFilter(this.tintMatrix())
+      .syncLoad(true)
+      .colorFilter(new ColorFilter(this.tintMatrix()))
+  }
+
+  @Builder
+  iconFilledImage(iconSource: Resource) {
+    Image(iconSource)
+      .width(this.iconSize)
+      .height(this.iconSize)
+      .objectFit(ImageFit.Contain)
+      .interpolation(ImageInterpolation.High)
+      .syncLoad(true)
+      .fillColor(this.iconColor)
   }
 
   build() {
     if (this.iconName === 'mail') {
       this.iconImage($r('app.media.ic_mail'))
     } else if (this.iconName === 'mailFilled') {
-      this.iconImage($r('app.media.ic_mail_filled'))
+      this.iconFilledImage($r('app.media.ic_mail_filled'))
     } else if (this.iconName === 'inbox') {
-      this.iconImage($r('app.media.ic_inbox'))
+      this.iconFilledImage($r('app.media.ic_inbox'))
     } else if (this.iconName === 'search') {
       this.iconImage($r('app.media.ic_search'))
     } else if (this.iconName === 'compose') {
@@ -52,15 +64,15 @@ export struct LinenIcon {
     } else if (this.iconName === 'group') {
       this.iconImage($r('app.media.ic_group'))
     } else if (this.iconName === 'groupFilled') {
-      this.iconImage($r('app.media.ic_group_filled'))
+      this.iconFilledImage($r('app.media.ic_group_filled'))
     } else if (this.iconName === 'sliders') {
       this.iconImage($r('app.media.ic_sliders'))
     } else if (this.iconName === 'slidersFilled') {
-      this.iconImage($r('app.media.ic_sliders_filled'))
+      this.iconFilledImage($r('app.media.ic_sliders_filled'))
     } else if (this.iconName === 'account') {
       this.iconImage($r('app.media.ic_account'))
     } else if (this.iconName === 'accountFilled') {
-      this.iconImage($r('app.media.ic_account_filled'))
+      this.iconFilledImage($r('app.media.ic_account_filled'))
     } else if (this.iconName === 'sync') {
       this.iconImage($r('app.media.ic_sync'))
     } else if (this.iconName === 'chevronDown') {
@@ -72,7 +84,7 @@ export struct LinenIcon {
     } else if (this.iconName === 'star') {
       this.iconImage($r('app.media.ic_star'))
     } else if (this.iconName === 'starFilled') {
-      this.iconImage($r('app.media.ic_star_filled'))
+      this.iconFilledImage($r('app.media.ic_star_filled'))
     } else if (this.iconName === 'paperclip') {
       this.iconImage($r('app.media.ic_paperclip'))
     } else if (this.iconName === 'more') {

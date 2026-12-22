@@ -6,8 +6,7 @@ import {
   LinenBadge,
   LinenEmptyState,
   LinenFilterChip,
-  LinenIconButton,
-  LinenTagPill
+  LinenIconButton
 } from '../common/LinenWidgets';
 import { AccountItem, EmailItem } from '../model/LinenModels';
 import { FolderSummary, LinenStore } from '../store/LinenStore';
@@ -17,6 +16,7 @@ import { extractErrorMessage } from '../service/LinenNativeBridge';
 @ComponentV2
 struct EmailListRow {
   @Require @Param rowEmail: EmailItem;
+  @Param rowElevated: boolean = false;
   @Event onRowTap: (emailId: string) => void = () => {
   };
   @Event onRowMore: (emailId: string) => void = () => {
@@ -33,7 +33,7 @@ struct EmailListRow {
     Row({ space: 10 }) {
       LinenAvatar({
         avatarLabel: this.rowEmail.initials,
-        avatarSize: 46,
+        avatarSize: 42,
         paletteIndex: this.rowPalette
       })
 
@@ -51,30 +51,30 @@ struct EmailListRow {
             .textOverflow({ overflow: TextOverflow.Ellipsis })
             .layoutWeight(1)
           Text(this.rowEmail.timeLabel)
-            .fontSize(11.5)
+            .fontSize(12)
             .fontColor(LinenColors.onSurfaceVariant)
             .maxLines(1)
           LinenIconButton({
             buttonIcon: 'more',
-            buttonSize: 26,
-            buttonIconSize: 18,
+            buttonSize: 24,
+            buttonIconSize: 17,
             onButtonTap: () => this.onRowMore(this.rowEmail.id)
           })
         }
         .width('100%')
 
         Text(this.rowEmail.subject)
-          .fontSize(15)
-          .fontWeight(this.rowEmail.unread ? FontWeight.Bold : FontWeight.Medium)
+          .fontSize(14.5)
+          .fontWeight(this.rowEmail.unread ? FontWeight.Bold : FontWeight.Normal)
           .fontColor(LinenColors.onSurface)
           .maxLines(1)
           .textOverflow({ overflow: TextOverflow.Ellipsis })
           .width('100%')
 
-        Row({ space: 5 }) {
+        Row({ space: 4 }) {
           Text(this.rowEmail.domain)
             .fontSize(12)
-            .fontColor(LinenColors.primaryContainer)
+            .fontColor(LinenColors.primary)
             .maxLines(1)
           Text('·')
             .fontSize(12)
@@ -85,8 +85,8 @@ struct EmailListRow {
             .maxLines(1)
             .textOverflow({ overflow: TextOverflow.Ellipsis })
             .layoutWeight(1)
-          if (this.rowEmail.attachment !== null) {
-            LinenIcon({ iconName: 'paperclip', iconSize: 16, iconColor: LinenColors.outline })
+          if (this.rowEmail.allAttachments.length > 0) {
+            LinenIcon({ iconName: 'paperclip', iconSize: 15, iconColor: LinenColors.onSurfaceVariant })
           }
         }
         .width('100%')
@@ -95,9 +95,9 @@ struct EmailListRow {
       .alignItems(HorizontalAlign.Start)
     }
     .width('100%')
-    .padding({ left: 14, right: 8, top: 12, bottom: 12 })
-    .backgroundColor(LinenColors.surfaceLowest)
-    .borderRadius(18)
+    .padding({ left: 12, right: 8, top: 11, bottom: 11 })
+    .backgroundColor(this.rowElevated ? LinenColors.surfaceLowest : Color.Transparent)
+    .borderRadius(this.rowElevated ? 16 : 12)
     .onClick(() => this.onRowTap(this.rowEmail.id))
   }
 }
@@ -109,8 +109,8 @@ export struct InboxView {
   @Local searchOpen: boolean = false;
   @Local searchQuery: string = '';
   @Local sheetOpen: boolean = false;
-  @Local sheetMode: string = 'account';
-  @Local sheetEmailId: string = '';
+  // sheetMode: 'workspace' | 'action' | 'newFolder' | 'confirmEmptyTrash'
+  @Local sheetMode: string = 'workspace';
   @Local pendingEmail: EmailItem | null = null;
   @Local newFolderName: string = '';
   @Local creatingFolder: boolean = false;
@@ -141,26 +141,20 @@ export struct InboxView {
     return 0;
   }
 
-  get titleText(): string {
-    if (this.searchOpen) {
-      return '搜索邮件';
-    }
-    return this.store.activeFolderTitle;
+  get folderTotalCount(): number {
+    return this.store.getFolderEmails(this.store.activeFolder).length;
   }
 
-  get headerSubtitle(): string {
-    if (this.searchOpen) {
-      return this.searchQuery.trim().length > 0 ? `匹配 ${this.visibleEmails.length} 封` : '输入关键字开始检索';
+  get accountPillText(): string {
+    const active = this.store.activeAccount;
+    if (active !== null) {
+      return active.compactLabel;
     }
-    const total = this.store.getFolderEmails(this.store.activeFolder).length;
-    if (this.store.activeFolder === 'inbox') {
-      return `共 ${total} 封 · ${this.folderUnread} 封未读`;
-    }
-    return `共 ${total} 封`;
+    return `${this.store.accounts.length}账户`;
   }
 
-  get totalUnread(): number {
-    return this.store.accountUnread(this.store.activeAccountId);
+  get customImapFolders(): ImapFolderItemDto[] {
+    return this.store.imapFolders.filter((folder: ImapFolderItemDto): boolean => folder.kind === 'custom');
   }
 
   petShowToast(message: string): void {
@@ -172,21 +166,25 @@ export struct InboxView {
     this.onOpenEmail(email.id);
   }
 
-  openSheet(email: EmailItem): void {
+  openActionSheet(email: EmailItem): void {
     this.pendingEmail = email;
-    this.sheetEmailId = email.id;
     this.sheetMode = 'action';
     this.sheetOpen = true;
   }
 
-  openAccountSheet(): void {
-    this.sheetMode = 'account';
+  openWorkspaceSheet(): void {
+    this.sheetMode = 'workspace';
     this.sheetOpen = true;
   }
 
   openNewFolderSheet(): void {
     this.newFolderName = '';
     this.sheetMode = 'newFolder';
+    this.sheetOpen = true;
+  }
+
+  openEmptyTrashConfirm(): void {
+    this.sheetMode = 'confirmEmptyTrash';
     this.sheetOpen = true;
   }
 
@@ -229,8 +227,10 @@ export struct InboxView {
     });
   }
 
-  get customImapFolders(): ImapFolderItemDto[] {
-    return this.store.imapFolders.filter((folder: ImapFolderItemDto): boolean => folder.kind === 'custom');
+  runEmptyTrash(): void {
+    const removed: number = this.store.emptyTrash();
+    this.sheetOpen = false;
+    this.petShowToast(removed > 0 ? `已清空回收站（${removed} 封）` : '回收站已是空的');
   }
 
   @Builder
@@ -283,7 +283,7 @@ export struct InboxView {
   @Builder
   actionSheetContent() {
     Column() {
-      Row() {
+      Row({ space: 10 }) {
         LinenAvatar({
           avatarLabel: this.pendingEmail !== null ? this.pendingEmail.initials : '邮',
           avatarSize: 34
@@ -317,36 +317,45 @@ export struct InboxView {
       this.sheetActionButton('trash', '移入回收站', true, 'trash')
     }
     .width('100%')
-    .padding({ left: 14, right: 14, top: 10, bottom: 26 })
+    .padding({ left: 14, right: 14, top: 8, bottom: 26 })
   }
 
   @Builder
-  accountSheetContent() {
-    Column({ space: 6 }) {
-      Row() {
-        Text('邮箱账户')
-          .fontSize(15)
-          .fontWeight(FontWeight.Bold)
-          .fontColor(LinenColors.onSurface)
-          .layoutWeight(1)
-        Text(`${this.store.accounts.length} 个账户`)
-          .fontSize(11.5)
-          .fontColor(LinenColors.outline)
-      }
-      .width('100%')
-      .padding({ bottom: 4 })
+  workspaceSheetContent() {
+    Scroll() {
+      Column({ space: 8 }) {
+        // Section 1: 邮箱账户
+        Row() {
+          Text('邮箱账户')
+            .fontSize(15)
+            .fontWeight(FontWeight.Bold)
+            .fontColor(LinenColors.onSurface)
+            .layoutWeight(1)
+          Row({ space: 2 }) {
+            Text('管理账户')
+              .fontSize(12.5)
+              .fontWeight(FontWeight.Medium)
+              .fontColor(LinenColors.primary)
+            LinenIcon({ iconName: 'chevronRight', iconSize: 14, iconColor: LinenColors.primary })
+          }
+          .padding({ left: 6, right: 2, top: 4, bottom: 4 })
+          .onClick(() => {
+            this.sheetOpen = false;
+            this.onOpenAccounts();
+          })
+        }
+        .width('100%')
 
-      Column() {
         Row({ space: 10 }) {
           Stack() {
-            LinenIcon({ iconName: 'inbox', iconSize: 18, iconColor: LinenColors.primary })
+            LinenIcon({ iconName: 'inbox', iconSize: 17, iconColor: LinenColors.primary })
           }
           .width(32)
           .height(32)
           .borderRadius(10)
           .backgroundColor(LinenColors.surfaceLow)
 
-          Column({ space: 2 }) {
+          Column({ space: 1 }) {
             Text('全部邮箱')
               .fontSize(14)
               .fontWeight(FontWeight.Medium)
@@ -358,171 +367,192 @@ export struct InboxView {
           .alignItems(HorizontalAlign.Start)
           .layoutWeight(1)
 
+          if (this.store.accountUnread('all') > 0) {
+            LinenBadge({ badgeCount: this.store.accountUnread('all') })
+          }
+
           if (this.store.activeAccountId === 'all') {
-            LinenIcon({ iconName: 'check', iconSize: 18, iconColor: LinenColors.primary })
+            LinenIcon({ iconName: 'check', iconSize: 17, iconColor: LinenColors.primary })
           }
         }
         .width('100%')
-        .padding(10)
+        .padding({ left: 10, right: 10, top: 8, bottom: 8 })
+        .borderRadius(12)
+        .backgroundColor(this.store.activeAccountId === 'all' ? LinenColors.surfaceLow : Color.Transparent)
         .onClick(() => {
           this.store.setAccount('all');
           this.sheetOpen = false;
         })
-      }
-      .borderRadius(14)
-      .backgroundColor(LinenColors.surfaceLowest)
 
-      ForEach(this.store.accounts, (account: AccountItem) => {
-        Row({ space: 10 }) {
-          LinenAvatar({ avatarLabel: account.badgeChar, avatarSize: 32, isSelf: account.isDefault })
-          Column({ space: 2 }) {
-            Text(account.emailAddress)
-              .fontSize(13.5)
-              .fontWeight(FontWeight.Medium)
-              .fontColor(LinenColors.onSurface)
-              .maxLines(1)
-              .textOverflow({ overflow: TextOverflow.Ellipsis })
-            Row({ space: 5 }) {
+        ForEach(this.store.accounts, (account: AccountItem) => {
+          Row({ space: 10 }) {
+            LinenAvatar({ avatarLabel: account.badgeChar, avatarSize: 32, isSelf: account.isDefault })
+            Column({ space: 1 }) {
+              Text(account.emailAddress)
+                .fontSize(13.5)
+                .fontWeight(FontWeight.Medium)
+                .fontColor(LinenColors.onSurface)
+                .maxLines(1)
+                .textOverflow({ overflow: TextOverflow.Ellipsis })
               Text(account.description)
                 .fontSize(11)
                 .fontColor(LinenColors.onSurfaceVariant)
                 .maxLines(1)
                 .textOverflow({ overflow: TextOverflow.Ellipsis })
-                .layoutWeight(1)
-              if (this.store.accountUnread(account.id) > 0) {
-                LinenBadge({ badgeCount: this.store.accountUnread(account.id) })
-              }
             }
-            .width('100%')
-          }
-          .alignItems(HorizontalAlign.Start)
-          .layoutWeight(1)
-
-          if (this.store.activeAccountId === account.id) {
-            LinenIcon({ iconName: 'check', iconSize: 18, iconColor: LinenColors.primary })
-          }
-        }
-        .width('100%')
-        .padding(10)
-        .borderRadius(14)
-        .backgroundColor(LinenColors.surfaceLowest)
-        .onClick(() => {
-          this.store.setAccount(account.id);
-          this.sheetOpen = false;
-        })
-      }, (account: AccountItem): string => account.id)
-
-      Row({ space: 6 }) {
-        LinenIcon({ iconName: 'plus', iconSize: 16, iconColor: LinenColors.primary })
-        Text('管理邮箱账户')
-          .fontSize(13)
-          .fontColor(LinenColors.primary)
-      }
-      .width('100%')
-      .justifyContent(FlexAlign.Center)
-      .padding({ top: 12, bottom: 8 })
-      .onClick(() => {
-        this.sheetOpen = false;
-        this.onOpenAccounts();
-      })
-    }
-    .width('100%')
-    .padding({ left: 14, right: 14, top: 10, bottom: 26 })
-  }
-
-  @Builder
-  folderSheetContent() {
-    Column({ space: 6 }) {
-      Text('邮件文件夹')
-        .fontSize(15)
-        .fontWeight(FontWeight.Bold)
-        .fontColor(LinenColors.onSurface)
-        .width('100%')
-        .padding({ bottom: 4 })
-
-      ForEach(['inbox', 'sent', 'archive', 'trash', 'junk'], (folderKey: string) => {
-        Row({ space: 10 }) {
-          LinenIcon({ iconName: this.store.folderIcon(folderKey), iconSize: 19, iconColor: LinenColors.onSurfaceVariant })
-          Text(this.store.folderTitle(folderKey))
-            .fontSize(14)
-            .fontColor(LinenColors.onSurface)
+            .alignItems(HorizontalAlign.Start)
             .layoutWeight(1)
-          if (this.store.getFolderEmails(folderKey).length > 0) {
-            Text(`${this.store.getFolderEmails(folderKey).length}`)
-              .fontSize(11.5)
-              .fontColor(LinenColors.onSurfaceVariant)
-          }
-          if (this.store.activeFolder === folderKey) {
-            LinenIcon({ iconName: 'check', iconSize: 17, iconColor: LinenColors.primary })
-          }
-        }
-        .width('100%')
-        .height(42)
-        .padding({ left: 8, right: 8 })
-        .borderRadius(12)
-        .backgroundColor(LinenColors.surfaceLowest)
-        .onClick(() => {
-          this.store.setFolder(folderKey);
-          this.sheetOpen = false;
-        })
-      }, (folderKey: string): string => folderKey)
 
-      if (this.customImapFolders.length > 0) {
-        Text('自定义云端文件夹')
-          .fontSize(11.5)
-          .fontColor(LinenColors.onSurfaceVariant)
-          .width('100%')
-          .padding({ top: 6, bottom: 2 })
-
-        ForEach(this.customImapFolders, (folderItem: ImapFolderItemDto) => {
-          Row({ space: 10 }) {
-            LinenIcon({ iconName: 'folder', iconSize: 18, iconColor: LinenColors.onSurfaceVariant })
-            Text(folderItem.displayName)
-              .fontSize(13.5)
-              .fontColor(LinenColors.onSurface)
-              .layoutWeight(1)
-            if (folderItem.emailCount > 0) {
-              Text(`${folderItem.emailCount}`)
-                .fontSize(11.5)
-                .fontColor(LinenColors.onSurfaceVariant)
+            if (this.store.accountUnread(account.id) > 0) {
+              LinenBadge({ badgeCount: this.store.accountUnread(account.id) })
             }
-            if (this.store.activeFolder === folderItem.folderKey) {
+
+            if (this.store.activeAccountId === account.id) {
               LinenIcon({ iconName: 'check', iconSize: 17, iconColor: LinenColors.primary })
             }
           }
           .width('100%')
-          .height(40)
-          .padding({ left: 8, right: 8 })
+          .padding({ left: 10, right: 10, top: 8, bottom: 8 })
           .borderRadius(12)
-          .backgroundColor(LinenColors.surfaceLowest)
+          .backgroundColor(this.store.activeAccountId === account.id ? LinenColors.surfaceLow : Color.Transparent)
           .onClick(() => {
-            this.store.setFolder(folderItem.folderKey);
+            this.store.setAccount(account.id);
             this.sheetOpen = false;
           })
-        }, (folderItem: ImapFolderItemDto): string => folderItem.id)
-      }
+        }, (account: AccountItem): string => account.id)
 
-      Row({ space: 6 }) {
-        LinenIcon({ iconName: 'draft', iconSize: 17, iconColor: LinenColors.primary })
-        Text(`草稿箱（${this.store.drafts.length}）`)
-          .fontSize(13.5)
-          .fontColor(LinenColors.primary)
-          .layoutWeight(1)
-        LinenIcon({ iconName: 'chevronRight', iconSize: 16, iconColor: LinenColors.primary })
+        Divider()
+          .strokeWidth(0.5)
+          .color(LinenColors.outlineVariant)
+          .opacity(0.6)
+          .margin({ top: 4, bottom: 2 })
+
+        // Section 2: 邮件文件夹
+        Row({ space: 4 }) {
+          Text('邮件文件夹')
+            .fontSize(15)
+            .fontWeight(FontWeight.Bold)
+            .fontColor(LinenColors.onSurface)
+            .layoutWeight(1)
+
+          LinenIconButton({
+            buttonIcon: 'folderPlus',
+            buttonSize: 32,
+            buttonIconSize: 18,
+            buttonColor: LinenColors.onSurfaceVariant,
+            buttonBackground: LinenColors.surfaceLow,
+            onButtonTap: () => this.openNewFolderSheet()
+          })
+          LinenIconButton({
+            buttonIcon: 'sync',
+            buttonSize: 32,
+            buttonIconSize: 17,
+            buttonColor: this.store.syncing ? LinenColors.primary : LinenColors.onSurfaceVariant,
+            buttonBackground: LinenColors.surfaceLow,
+            onButtonTap: () => this.runRefreshFolders()
+          })
+        }
+        .width('100%')
+
+        ForEach(['inbox', 'sent', 'archive', 'trash', 'junk'], (folderKey: string) => {
+          Row({ space: 10 }) {
+            LinenIcon({
+              iconName: this.store.folderIcon(folderKey),
+              iconSize: 18,
+              iconColor: this.store.activeFolder === folderKey ? LinenColors.primary : LinenColors.onSurfaceVariant
+            })
+            Text(this.store.folderTitle(folderKey))
+              .fontSize(14)
+              .fontWeight(this.store.activeFolder === folderKey ? FontWeight.Medium : FontWeight.Normal)
+              .fontColor(LinenColors.onSurface)
+              .layoutWeight(1)
+            if (this.store.getFolderEmails(folderKey).length > 0) {
+              Text(`${this.store.getFolderEmails(folderKey).length}`)
+                .fontSize(12)
+                .fontColor(LinenColors.onSurfaceVariant)
+            }
+            if (this.store.activeFolder === folderKey) {
+              LinenIcon({ iconName: 'check', iconSize: 17, iconColor: LinenColors.primary })
+            }
+          }
+          .width('100%')
+          .height(42)
+          .padding({ left: 10, right: 10 })
+          .borderRadius(12)
+          .backgroundColor(this.store.activeFolder === folderKey ? LinenColors.surfaceLow : Color.Transparent)
+          .onClick(() => {
+            this.store.setFolder(folderKey);
+            this.currentFilter = 'all';
+            this.sheetOpen = false;
+          })
+        }, (folderKey: string): string => folderKey)
+
+        Row({ space: 10 }) {
+          LinenIcon({ iconName: 'draft', iconSize: 18, iconColor: LinenColors.primary })
+          Text(`草稿箱（${this.store.drafts.length}）`)
+            .fontSize(14)
+            .fontWeight(FontWeight.Medium)
+            .fontColor(LinenColors.primary)
+            .layoutWeight(1)
+          LinenIcon({ iconName: 'chevronRight', iconSize: 16, iconColor: LinenColors.primary })
+        }
+        .width('100%')
+        .height(42)
+        .padding({ left: 10, right: 10 })
+        .borderRadius(12)
+        .backgroundColor(LinenColors.surfaceLow)
+        .onClick(() => {
+          this.sheetOpen = false;
+          this.onOpenDrafts();
+        })
+
+        if (this.customImapFolders.length > 0) {
+          Text('自定义云端文件夹')
+            .fontSize(11.5)
+            .fontColor(LinenColors.outline)
+            .width('100%')
+            .padding({ top: 6, left: 4 })
+
+          ForEach(this.customImapFolders, (folderItem: ImapFolderItemDto) => {
+            Row({ space: 10 }) {
+              LinenIcon({
+                iconName: 'folder',
+                iconSize: 18,
+                iconColor: this.store.activeFolder === folderItem.folderKey ? LinenColors.primary : LinenColors.onSurfaceVariant
+              })
+              Text(folderItem.displayName)
+                .fontSize(13.5)
+                .fontWeight(this.store.activeFolder === folderItem.folderKey ? FontWeight.Medium : FontWeight.Normal)
+                .fontColor(LinenColors.onSurface)
+                .layoutWeight(1)
+              if (folderItem.emailCount > 0) {
+                Text(`${folderItem.emailCount}`)
+                  .fontSize(11.5)
+                  .fontColor(LinenColors.onSurfaceVariant)
+              }
+              if (this.store.activeFolder === folderItem.folderKey) {
+                LinenIcon({ iconName: 'check', iconSize: 17, iconColor: LinenColors.primary })
+              }
+            }
+            .width('100%')
+            .height(40)
+            .padding({ left: 10, right: 10 })
+            .borderRadius(12)
+            .backgroundColor(this.store.activeFolder === folderItem.folderKey ? LinenColors.surfaceLow : Color.Transparent)
+            .onClick(() => {
+              this.store.setFolder(folderItem.folderKey);
+              this.currentFilter = 'all';
+              this.sheetOpen = false;
+            })
+          }, (folderItem: ImapFolderItemDto): string => folderItem.id)
+        }
       }
       .width('100%')
-      .height(44)
-      .padding({ left: 10, right: 10 })
-      .borderRadius(12)
-      .backgroundColor(LinenColors.surfaceLow)
-      .margin({ top: 4 })
-      .onClick(() => {
-        this.sheetOpen = false;
-        this.onOpenDrafts();
-      })
+      .padding({ left: 14, right: 14, top: 8, bottom: 26 })
     }
+    .scrollBar(BarState.Off)
+    .constraintSize({ maxHeight: '72%' })
     .width('100%')
-    .padding({ left: 14, right: 14, top: 10, bottom: 26 })
   }
 
   @Builder
@@ -572,16 +602,62 @@ export struct InboxView {
       .width('100%')
     }
     .width('100%')
-    .padding({ left: 14, right: 14, top: 10, bottom: 26 })
+    .padding({ left: 14, right: 14, top: 8, bottom: 26 })
+  }
+
+  @Builder
+  confirmEmptyTrashSheetContent() {
+    Column({ space: 12 }) {
+      Text('清空回收站')
+        .fontSize(16)
+        .fontWeight(FontWeight.Bold)
+        .fontColor(LinenColors.onSurface)
+        .width('100%')
+
+      Text(`将永久删除当前回收站内的 ${this.store.getFolderEmails('trash').length} 封邮件，此操作不可恢复。`)
+        .fontSize(13)
+        .lineHeight(20)
+        .fontColor(LinenColors.onSurfaceVariant)
+        .width('100%')
+
+      Row({ space: 8 }) {
+        Text('取消')
+          .fontSize(13)
+          .fontColor(LinenColors.onSurfaceVariant)
+          .textAlign(TextAlign.Center)
+          .layoutWeight(1)
+          .height(40)
+          .borderRadius(20)
+          .backgroundColor(LinenColors.surfaceLow)
+          .onClick(() => {
+            this.sheetOpen = false;
+          })
+
+        Text('确认清空')
+          .fontSize(13)
+          .fontWeight(FontWeight.Medium)
+          .fontColor(LinenColors.onPrimary)
+          .textAlign(TextAlign.Center)
+          .layoutWeight(1)
+          .height(40)
+          .borderRadius(20)
+          .backgroundColor(LinenColors.error)
+          .onClick(() => this.runEmptyTrash())
+      }
+      .width('100%')
+    }
+    .width('100%')
+    .padding({ left: 16, right: 16, top: 8, bottom: 26 })
   }
 
   @Builder
   headerBlock() {
-    Column({ space: 8 }) {
+    Column({ space: 4 }) {
+      // Tier 1: 44vp minimal transparent header bar
       if (this.searchOpen) {
         Row({ space: 8 }) {
           Row({ space: 6 }) {
-            LinenIcon({ iconName: 'search', iconSize: 18, iconColor: LinenColors.onSurfaceVariant })
+            LinenIcon({ iconName: 'search', iconSize: 17, iconColor: LinenColors.onSurfaceVariant })
             TextInput({ text: this.searchQuery, placeholder: `搜索${this.store.activeFolderTitle}或全部邮件...` })
               .fontSize(13.5)
               .fontColor(LinenColors.onSurface)
@@ -589,7 +665,7 @@ export struct InboxView {
               .backgroundColor(Color.Transparent)
               .padding(0)
               .layoutWeight(1)
-              .height(38)
+              .height(36)
               .onChange((value: string) => {
                 this.searchQuery = value;
               })
@@ -605,42 +681,78 @@ export struct InboxView {
             }
           }
           .padding({ left: 12, right: 6 })
-          .height(40)
-          .borderRadius(20)
+          .height(38)
+          .borderRadius(19)
           .backgroundColor(LinenColors.surfaceLowest)
           .layoutWeight(1)
 
           Text('取消')
             .fontSize(13.5)
+            .fontWeight(FontWeight.Medium)
             .fontColor(LinenColors.primary)
-            .padding({ left: 6, right: 4, top: 8, bottom: 8 })
+            .padding({ left: 4, right: 2, top: 8, bottom: 8 })
             .onClick(() => {
               this.searchOpen = false;
               this.searchQuery = '';
             })
         }
         .width('100%')
+        .height(44)
+        .padding({ left: 14, right: 14 })
       } else {
         Row({ space: 4 }) {
-          Stack() {
-            LinenIcon({ iconName: 'mailFilled', iconSize: 23, iconColor: LinenColors.onPrimary })
-          }
-          .width(36)
-          .height(36)
-          .borderRadius(12)
-          .backgroundColor(LinenColors.primaryContainer)
+          Row({ space: 6 }) {
+            LinenIcon({
+              iconName: this.store.folderIcon(this.store.activeFolder),
+              iconSize: 20,
+              iconColor: LinenColors.primary
+            })
+            Text(this.store.activeFolderTitle)
+              .fontSize(19)
+              .fontWeight(FontWeight.Bold)
+              .fontColor(LinenColors.onSurface)
+              .maxLines(1)
+              .textOverflow({ overflow: TextOverflow.Ellipsis })
+              .constraintSize({ maxWidth: 140 })
+            LinenIcon({ iconName: 'chevronDown', iconSize: 16, iconColor: LinenColors.onSurfaceVariant })
 
-          Text('素笺')
-            .fontSize(22)
-            .fontWeight(FontWeight.Bold)
-            .fontColor(LinenColors.onSurface)
-            .margin({ left: 6 })
-            .layoutWeight(1)
+            if (this.store.activeFolder === 'inbox' && this.folderUnread > 0) {
+              Text(`${this.folderUnread} 未读`)
+                .fontSize(12.5)
+                .fontWeight(FontWeight.Medium)
+                .fontColor(LinenColors.secondary)
+                .margin({ left: 2 })
+                .maxLines(1)
+            } else {
+              Text(`${this.folderTotalCount}`)
+                .fontSize(12)
+                .fontColor(LinenColors.outline)
+                .margin({ left: 2 })
+                .maxLines(1)
+            }
+
+            if (this.store.accounts.length > 1 && this.store.activeAccount !== null) {
+              Text(this.store.activeAccount.compactLabel)
+                .fontSize(10.5)
+                .fontColor(LinenColors.primary)
+                .maxLines(1)
+                .textOverflow({ overflow: TextOverflow.Ellipsis })
+                .constraintSize({ maxWidth: 68 })
+                .padding({ left: 6, right: 6, top: 2, bottom: 2 })
+                .borderRadius(9)
+                .backgroundColor(LinenColors.surfaceLow)
+            }
+          }
+          .layoutWeight(1)
+          .height(44)
+          .alignItems(VerticalAlign.Center)
+          .onClick(() => this.openWorkspaceSheet())
 
           LinenIconButton({
             buttonIcon: 'search',
             buttonSize: 36,
             buttonIconSize: 21,
+            buttonColor: LinenColors.onSurfaceVariant,
             onButtonTap: () => {
               this.searchOpen = true;
               this.onOpenSearch();
@@ -653,172 +765,111 @@ export struct InboxView {
             buttonColor: this.store.syncing ? LinenColors.primary : LinenColors.onSurfaceVariant,
             onButtonTap: () => this.runSync()
           })
-          Row({ space: 6 }) {
-            LinenIcon({ iconName: 'compose', iconSize: 18, iconColor: LinenColors.onPrimary })
-            Text('写信')
-              .fontSize(14)
-              .fontWeight(FontWeight.Medium)
-              .fontColor(LinenColors.onPrimary)
-          }
-          .height(42)
-          .padding({ left: 14, right: 16 })
-          .borderRadius(21)
-          .backgroundColor(LinenColors.primary)
-          .margin({ left: 2 })
-          .onClick(() => this.onOpenCompose())
         }
         .width('100%')
-        .padding({ left: 8, right: 8, top: 8, bottom: 8 })
-        .borderRadius(22)
-        .backgroundColor(LinenColors.surfaceLowest)
+        .height(44)
+        .padding({ left: 14, right: 10 })
       }
 
-      Row({ space: 10 }) {
-        Stack() {
-          LinenIcon({ iconName: 'inbox', iconSize: 19, iconColor: LinenColors.primary })
-        }
-        .width(32)
-        .height(32)
-        .borderRadius(10)
-        .backgroundColor(LinenColors.surfaceLowest)
-
-        Text(this.store.accountLabel)
-          .fontSize(14)
-          .fontWeight(FontWeight.Medium)
-          .fontColor(LinenColors.onSurface)
-          .maxLines(1)
-          .textOverflow({ overflow: TextOverflow.Ellipsis })
-          .layoutWeight(1)
-
-        if (this.totalUnread > 0) {
-          Text(`${this.totalUnread}`)
-            .fontSize(13.5)
-            .fontWeight(FontWeight.Bold)
-            .fontColor(LinenColors.secondary)
-            .margin({ right: 2 })
-        }
-
-        Column({ space: 0 }) {
-          LinenIcon({ iconName: 'chevronUp', iconSize: 12, iconColor: LinenColors.onSurfaceVariant })
-          LinenIcon({ iconName: 'chevronDown', iconSize: 12, iconColor: LinenColors.onSurfaceVariant })
-        }
-      }
-      .width('100%')
-      .height(48)
-      .padding({ left: 9, right: 12 })
-      .borderRadius(16)
-      .backgroundColor(LinenColors.surfaceLow)
-      .onClick(() => this.openAccountSheet())
-
-      Row({ space: 8 }) {
-        Stack() {
-          LinenIcon({ iconName: this.store.folderIcon(this.store.activeFolder), iconSize: 19, iconColor: LinenColors.primary })
-        }
-        .width(32)
-        .height(32)
-        .borderRadius(10)
-        .backgroundColor(LinenColors.surfaceLow)
-
-        Text(this.store.activeFolderTitle)
-          .fontSize(17)
-          .fontWeight(FontWeight.Bold)
-          .fontColor(LinenColors.onSurface)
-
-        if (this.folderUnread > 0) {
-          Text(`${this.folderUnread}`)
-            .fontSize(11)
-            .fontWeight(FontWeight.Medium)
-            .fontColor(LinenColors.onSurfaceVariant)
-            .padding({ left: 6, right: 6, top: 2, bottom: 2 })
-            .borderRadius(9)
-            .backgroundColor(LinenColors.surfaceContainer)
-        }
-
-        Blank()
-
-        Row({ space: 3 }) {
-          Text(`全部 ${this.store.getFolderEmails(this.store.activeFolder).length} 封`)
+      // Tier 2: 34vp single-line compact filter bar + contextual right pill
+      if (this.searchOpen) {
+        Row() {
+          Text(this.searchQuery.trim().length > 0
+            ? `搜索结果 · 找到 ${this.visibleEmails.length} 封相关邮件`
+            : '支持搜索发件人、主题、正文与附件名')
             .fontSize(12)
             .fontColor(LinenColors.onSurfaceVariant)
-          LinenIcon({ iconName: 'chevronDown', iconSize: 15, iconColor: LinenColors.onSurfaceVariant })
+            .maxLines(1)
+            .textOverflow({ overflow: TextOverflow.Ellipsis })
         }
-        .onClick(() => {
-          this.sheetMode = 'folder';
-          this.sheetOpen = true;
-        })
-
-        LinenIconButton({
-          buttonIcon: 'folderPlus',
-          buttonSize: 32,
-          buttonIconSize: 18,
-          onButtonTap: () => this.openNewFolderSheet()
-        })
-        LinenIconButton({
-          buttonIcon: 'sync',
-          buttonSize: 32,
-          buttonIconSize: 18,
-          buttonColor: this.store.syncing ? LinenColors.primary : LinenColors.onSurfaceVariant,
-          onButtonTap: () => this.runRefreshFolders()
-        })
-      }
-      .width('100%')
-      .height(54)
-      .padding({ left: 9, right: 6 })
-      .borderRadius(18)
-      .backgroundColor(LinenColors.surfaceLowest)
-
-      Row() {
-        Text(this.titleText)
-          .fontSize(27)
-          .fontWeight(FontWeight.Bold)
-          .fontColor(LinenColors.onSurface)
+        .width('100%')
+        .height(34)
+        .padding({ left: 16, right: 14 })
+        .alignItems(VerticalAlign.Center)
+      } else {
+        Row() {
+          Scroll() {
+            Row({ space: 0 }) {
+              LinenFilterChip({
+                chipLabel: '全部',
+                chipSelected: this.currentFilter === 'all',
+                onChipTap: () => {
+                  this.currentFilter = 'all';
+                }
+              })
+              LinenFilterChip({
+                chipLabel: '未读',
+                chipSelected: this.currentFilter === 'unread',
+                onChipTap: () => {
+                  this.currentFilter = 'unread';
+                }
+              })
+              LinenFilterChip({
+                chipLabel: '星标',
+                chipSelected: this.currentFilter === 'starred',
+                onChipTap: () => {
+                  this.currentFilter = 'starred';
+                }
+              })
+              if (this.store.activeFolder === 'inbox') {
+                LinenFilterChip({
+                  chipLabel: '附件',
+                  chipSelected: this.currentFilter === 'attachment',
+                  onChipTap: () => {
+                    this.currentFilter = 'attachment';
+                  }
+                })
+              }
+            }
+          }
+          .scrollable(ScrollDirection.Horizontal)
+          .scrollBar(BarState.Off)
           .layoutWeight(1)
-        Text(this.headerSubtitle)
-          .fontSize(11.5)
-          .fontColor(LinenColors.onSurfaceVariant)
-      }
-      .width('100%')
-      .padding({ left: 4, right: 4, top: 2 })
+          .height(34)
 
-      Scroll() {
-        Row({ space: 0 }) {
-          LinenFilterChip({
-            chipLabel: '全部收件',
-            chipSelected: this.currentFilter === 'all',
-            onChipTap: () => {
-              this.currentFilter = 'all';
+          if (this.store.activeFolder === 'trash' && this.store.getFolderEmails('trash').length > 0) {
+            Row({ space: 4 }) {
+              LinenIcon({ iconName: 'trash', iconSize: 13, iconColor: LinenColors.error })
+              Text('清空')
+                .fontSize(12)
+                .fontWeight(FontWeight.Medium)
+                .fontColor(LinenColors.error)
             }
-          })
-          LinenFilterChip({
-            chipLabel: '未读',
-            chipSelected: this.currentFilter === 'unread',
-            onChipTap: () => {
-              this.currentFilter = 'unread';
+            .height(28)
+            .padding({ left: 10, right: 10 })
+            .borderRadius(14)
+            .backgroundColor('#FDECEC')
+            .margin({ left: 8 })
+            .onClick(() => this.openEmptyTrashConfirm())
+          } else if (this.store.accounts.length > 1) {
+            Row({ space: 4 }) {
+              Text(this.accountPillText)
+                .fontSize(12)
+                .fontColor(LinenColors.onSurfaceVariant)
+                .maxLines(1)
+                .textOverflow({ overflow: TextOverflow.Ellipsis })
+                .constraintSize({ maxWidth: 80 })
+              Column({ space: 0 }) {
+                LinenIcon({ iconName: 'chevronUp', iconSize: 10, iconColor: LinenColors.onSurfaceVariant })
+                LinenIcon({ iconName: 'chevronDown', iconSize: 10, iconColor: LinenColors.onSurfaceVariant })
+              }
             }
-          })
-          LinenFilterChip({
-            chipLabel: '星标',
-            chipSelected: this.currentFilter === 'starred',
-            onChipTap: () => {
-              this.currentFilter = 'starred';
-            }
-          })
-          LinenFilterChip({
-            chipLabel: '附件',
-            chipSelected: this.currentFilter === 'attachment',
-            onChipTap: () => {
-              this.currentFilter = 'attachment';
-            }
-          })
+            .height(28)
+            .padding({ left: 10, right: 8 })
+            .borderRadius(14)
+            .backgroundColor(LinenColors.surfaceLow)
+            .margin({ left: 8 })
+            .onClick(() => this.openWorkspaceSheet())
+          }
         }
+        .width('100%')
+        .height(34)
+        .padding({ left: 14, right: 14 })
+        .alignItems(VerticalAlign.Center)
       }
-      .scrollable(ScrollDirection.Horizontal)
-      .scrollBar(BarState.Off)
-      .width('100%')
-      .height(34)
     }
     .width('100%')
-    .padding({ left: 12, right: 12, top: 6, bottom: 4 })
+    .padding({ top: 4, bottom: 4 })
   }
 
   build() {
@@ -833,11 +884,12 @@ export struct InboxView {
             emptyHint: this.searchOpen ? '试试更换关键字，支持发件人、主题、正文与附件名' : '同步完成后，新邮件会出现在这里'
           })
         } else {
-          List({ space: 8 }) {
-            ForEach(this.visibleEmails, (email: EmailItem) => {
+          List({ space: 4 }) {
+            ForEach(this.visibleEmails, (email: EmailItem, index: number) => {
               ListItem() {
                 EmailListRow({
                   rowEmail: email,
+                  rowElevated: index === 0 && email.unread,
                   onRowTap: (emailId: string) => {
                     const target = this.store.getEmailById(emailId);
                     if (target !== null) {
@@ -847,7 +899,7 @@ export struct InboxView {
                   onRowMore: (emailId: string) => {
                     const target = this.store.getEmailById(emailId);
                     if (target !== null) {
-                      this.openSheet(target);
+                      this.openActionSheet(target);
                     }
                   }
                 })
@@ -862,23 +914,42 @@ export struct InboxView {
             }, (email: EmailItem): string => email.id)
 
             ListItem() {
-              Text(`已经到底了 · 共 ${this.visibleEmails.length} 封邮件`)
-                .fontSize(11)
+              Text('已加载全部历史邮件')
+                .fontSize(12)
                 .fontColor(LinenColors.outline)
                 .width('100%')
                 .textAlign(TextAlign.Center)
-                .padding({ top: 10, bottom: 24 })
+                .padding({ top: 16, bottom: 84 })
             }
           }
           .width('100%')
           .layoutWeight(1)
-          .padding({ left: 12, right: 12, top: 4 })
+          .padding({ left: 10, right: 10, top: 2 })
           .scrollBar(BarState.Off)
           .edgeEffect(EdgeEffect.Spring)
         }
       }
       .width('100%')
       .height('100%')
+
+      // Floating Compose FAB (auto-hidden during search or bottom sheet)
+      if (!this.searchOpen && !this.sheetOpen) {
+        Stack() {
+          LinenIcon({ iconName: 'compose', iconSize: 22, iconColor: LinenColors.onPrimary })
+        }
+        .width(54)
+        .height(54)
+        .borderRadius(27)
+        .backgroundColor(LinenColors.primary)
+        .shadow({
+          radius: 14,
+          color: 'rgba(144,63,0,0.30)',
+          offsetX: 0,
+          offsetY: 5
+        })
+        .margin({ right: 16, bottom: 16 })
+        .onClick(() => this.onOpenCompose())
+      }
 
       if (this.sheetOpen) {
         Column() {
@@ -900,12 +971,12 @@ export struct InboxView {
             .justifyContent(FlexAlign.Center)
             .padding({ top: 8, bottom: 4 })
 
-            if (this.sheetMode === 'account') {
-              this.accountSheetContent()
-            } else if (this.sheetMode === 'folder') {
-              this.folderSheetContent()
+            if (this.sheetMode === 'workspace') {
+              this.workspaceSheetContent()
             } else if (this.sheetMode === 'newFolder') {
               this.newFolderSheetContent()
+            } else if (this.sheetMode === 'confirmEmptyTrash') {
+              this.confirmEmptyTrashSheetContent()
             } else {
               this.actionSheetContent()
             }
@@ -941,13 +1012,9 @@ export struct InboxView {
     .height('100%')
     .justifyContent(FlexAlign.Center)
     .backgroundColor(LinenColors.secondary)
-    .borderRadius(18)
+    .borderRadius(16)
     .onClick(() => {
       this.store.setUnread(email.id, !email.unread);
     })
   }
 }
-
-
-
-

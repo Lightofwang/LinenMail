@@ -900,8 +900,8 @@ export struct AccountView {
   build() {
     Stack({ alignContent: Alignment.BottomEnd }) {
       Column() {
-        Row({ space: 8 }) {
-          LinenIcon({ iconName: 'account', iconSize: 20, iconColor: LinenColors.primary })
+        Row({ space: 6 }) {
+          LinenIcon({ iconName: 'accountFilled', iconSize: 20, iconColor: LinenColors.primary })
           Text('账户与管理')
             .fontSize(19)
             .fontWeight(FontWeight.Bold)
@@ -909,11 +909,13 @@ export struct AccountView {
             .layoutWeight(1)
           LinenIcon({ iconName: 'check', iconSize: 15, iconColor: LinenColors.secondary })
           Text(this.store.nativeReady ? 'Rust 内核已就绪' : '示例预览模式')
-            .fontSize(11)
+            .fontSize(11.5)
             .fontColor(LinenColors.secondary)
         }
         .width('100%')
-        .padding({ left: 16, right: 16, top: 8, bottom: 8 })
+        .height(44)
+        .padding({ left: 14, right: 14 })
+        .margin({ top: 4, bottom: 4 })
 
         Scroll(this.scroller) {
           Column({ space: 12 }) {

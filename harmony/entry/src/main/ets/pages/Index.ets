@@ -80,18 +80,18 @@ struct Index {
       Stack() {
         LinenIcon({
           iconName: $$.tabIndex === this.activeTab ? $$.tabFilledIcon : $$.tabIcon,
-          iconSize: 25,
+          iconSize: 23,
           iconColor: $$.tabIndex === this.activeTab ? LinenColors.primary : LinenColors.onSurfaceVariant
         })
         if ($$.tabBadge > 0) {
           Column() {
             LinenBadge({ badgeCount: $$.tabBadge })
           }
-          .offset({ x: 15, y: -10 })
+          .offset({ x: 13, y: -9 })
         }
       }
-      .width(30)
-      .height(26)
+      .width(28)
+      .height(24)
 
       Text($$.tabLabel)
         .fontSize(11)
@@ -99,8 +99,12 @@ struct Index {
         .fontColor($$.tabIndex === this.activeTab ? LinenColors.primary : LinenColors.onSurfaceVariant)
     }
     .width('100%')
-    .height(54)
+    .height(56)
     .justifyContent(FlexAlign.Center)
+    .border({
+      width: { top: 0.5 },
+      color: '#8CDDC1B3'
+    })
   }
 
   @Builder
@@ -155,13 +159,11 @@ struct Index {
   @Builder
   bootstrapLoadingView() {
     Column({ space: 14 }) {
-      Stack() {
-        LinenIcon({ iconName: 'mailFilled', iconSize: 30, iconColor: LinenColors.onPrimary })
-      }
-      .width(64)
-      .height(64)
-      .borderRadius(20)
-      .backgroundColor(LinenColors.primaryContainer)
+      Image($r('app.media.startIcon'))
+        .width(68)
+        .height(68)
+        .borderRadius(16)
+        .objectFit(ImageFit.Cover)
 
       Text('素笺 LinenMail')
         .fontSize(20)
@@ -299,7 +301,7 @@ struct Index {
             }))
           }
           .barHeight(56)
-          .barBackgroundColor(LinenColors.surfaceLowest)
+          .barBackgroundColor('#FFFBF9')
           .animationDuration(180)
           .scrollable(true)
           .onChange((index: number) => {

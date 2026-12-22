@@ -1,4 +1,4 @@
-﻿import { LinenColors } from '../theme/LinenTheme';
+import { LinenColors } from '../theme/LinenTheme';
 import { LinenIcon } from '../common/LinenIcon';
 import { LinenAvatar } from '../common/LinenWidgets';
 import { ContactItem } from '../model/LinenModels';
@@ -58,9 +58,10 @@ export struct ContactsView {
   filterChip(label: string, key: string) {
     Text(label)
       .fontSize(12)
-      .fontWeight(this.filterKey === key ? FontWeight.Bold : FontWeight.Medium)
+      .fontWeight(this.filterKey === key ? FontWeight.Bold : FontWeight.Normal)
       .fontColor(this.filterKey === key ? LinenColors.onSurface : LinenColors.onSurfaceVariant)
-      .padding({ left: 13, right: 13, top: 6, bottom: 6 })
+      .height(28)
+      .padding({ left: 11, right: 11 })
       .borderRadius(14)
       .backgroundColor(this.filterKey === key ? LinenColors.surfaceHighest : LinenColors.surfaceLow)
       .onClick(() => {
@@ -124,8 +125,11 @@ export struct ContactsView {
           Row({ space: 6 }) {
             LinenIcon({ iconName: 'search', iconSize: 17, iconColor: LinenColors.onSurfaceVariant })
             TextInput({ text: this.query, placeholder: '搜索姓名、拼音首字母、邮箱...' })
-              .fontSize(12.5)
-              .height(40)
+              .fontSize(13.5)
+              .fontColor(LinenColors.onSurface)
+              .placeholderColor(LinenColors.onSurfaceVariant)
+              .height(36)
+              .padding(0)
               .backgroundColor(Color.Transparent)
               .layoutWeight(1)
               .onChange((value: string) => {
@@ -139,13 +143,14 @@ export struct ContactsView {
             }
           }
           .padding({ left: 12, right: 10 })
-          .height(40)
-          .borderRadius(20)
+          .height(38)
+          .borderRadius(19)
           .backgroundColor(LinenColors.surfaceLowest)
           .layoutWeight(1)
 
           Text('取消')
-            .fontSize(12.5)
+            .fontSize(13.5)
+            .fontWeight(FontWeight.Medium)
             .fontColor(LinenColors.primary)
             .onClick(() => {
               this.searching = false;
@@ -153,40 +158,47 @@ export struct ContactsView {
             })
         }
         .width('100%')
-        .padding({ left: 12, right: 12, top: 8, bottom: 8 })
+        .height(44)
+        .padding({ left: 14, right: 14 })
+        .margin({ top: 4 })
       } else {
-        Row({ space: 8 }) {
+        Row({ space: 6 }) {
           LinenIcon({ iconName: 'groupFilled', iconSize: 20, iconColor: LinenColors.primary })
           Text('联系人')
             .fontSize(19)
             .fontWeight(FontWeight.Bold)
             .fontColor(LinenColors.onSurface)
           Text(`${this.visibleContacts().length}`)
-            .fontSize(11)
-            .fontColor(LinenColors.onSurfaceVariant)
+            .fontSize(12)
+            .fontColor(LinenColors.outline)
+            .margin({ left: 2 })
           Blank()
           Stack() {
-            LinenIcon({ iconName: 'search', iconSize: 18, iconColor: LinenColors.onSurfaceVariant })
+            LinenIcon({ iconName: 'search', iconSize: 21, iconColor: LinenColors.onSurfaceVariant })
           }
-          .width(34)
-          .height(34)
-          .borderRadius(17)
-          .backgroundColor(LinenColors.surfaceLow)
+          .width(36)
+          .height(36)
+          .borderRadius(18)
           .onClick(() => {
             this.searching = true;
           })
         }
         .width('100%')
-        .padding({ left: 16, right: 12, top: 8, bottom: 6 })
+        .height(44)
+        .padding({ left: 14, right: 10 })
+        .margin({ top: 4 })
       }
 
-      Row({ space: 8 }) {
+      Row({ space: 6 }) {
         this.filterChip('全部联系人', 'all')
         this.filterChip('星标常用', 'starred')
         this.filterChip('企业 · 团队', 'team')
       }
       .width('100%')
-      .padding({ left: 12, right: 12, top: 2, bottom: 6 })
+      .height(34)
+      .padding({ left: 14, right: 14 })
+      .margin({ top: 4, bottom: 4 })
+      .alignItems(VerticalAlign.Center)
 
       List({ space: 8 }) {
         ForEach(this.visibleContacts(), (item: ContactItem) => {
