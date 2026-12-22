@@ -1,3 +1,5 @@
+import { common } from '@kit.AbilityKit';
+import { hilog } from '@kit.PerformanceAnalysisKit';
 import {
   AccountItem,
   ComposePrefill,
@@ -19,6 +21,46 @@ import {
   buildSeedLabels,
   buildSeedLlmProfiles
 } from '../data/LinenSeedData';
+import {
+  AccountConfigInputDto,
+  AttachmentBase64Dto,
+  BackupEnvelopeMetaDto,
+  BackupExportResultDto,
+  BackupImportSummaryDto,
+  CacheStatsDto,
+  CardDavConfigInputDto,
+  CardDavConfigStateDto,
+  ContactSyncResultDto,
+  DraftItemDto,
+  EmailSummaryRecordDto,
+  EmailTranslationRecordDto,
+  EngineStatusDto,
+  ImapFolderItemDto,
+  LlmChatMessageDto,
+  LlmChatRequestDto,
+  SendEmailPayloadDto,
+  SyncOutcomeDto,
+  TestConnectionInputDto,
+  TestConnectionResultDto,
+  WorkspaceSnapshotDto
+} from '../service/LinenNativeDtos';
+import { extractErrorMessage, LinenNativeBridge } from '../service/LinenNativeBridge';
+import {
+  buildDraftDto,
+  buildSendEmailPayloadDto,
+  buildSystemSettingsDto,
+  buildUserProfileDto,
+  mapAccountFromDto,
+  mapDraftFromDto,
+  mapEmailFromDto,
+  mapWorkspaceSnapshot,
+  MappedWorkspace
+} from '../service/LinenDtoMapper';
+import { formatBytesReadable } from '../service/LinenFileService';
+import { LinenNotificationService } from '../service/LinenNotificationService';
+
+const LOG_DOMAIN: number = 0x4C4D;
+const LOG_TAG: string = 'LinenStore';
 
 export class FolderSummary {
   inbox: number = 0;
@@ -59,6 +101,15 @@ export class LinenStore {
     return LinenStore.sharedInstance;
   }
 
+  private abilityContext: common.UIAbilityContext | null = null;
+  private lastSilentSyncMs: number = 0;
+
+  @Trace nativeReady: boolean = false;
+  @Trace engineMode: string = 'preview';
+  @Trace engineVersion: string = '1.0.0';
+  @Trace dataDir: string = '';
+  @Trace lastError: string = '';
+
   @Trace emails: EmailItem[] = buildSeedEmails();
   @Trace contacts: ContactItem[] = buildSeedContacts();
   @Trace accounts: AccountItem[] = buildSeedAccounts();
@@ -66,6 +117,7 @@ export class LinenStore {
   @Trace filters: FilterRuleItem[] = buildSeedFilters();
   @Trace llmProfiles: LlmProfileItem[] = buildSeedLlmProfiles();
   @Trace drafts: DraftItem[] = [];
+  @Trace imapFolders: ImapFolderItemDto[] = [];
   @Trace profile: UserProfileModel = new UserProfileModel();
   @Trace settings: SystemSettingsModel = new SystemSettingsModel();
   @Trace activeAccountId: string = 'all';
@@ -76,6 +128,65 @@ export class LinenStore {
   @Trace selectedContactId: string = '';
 
   private constructor() {
+  }
+
+  setAbilityContext(ctx: common.UIAbilityContext): void {
+    this.abilityContext = ctx;
+  }
+
+  getAbilityContext(): common.UIAbilityContext | null {
+    return this.abilityContext;
+  }
+
+  async bootstrapNative(filesDir: string): Promise<boolean> {
+    if (!LinenNativeBridge.isNativeAvailable()) {
+      this.nativeReady = false;
+      this.engineMode = 'preview';
+      hilog.info(LOG_DOMAIN, LOG_TAG, 'liblinenmail_ohos.so not present; running in seed preview mode');
+      return false;
+    }
+
+    try {
+      await LinenNativeBridge.initEngine(filesDir);
+      const status: EngineStatusDto = await LinenNativeBridge.getEngineStatus();
+      this.engineVersion = status.version.length > 0 ? status.version : '1.0.0';
+      this.dataDir = status.dataDir ?? filesDir;
+      this.nativeReady = true;
+      this.engineMode = 'native';
+      this.lastError = '';
+      await this.reloadWorkspace();
+      return true;
+    } catch (err) {
+      const msg: string = extractErrorMessage(err as Object, '初始化 Rust 引擎失败');
+      this.lastError = msg;
+      this.nativeReady = false;
+      this.engineMode = 'preview';
+      hilog.error(LOG_DOMAIN, LOG_TAG, 'bootstrapNative failed: %{public}s', msg);
+      return false;
+    }
+  }
+
+  async reloadWorkspace(): Promise<void> {
+    if (!this.nativeReady) {
+      return;
+    }
+    const snapshot: WorkspaceSnapshotDto = await LinenNativeBridge.getWorkspaceSnapshot();
+    const mapped: MappedWorkspace = mapWorkspaceSnapshot(snapshot, this.engineVersion);
+    this.emails = mapped.emails;
+    this.accounts = mapped.accounts;
+    this.labels = mapped.labels;
+    this.filters = mapped.filters;
+    this.llmProfiles = mapped.llmProfiles;
+    this.drafts = mapped.drafts;
+    this.contacts = mapped.contacts;
+    this.profile = mapped.profile;
+    this.settings = mapped.settings;
+    this.imapFolders = snapshot.imapFolders ?? [];
+    this.dataDir = snapshot.dataDir;
+
+    if (this.activeAccountId !== 'all' && this.getAccountById(this.activeAccountId) === null) {
+      this.activeAccountId = 'all';
+    }
   }
 
   get unreadCount(): number {
@@ -110,7 +221,7 @@ export class LinenStore {
   }
 
   get blockedCount(): number {
-    return this.settings.blocklistCount;
+    return this.settings.blocklist.length;
   }
 
   folderTitle(folder: string): string {
@@ -128,6 +239,11 @@ export class LinenStore {
     }
     if (folder === 'junk') {
       return '垃圾邮件';
+    }
+    for (let i = 0; i < this.imapFolders.length; i++) {
+      if (this.imapFolders[i].folderKey === folder) {
+        return this.imapFolders[i].displayName;
+      }
     }
     return folder;
   }
@@ -234,7 +350,7 @@ export class LinenStore {
       } else if (inboxFilter === 'starred') {
         result = result.filter((item: EmailItem): boolean => item.starred);
       } else if (inboxFilter === 'attachment') {
-        result = result.filter((item: EmailItem): boolean => item.attachment !== null);
+        result = result.filter((item: EmailItem): boolean => item.attachment !== null || item.attachments.length > 0);
       }
     }
     if (term.length > 0) {
@@ -283,35 +399,179 @@ export class LinenStore {
     return this.emails.filter((item: EmailItem): boolean => item.tag === tag).length;
   }
 
+  // ---------------------------------------------------------------------------
+  // Sync & IMAP Operations
+  // ---------------------------------------------------------------------------
+
+  beginSync(): void {
+    this.syncing = true;
+  }
+
+  finishSync(): void {
+    this.syncing = false;
+    this.lastSyncLabel = '刚刚同步';
+  }
+
+  async syncAllNative(silent?: boolean): Promise<string> {
+    if (this.syncing) {
+      return '正在同步中...';
+    }
+    const isSilent: boolean = silent ?? false;
+    const now: number = Date.now();
+    if (isSilent && now - this.lastSilentSyncMs < 20000) {
+      return '';
+    }
+
+    if (!this.nativeReady) {
+      return '预览模式 · 本地示例数据已是最新';
+    }
+
+    if (this.accounts.length === 0) {
+      return '请先添加邮箱账户后再同步';
+    }
+
+    this.syncing = true;
+    if (isSilent) {
+      this.lastSilentSyncMs = now;
+    }
+    try {
+      const outcome: SyncOutcomeDto = this.activeAccountId !== 'all'
+        ? await LinenNativeBridge.syncAccount(this.activeAccountId)
+        : await LinenNativeBridge.syncAllAccounts();
+      await this.reloadWorkspace();
+      this.lastSyncLabel = outcome.summary.syncedAt.length > 0 ? outcome.summary.syncedAt : '刚刚同步';
+      await LinenNotificationService.notifySyncOutcome(outcome);
+
+      if (outcome.summary.errors.length > 0) {
+        this.lastError = outcome.summary.errors[0];
+        return `同步部分失败：${outcome.summary.errors[0]}`;
+      }
+      if (outcome.summary.fetchedCount > 0) {
+        return `同步完成 · 新增 ${outcome.summary.fetchedCount} 封邮件`;
+      }
+      return '同步完成 · 收件箱已是最新';
+    } catch (err) {
+      const msg: string = extractErrorMessage(err as Object, '同步邮件失败');
+      this.lastError = msg;
+      return `同步失败：${msg}`;
+    } finally {
+      this.syncing = false;
+    }
+  }
+
+  async refreshFoldersNative(): Promise<string> {
+    if (!this.nativeReady) {
+      return '预览模式 · 文件夹已是最新';
+    }
+    this.syncing = true;
+    try {
+      const folders: ImapFolderItemDto[] = await LinenNativeBridge.refreshImapFolders();
+      this.imapFolders = folders;
+      return `已同步 ${folders.length} 个云端文件夹`;
+    } catch (err) {
+      return `刷新文件夹失败：${extractErrorMessage(err as Object, '未知错误')}`;
+    } finally {
+      this.syncing = false;
+    }
+  }
+
+  async createImapFolderNative(folderName: string): Promise<string> {
+    const clean: string = folderName.trim();
+    if (clean.length === 0) {
+      return '请输入文件夹名称';
+    }
+    if (!this.nativeReady) {
+      return '当前为预览模式，编译 Rust 原生库后将同步创建 IMAP 文件夹';
+    }
+    const targetAccount: string | undefined = this.activeAccountId !== 'all' ? this.activeAccountId : undefined;
+    const created: ImapFolderItemDto = await LinenNativeBridge.createImapFolder(clean, targetAccount);
+    this.imapFolders = this.imapFolders.concat([created]);
+    return `已创建文件夹「${created.displayName}」`;
+  }
+
+  // ---------------------------------------------------------------------------
+  // Email Mutations (Optimistic UI + Rust Persistence)
+  // ---------------------------------------------------------------------------
+
   toggleStar(emailId: string): void {
     const item = this.getEmailById(emailId);
-    if (item !== null) {
-      item.starred = !item.starred;
+    if (item === null) {
+      return;
+    }
+    const nextStarred: boolean = !item.starred;
+    item.starred = nextStarred;
+    if (this.nativeReady) {
+      LinenNativeBridge.updateEmailFlags(emailId, null, nextStarred, null, null).catch((err: Object) => {
+        item.starred = !nextStarred;
+        hilog.error(LOG_DOMAIN, LOG_TAG, 'toggleStar persist failed: %{public}s', String(err));
+      });
     }
   }
 
   toggleContactStar(contactId: string): void {
     const item = this.getContactById(contactId);
-    if (item !== null) {
-      item.starred = !item.starred;
+    if (item === null) {
+      return;
+    }
+    const nextStarred: boolean = !item.starred;
+    item.starred = nextStarred;
+    if (this.nativeReady) {
+      LinenNativeBridge.toggleContactStar(item.emailAddress).catch((err: Object) => {
+        item.starred = !nextStarred;
+        hilog.error(LOG_DOMAIN, LOG_TAG, 'toggleContactStar failed: %{public}s', String(err));
+      });
     }
   }
 
   setUnread(emailId: string, unread: boolean): void {
     const item = this.getEmailById(emailId);
-    if (item !== null) {
-      item.unread = unread;
+    if (item === null) {
+      return;
+    }
+    const prev: boolean = item.unread;
+    item.unread = unread;
+    if (this.nativeReady) {
+      const task: Promise<void> = !unread
+        ? LinenNativeBridge.markEmailReadAndSync(emailId)
+        : LinenNativeBridge.updateEmailFlags(emailId, true, null, null, null);
+      task.catch((err: Object) => {
+        item.unread = prev;
+        hilog.error(LOG_DOMAIN, LOG_TAG, 'setUnread persist failed: %{public}s', String(err));
+      });
     }
   }
 
   markRead(emailId: string): void {
-    this.setUnread(emailId, false);
+    const item = this.getEmailById(emailId);
+    if (item !== null && item.unread) {
+      this.setUnread(emailId, false);
+    }
   }
 
   moveEmail(emailId: string, folder: string): void {
     const item = this.getEmailById(emailId);
-    if (item !== null) {
-      item.folder = folder;
+    if (item === null) {
+      return;
+    }
+    const prevFolder: string = item.folder;
+    item.folder = folder;
+    if (this.nativeReady) {
+      if (folder === 'archive') {
+        LinenNativeBridge.updateEmailFlags(emailId, null, null, true, null).catch((err: Object) => {
+          item.folder = prevFolder;
+          hilog.error(LOG_DOMAIN, LOG_TAG, 'archive persist failed: %{public}s', String(err));
+        });
+      } else if (folder === 'trash') {
+        LinenNativeBridge.deleteEmail(emailId).catch((err: Object) => {
+          item.folder = prevFolder;
+          hilog.error(LOG_DOMAIN, LOG_TAG, 'trash persist failed: %{public}s', String(err));
+        });
+      } else {
+        LinenNativeBridge.moveEmailToFolder(emailId, folder).catch((err: Object) => {
+          item.folder = prevFolder;
+          hilog.error(LOG_DOMAIN, LOG_TAG, 'moveEmail persist failed: %{public}s', String(err));
+        });
+      }
     }
   }
 
@@ -328,20 +588,66 @@ export class LinenStore {
   }
 
   deleteForever(emailId: string): void {
+    const prev: EmailItem[] = this.emails;
     this.emails = this.emails.filter((item: EmailItem): boolean => item.id !== emailId);
+    if (this.nativeReady) {
+      LinenNativeBridge.permanentDeleteEmail(emailId).catch((err: Object) => {
+        this.emails = prev;
+        hilog.error(LOG_DOMAIN, LOG_TAG, 'permanentDeleteEmail failed: %{public}s', String(err));
+      });
+    }
   }
 
   emptyTrash(): number {
     const before = this.emails.length;
     this.emails = this.emails.filter((item: EmailItem): boolean => item.folder !== 'trash');
-    return before - this.emails.length;
+    const removed: number = before - this.emails.length;
+    if (this.nativeReady) {
+      const accountId: string | undefined = this.activeAccountId !== 'all' ? this.activeAccountId : undefined;
+      LinenNativeBridge.emptyTrash(accountId).catch((err: Object) => {
+        hilog.error(LOG_DOMAIN, LOG_TAG, 'emptyTrash failed: %{public}s', String(err));
+      });
+    }
+    return removed;
   }
 
   applyTag(emailId: string, tag: string): void {
     const item = this.getEmailById(emailId);
-    if (item !== null) {
-      item.tag = tag;
+    if (item === null) {
+      return;
     }
+    const prev: string = item.tag;
+    item.tag = tag;
+    if (this.nativeReady) {
+      LinenNativeBridge.updateEmailFlags(emailId, null, null, null, tag).catch((err: Object) => {
+        item.tag = prev;
+        hilog.error(LOG_DOMAIN, LOG_TAG, 'applyTag failed: %{public}s', String(err));
+      });
+    }
+  }
+
+  async fetchEmailHtmlNative(emailId: string): Promise<string> {
+    const item = this.getEmailById(emailId);
+    if (item !== null && item.bodyHtml.length > 0) {
+      return item.bodyHtml;
+    }
+    if (!this.nativeReady) {
+      return '';
+    }
+    try {
+      const fetched: string | null = await LinenNativeBridge.fetchEmailHtml(emailId);
+      if (fetched !== null && fetched.length > 0 && item !== null) {
+        item.bodyHtml = fetched;
+        return fetched;
+      }
+    } catch (err) {
+      hilog.warn(LOG_DOMAIN, LOG_TAG, 'fetchEmailHtml skipped: %{public}s', String(err));
+    }
+    return '';
+  }
+
+  async downloadAttachmentBase64Native(attachmentId: string, fallbackName: string): Promise<AttachmentBase64Dto> {
+    return await LinenNativeBridge.getAttachmentBase64(attachmentId, fallbackName);
   }
 
   getTaggableLabels(): LabelItem[] {
@@ -356,14 +662,9 @@ export class LinenStore {
     this.activeFolder = folder;
   }
 
-  beginSync(): void {
-    this.syncing = true;
-  }
-
-  finishSync(): void {
-    this.syncing = false;
-    this.lastSyncLabel = '刚刚同步';
-  }
+  // ---------------------------------------------------------------------------
+  // Compose, Drafts & SMTP Send
+  // ---------------------------------------------------------------------------
 
   prepareNewCompose(): void {
     this.composePrefill.reset();
@@ -377,7 +678,7 @@ export class LinenStore {
     this.composePrefill.reset();
     this.composePrefill.accountId = email.accountId;
     this.composePrefill.recipients = [email.emailAddress];
-    this.composePrefill.inReplyToId = email.id;
+    this.composePrefill.inReplyToId = email.messageId.length > 0 ? email.messageId : email.id;
     const subject = email.subject;
     this.composePrefill.subject = subject.indexOf('回复：') === 0 ? subject : `回复：${subject}`;
     this.composePrefill.body = `\n\n—— 原邮件 ——\n${email.sender} 写道：\n${email.paragraphs.join('\n')}`;
@@ -407,6 +708,7 @@ export class LinenStore {
     const existing = draftId.length > 0 ? this.getDraftById(draftId) : null;
     const defaultAccount = this.accounts.find((item: AccountItem): boolean => item.isDefault);
     const accountEmail = defaultAccount !== undefined ? defaultAccount.emailAddress : this.profile.primaryEmail;
+    let targetDraft: DraftItem;
     if (existing !== null) {
       existing.recipients = recipients;
       existing.cc = cc;
@@ -414,15 +716,31 @@ export class LinenStore {
       existing.body = body;
       existing.attachment = attachment;
       existing.updatedAt = '刚刚保存';
-      return existing;
+      targetDraft = existing;
+    } else {
+      targetDraft = new DraftItem(`draft-${Date.now()}`, recipients, cc, subject, body, attachment, '刚刚保存', accountEmail);
+      this.drafts = [targetDraft].concat(this.drafts);
     }
-    const draft = new DraftItem(`draft-${Date.now()}`, recipients, cc, subject, body, attachment, '刚刚保存', accountEmail);
-    this.drafts = [draft].concat(this.drafts);
-    return draft;
+
+    if (this.nativeReady) {
+      const dto: DraftItemDto = buildDraftDto(targetDraft.id, recipients, cc, subject, body, attachment);
+      LinenNativeBridge.saveDraft(dto).then((saved: DraftItemDto) => {
+        const mapped: DraftItem = mapDraftFromDto(saved, accountEmail);
+        this.drafts = this.drafts.map((d: DraftItem): DraftItem => (d.id === targetDraft.id ? mapped : d));
+      }).catch((err: Object) => {
+        hilog.error(LOG_DOMAIN, LOG_TAG, 'saveDraft persist failed: %{public}s', String(err));
+      });
+    }
+    return targetDraft;
   }
 
   deleteDraft(draftId: string): void {
     this.drafts = this.drafts.filter((item: DraftItem): boolean => item.id !== draftId);
+    if (this.nativeReady) {
+      LinenNativeBridge.deleteDraft(draftId).catch((err: Object) => {
+        hilog.error(LOG_DOMAIN, LOG_TAG, 'deleteDraft persist failed: %{public}s', String(err));
+      });
+    }
   }
 
   sendEmail(recipients: string[], cc: string, subject: string, body: string,
@@ -453,9 +771,82 @@ export class LinenStore {
     this.emails = [sent].concat(this.emails);
   }
 
+  async sendEmailNative(
+    recipients: string[],
+    cc: string,
+    subject: string,
+    body: string,
+    attachment: MailAttachment | null,
+    inReplyTo?: string
+  ): Promise<string> {
+    if (!this.nativeReady) {
+      this.sendEmail(recipients, cc, subject, body, attachment);
+      return '邮件已写入已发送箱（预览模式）';
+    }
+
+    const defaultAccount = this.accounts.find((item: AccountItem): boolean => item.isDefault);
+    const accountId: string | null = this.composePrefill.accountId.length > 0
+      ? this.composePrefill.accountId
+      : (defaultAccount !== undefined ? defaultAccount.id : null);
+    const payload: SendEmailPayloadDto = buildSendEmailPayloadDto(
+      accountId,
+      recipients,
+      cc,
+      subject,
+      body,
+      attachment,
+      inReplyTo ?? null
+    );
+    const sentDto = await LinenNativeBridge.sendEmail(payload);
+    const mapped: EmailItem = mapEmailFromDto(sentDto);
+    this.emails = [mapped].concat(this.emails);
+    return '邮件已通过 SMTP 加密发出';
+  }
+
+  // ---------------------------------------------------------------------------
+  // Account Management
+  // ---------------------------------------------------------------------------
+
+  async testAccountConnectionNative(input: TestConnectionInputDto): Promise<TestConnectionResultDto> {
+    if (!this.nativeReady) {
+      const previewResult: TestConnectionResultDto = {
+        success: true,
+        imapOk: true,
+        smtpOk: true,
+        latencyMs: 142,
+        message: 'IMAP 握手成功 · SMTP 握手成功（预览模式，编译 Rust 核心后执行真实 TLS 校验）'
+      };
+      return previewResult;
+    }
+    return await LinenNativeBridge.testAccountConnection(input);
+  }
+
+  async saveAccountNative(input: AccountConfigInputDto): Promise<AccountItem> {
+    if (!this.nativeReady) {
+      return this.addAccount(input.email, input.provider, input.imapHost, input.smtpHost, input.smtpPort);
+    }
+    const savedDto = await LinenNativeBridge.saveAccount(input);
+    await this.reloadWorkspace();
+    return mapAccountFromDto(savedDto);
+  }
+
   setDefaultAccount(accountId: string): void {
     for (const account of this.accounts) {
       account.isDefault = account.id === accountId;
+    }
+    if (this.nativeReady) {
+      LinenNativeBridge.setDefaultAccount(accountId).catch((err: Object) => {
+        hilog.error(LOG_DOMAIN, LOG_TAG, 'setDefaultAccount failed: %{public}s', String(err));
+      });
+    }
+  }
+
+  async deleteAccountNative(accountId: string): Promise<void> {
+    const next: AccountItem[] = this.accounts.filter((acc: AccountItem): boolean => acc.id !== accountId);
+    this.accounts = next;
+    if (this.nativeReady) {
+      await LinenNativeBridge.deleteAccount(accountId);
+      await this.reloadWorkspace();
     }
   }
 
@@ -479,10 +870,239 @@ export class LinenStore {
     return account;
   }
 
+  // ---------------------------------------------------------------------------
+  // Encrypted .linenbackup & Contacts / CardDAV
+  // ---------------------------------------------------------------------------
+
+  async exportEncryptedBackupNative(passphrase: string): Promise<BackupExportResultDto> {
+    return await LinenNativeBridge.exportEncryptedBackupText(passphrase, this.engineVersion);
+  }
+
+  async inspectEncryptedBackupNative(content: string): Promise<BackupEnvelopeMetaDto> {
+    return await LinenNativeBridge.inspectEncryptedBackup(content);
+  }
+
+  async importEncryptedBackupNative(
+    content: string,
+    passphrase: string,
+    mode: string
+  ): Promise<BackupImportSummaryDto> {
+    const summary: BackupImportSummaryDto = await LinenNativeBridge.importEncryptedBackupText(
+      content,
+      passphrase,
+      mode
+    );
+    await this.reloadWorkspace();
+    return summary;
+  }
+
+  async importContactsTextNative(content: string, fileName: string): Promise<ContactSyncResultDto> {
+    const result: ContactSyncResultDto = await LinenNativeBridge.importContactsText(content, fileName);
+    await this.reloadWorkspace();
+    return result;
+  }
+
+  async getCardDavConfigNative(): Promise<CardDavConfigStateDto | null> {
+    if (!this.nativeReady) {
+      return null;
+    }
+    return await LinenNativeBridge.getCarddavConfig();
+  }
+
+  async syncCardDavNative(input: CardDavConfigInputDto): Promise<ContactSyncResultDto> {
+    const result: ContactSyncResultDto = await LinenNativeBridge.syncCarddavContacts(input);
+    await this.reloadWorkspace();
+    return result;
+  }
+
+  // ---------------------------------------------------------------------------
+  // AI LLM Capabilities (API Keys Stay Strictly Inside Rust Memory)
+  // ---------------------------------------------------------------------------
+
+  private activeLlmProfile(): LlmProfileItem | null {
+    const active = this.llmProfiles.find((p: LlmProfileItem): boolean => p.active);
+    if (active !== undefined) {
+      return active;
+    }
+    return this.llmProfiles.length > 0 ? this.llmProfiles[0] : null;
+  }
+
+  async translateEmailNative(email: EmailItem): Promise<string> {
+    if (!this.nativeReady) {
+      return `【AI 译文 · 预览模式】\n${email.paragraphs.join('\n')}`;
+    }
+    const targetLang: string = this.settings.translationTargetLang;
+    const cached: EmailTranslationRecordDto | null = await LinenNativeBridge.getEmailTranslation(
+      email.id,
+      targetLang,
+      'ai'
+    );
+    if (cached !== null && cached.paragraphs.length > 0) {
+      return `【${cached.providerLabel} · 已缓存】\n${cached.subject}\n\n${cached.paragraphs.join('\n\n')}`;
+    }
+
+    const activeProfile: LlmProfileItem | null = this.activeLlmProfile();
+    if (activeProfile === null) {
+      throw new Error('请先在「系统设置 → AI 大模型配置」中启用一个大模型');
+    }
+
+    const langHint: string = targetLang === 'en'
+      ? 'English'
+      : (targetLang === 'ja' ? '日本語' : (targetLang === 'zh' ? '简体中文' : '若原文为外文则译为简体中文，若原文为中文则译为自然流畅的 English'));
+    const sysMsg: LlmChatMessageDto = {
+      role: 'system',
+      content: `你是素笺邮件的内置专业翻译助手。请将用户邮件的主题与正文忠实、自然地翻译为目标语言（${langHint}），保留段落换行，不要输出多余解释。`
+    };
+    const userMsg: LlmChatMessageDto = {
+      role: 'user',
+      content: `主题：${email.subject}\n\n正文：\n${email.paragraphs.join('\n')}`
+    };
+    const req: LlmChatRequestDto = {
+      profileId: activeProfile.id,
+      baseUrl: null,
+      apiKey: null,
+      model: null,
+      temperature: 0.2,
+      apiFormat: null,
+      messages: [sysMsg, userMsg]
+    };
+
+    const reply: string = await LinenNativeBridge.invokeLlmChat(req);
+    const lines: string[] = reply.split('\n').filter((line: string): boolean => line.trim().length > 0);
+    const record: EmailTranslationRecordDto = {
+      emailId: email.id,
+      targetLang: targetLang,
+      engine: 'ai',
+      subject: email.subject,
+      paragraphs: lines.length > 0 ? lines : [reply],
+      providerLabel: activeProfile.profileName,
+      updatedAt: ''
+    };
+    await LinenNativeBridge.saveEmailTranslation(record);
+    return `【${activeProfile.profileName}】\n${reply}`;
+  }
+
+  async summarizeEmailNative(email: EmailItem): Promise<string> {
+    if (!this.nativeReady) {
+      return `核心结论：${email.subject}\n发件人：${email.sender}（预览模式）`;
+    }
+    const cacheKey: string = `single:${email.id}`;
+    const cached: EmailSummaryRecordDto | null = await LinenNativeBridge.getEmailSummary(cacheKey);
+    if (cached !== null && cached.conclusion.length > 0) {
+      const actionsText: string = cached.actionItems.length > 0
+        ? `\n待办事项：\n• ${cached.actionItems.join('\n• ')}`
+        : '';
+      return `【AI 摘要 · ${cached.providerLabel}】\n${cached.conclusion}${actionsText}`;
+    }
+
+    const activeProfile: LlmProfileItem | null = this.activeLlmProfile();
+    if (activeProfile === null) {
+      throw new Error('请先在「系统设置 → AI 大模型配置」中启用一个大模型');
+    }
+
+    const sysMsg: LlmChatMessageDto = {
+      role: 'system',
+      content: '你是素笺邮件摘要助手。请用 2-3 句简明中文提炼这封邮件的核心结论、关键待办事项和截止时间（如有）。'
+    };
+    const userMsg: LlmChatMessageDto = {
+      role: 'user',
+      content: `发件人：${email.sender}\n主题：${email.subject}\n正文：\n${email.paragraphs.join('\n')}`
+    };
+    const req: LlmChatRequestDto = {
+      profileId: activeProfile.id,
+      baseUrl: null,
+      apiKey: null,
+      model: null,
+      temperature: 0.2,
+      apiFormat: null,
+      messages: [sysMsg, userMsg]
+    };
+
+    const reply: string = await LinenNativeBridge.invokeLlmChat(req);
+    const record: EmailSummaryRecordDto = {
+      cacheKey: cacheKey,
+      emailId: email.id,
+      scope: 'single',
+      contentHash: `${email.subject.length}-${email.bodyText.length}`,
+      conclusion: reply,
+      actionItems: [],
+      deadline: null,
+      providerLabel: activeProfile.profileName,
+      updatedAt: ''
+    };
+    await LinenNativeBridge.saveEmailSummary(record);
+    return `【AI 摘要 · ${activeProfile.profileName}】\n${reply}`;
+  }
+
+  async polishDraftNative(bodyText: string): Promise<string> {
+    if (!this.nativeReady) {
+      return `${bodyText}\n\n（预览模式：编译并加载 Rust 原生库后将调用已启用的大模型执行真实措辞润色。）`;
+    }
+    const activeProfile: LlmProfileItem | null = this.activeLlmProfile();
+    if (activeProfile === null) {
+      throw new Error('请先在「系统设置 → AI 大模型配置」中启用一个大模型');
+    }
+    const sysMsg: LlmChatMessageDto = {
+      role: 'system',
+      content: '你是素笺邮件润色助手。在不改变原意的前提下，优化邮件措辞使其礼貌、清晰、精炼。只输出润色后的邮件正文。'
+    };
+    const userMsg: LlmChatMessageDto = {
+      role: 'user',
+      content: bodyText
+    };
+    const req: LlmChatRequestDto = {
+      profileId: activeProfile.id,
+      baseUrl: null,
+      apiKey: null,
+      model: null,
+      temperature: 0.4,
+      apiFormat: null,
+      messages: [sysMsg, userMsg]
+    };
+    return await LinenNativeBridge.invokeLlmChat(req);
+  }
+
+  // ---------------------------------------------------------------------------
+  // Rules, Labels, LLM Profiles, Preferences & Cache
+  // ---------------------------------------------------------------------------
+
   toggleFilter(filterId: string): void {
     const rule = this.filters.find((item: FilterRuleItem): boolean => item.id === filterId);
     if (rule !== undefined) {
       rule.enabled = !rule.enabled;
+      if (this.nativeReady) {
+        LinenNativeBridge.toggleFilterRule(filterId).catch((err: Object) => {
+          rule.enabled = !rule.enabled;
+          hilog.error(LOG_DOMAIN, LOG_TAG, 'toggleFilterRule failed: %{public}s', String(err));
+        });
+      }
+    }
+  }
+
+  async runFilterRuleNative(filterId: string): Promise<number> {
+    if (!this.nativeReady) {
+      return 0;
+    }
+    const hits: number = await LinenNativeBridge.runFilterRule(filterId);
+    await this.reloadWorkspace();
+    return hits;
+  }
+
+  deleteFilterRule(filterId: string): void {
+    this.filters = this.filters.filter((item: FilterRuleItem): boolean => item.id !== filterId);
+    if (this.nativeReady) {
+      LinenNativeBridge.deleteFilterRule(filterId).catch((err: Object) => {
+        hilog.error(LOG_DOMAIN, LOG_TAG, 'deleteFilterRule failed: %{public}s', String(err));
+      });
+    }
+  }
+
+  deleteLabel(labelId: string): void {
+    this.labels = this.labels.filter((item: LabelItem): boolean => item.id !== labelId);
+    if (this.nativeReady) {
+      LinenNativeBridge.deleteLabel(labelId).catch((err: Object) => {
+        hilog.error(LOG_DOMAIN, LOG_TAG, 'deleteLabel failed: %{public}s', String(err));
+      });
     }
   }
 
@@ -490,10 +1110,62 @@ export class LinenStore {
     for (const profile of this.llmProfiles) {
       profile.active = profile.id === profileId;
     }
+    if (this.nativeReady) {
+      LinenNativeBridge.activateLlmProfile(profileId).catch((err: Object) => {
+        hilog.error(LOG_DOMAIN, LOG_TAG, 'activateLlmProfile failed: %{public}s', String(err));
+      });
+    }
+  }
+
+  deleteLlmProfile(profileId: string): void {
+    this.llmProfiles = this.llmProfiles.filter((p: LlmProfileItem): boolean => p.id !== profileId);
+    if (this.nativeReady) {
+      LinenNativeBridge.deleteLlmProfile(profileId).then(() => {
+        this.reloadWorkspace();
+      }).catch((err: Object) => {
+        hilog.error(LOG_DOMAIN, LOG_TAG, 'deleteLlmProfile failed: %{public}s', String(err));
+      });
+    }
+  }
+
+  persistProfile(): void {
+    if (!this.nativeReady) {
+      return;
+    }
+    const dto = buildUserProfileDto(this.profile, this.settings.quietNightMode);
+    LinenNativeBridge.saveUserProfile(dto).catch((err: Object) => {
+      hilog.error(LOG_DOMAIN, LOG_TAG, 'saveUserProfile failed: %{public}s', String(err));
+    });
+  }
+
+  persistSettings(): void {
+    this.settings.blocklistCount = this.settings.blocklist.length;
+    if (!this.nativeReady) {
+      return;
+    }
+    const dto = buildSystemSettingsDto(this.settings);
+    LinenNativeBridge.saveSystemSettings(dto).catch((err: Object) => {
+      hilog.error(LOG_DOMAIN, LOG_TAG, 'saveSystemSettings failed: %{public}s', String(err));
+    });
   }
 
   clearCache(): void {
-    this.settings.cacheText = '已缓存 0 个附件（0 MB） · SQLite 数据库 4.2 MB';
-    this.settings.cacheBytesText = '4.2 MB';
+    this.clearCacheNative().catch((err: Object) => {
+      hilog.error(LOG_DOMAIN, LOG_TAG, 'clearCache failed: %{public}s', String(err));
+    });
+  }
+
+  async clearCacheNative(): Promise<string> {
+    if (!this.nativeReady) {
+      this.settings.cacheText = '已缓存 0 个附件（0 KB） · 预览模式';
+      this.settings.cacheBytesText = '0 KB';
+      return '本地缓存已清理';
+    }
+    const stats: CacheStatsDto = await LinenNativeBridge.clearAttachmentCache();
+    this.settings.cacheBytes = stats.cacheBytes;
+    this.settings.dbSizeBytes = stats.dbSizeBytes;
+    this.settings.cacheText = stats.cacheText;
+    this.settings.cacheBytesText = formatBytesReadable(stats.cacheBytes + stats.dbSizeBytes);
+    return stats.cacheText;
   }
 }

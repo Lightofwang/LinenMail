@@ -1,7 +1,9 @@
-﻿import { LinenColors } from '../theme/LinenTheme';
+import { LinenColors } from '../theme/LinenTheme';
 import { LinenIcon } from '../common/LinenIcon';
 import { FilterRuleItem, LabelItem, LlmProfileItem } from '../model/LinenModels';
 import { LinenStore } from '../store/LinenStore';
+import { LinenNotificationService } from '../service/LinenNotificationService';
+import { extractErrorMessage } from '../service/LinenNativeBridge';
 
 @ComponentV2
 export struct SystemSettingsView {
@@ -15,11 +17,14 @@ export struct SystemSettingsView {
   @Local mirrorUrl: string = '';
   @Local checking: boolean = false;
   @Local checkedOnce: boolean = false;
-  @Local blockedItems: string[] = ['promo@linenmail.cn'];
   @Local sectionOffsets: number[] = [0, 0, 0, 0, 0];
 
+  aboutToAppear(): void {
+    this.mirrorUrl = this.store.settings.updateMirrorUrl;
+  }
+
   petShowToast(message: string): void {
-    this.getUIContext().getPromptAction().showToast({ message: message, duration: 1600 });
+    this.getUIContext().getPromptAction().showToast({ message: message, duration: 1800 });
   }
 
   jumpTo(index: number): void {
@@ -30,24 +35,20 @@ export struct SystemSettingsView {
   }
 
   removeRule(ruleId: string): void {
-    const next: FilterRuleItem[] = [];
-    for (let i = 0; i < this.store.filters.length; i++) {
-      if (this.store.filters[i].id !== ruleId) {
-        next.push(this.store.filters[i]);
-      }
-    }
-    this.store.filters = next;
+    this.store.deleteFilterRule(ruleId);
     this.petShowToast('规则已删除');
   }
 
+  runRuleNow(rule: FilterRuleItem): void {
+    this.store.runFilterRuleNative(rule.id).then((matched: number) => {
+      this.petShowToast(`「${rule.ruleName}」已执行 · 命中 ${matched} 封邮件`);
+    }).catch((err: Object) => {
+      this.petShowToast(extractErrorMessage(err, '执行过滤规则失败'));
+    });
+  }
+
   removeLabel(labelId: string): void {
-    const next: LabelItem[] = [];
-    for (let i = 0; i < this.store.labels.length; i++) {
-      if (this.store.labels[i].id !== labelId) {
-        next.push(this.store.labels[i]);
-      }
-    }
-    this.store.labels = next;
+    this.store.deleteLabel(labelId);
     this.petShowToast('标签已删除');
   }
 
@@ -56,9 +57,39 @@ export struct SystemSettingsView {
     if (value.length === 0) {
       return;
     }
-    this.blockedItems.push(value);
+    if (this.store.settings.blocklist.indexOf(value) < 0) {
+      this.store.settings.blocklist = this.store.settings.blocklist.concat([value]);
+      this.store.persistSettings();
+    }
     this.blockInput = '';
     this.petShowToast(`已拦截 ${value}`);
+  }
+
+  removeBlockedItem(item: string): void {
+    this.store.settings.blocklist = this.store.settings.blocklist.filter((entry: string): boolean => entry !== item);
+    this.store.persistSettings();
+    this.petShowToast(`已移出黑名单：${item}`);
+  }
+
+  handleToggleNotifications(next: boolean): void {
+    this.store.settings.desktopNotifications = next;
+    this.store.persistSettings();
+    if (next) {
+      const ctx = this.store.getAbilityContext();
+      if (ctx !== null) {
+        LinenNotificationService.requestEnable(ctx).then((granted: boolean) => {
+          this.petShowToast(granted ? '已开启新邮件系统通知' : '请在系统设置中允许素笺发送通知');
+        });
+      }
+    }
+  }
+
+  handleClearCache(): void {
+    this.store.clearCacheNative().then((summary: string) => {
+      this.petShowToast(`缓存已清理 · ${summary}`);
+    }).catch((err: Object) => {
+      this.petShowToast(extractErrorMessage(err, '清理缓存失败'));
+    });
   }
 
   syncFreqLabel(value: string): string {
@@ -245,18 +276,16 @@ export struct SystemSettingsView {
         .padding({ left: 8, right: 9, top: 4, bottom: 4 })
         .borderRadius(10)
         .backgroundColor(LinenColors.surfaceLow)
-        .onClick(() => this.petShowToast(`「${rule.ruleName}」已应用到现有邮件`))
+        .onClick(() => this.runRuleNow(rule))
 
         Blank()
-        LinenIcon({ iconName: 'pencil', iconSize: 16, iconColor: LinenColors.onSurfaceVariant })
-          .onClick(() => this.petShowToast('编辑规则 · 阶段二接入表单'))
         LinenIcon({ iconName: 'trash', iconSize: 16, iconColor: LinenColors.onSurfaceVariant })
           .onClick(() => this.removeRule(rule.id))
         Row() {
           this.switchTrack(rule.enabled)
         }
         .onClick(() => {
-          rule.enabled = !rule.enabled;
+          this.store.toggleFilter(rule.id);
         })
       }
       .width('100%')
@@ -340,10 +369,11 @@ export struct SystemSettingsView {
 
       Row({ space: 10 }) {
         Blank()
-        LinenIcon({ iconName: 'pencil', iconSize: 15, iconColor: LinenColors.onSurfaceVariant })
-          .onClick(() => this.petShowToast('编辑模型 · 阶段二接入表单'))
         LinenIcon({ iconName: 'trash', iconSize: 15, iconColor: LinenColors.onSurfaceVariant })
-          .onClick(() => this.petShowToast('删除模型 · 阶段二接入表单'))
+          .onClick(() => {
+            this.store.deleteLlmProfile(profile.id);
+            this.petShowToast(`已移除模型 ${profile.profileName}`);
+          })
       }
       .width('100%')
     }
@@ -396,7 +426,7 @@ export struct SystemSettingsView {
               this.chipButton(`自动过滤规则 (${this.store.filters.length})`, this.filterTab === 'rules', () => {
                 this.filterTab = 'rules';
               })
-              this.chipButton(`发件人黑名单 (${this.blockedItems.length})`, this.filterTab === 'blocklist', () => {
+              this.chipButton(`发件人黑名单 (${this.store.settings.blocklist.length})`, this.filterTab === 'blocklist', () => {
                 this.filterTab = 'blocklist';
               })
             }
@@ -408,7 +438,7 @@ export struct SystemSettingsView {
               }, (rule: FilterRuleItem): string => rule.id)
             } else {
               Flex({ wrap: FlexWrap.Wrap }) {
-                ForEach(this.blockedItems, (item: string) => {
+                ForEach(this.store.settings.blocklist, (item: string) => {
                   Row({ space: 4 }) {
                     Text(item)
                       .fontSize(11)
@@ -419,15 +449,7 @@ export struct SystemSettingsView {
                   .borderRadius(11)
                   .backgroundColor(LinenColors.surfaceLow)
                   .margin({ right: 6, bottom: 6 })
-                  .onClick(() => {
-                    const rest: string[] = [];
-                    for (let i = 0; i < this.blockedItems.length; i++) {
-                      if (this.blockedItems[i] !== item) {
-                        rest.push(this.blockedItems[i]);
-                      }
-                    }
-                    this.blockedItems = rest;
-                  })
+                  .onClick(() => this.removeBlockedItem(item))
                 }, (item: string): string => item)
               }
               .width('100%')
@@ -497,15 +519,19 @@ export struct SystemSettingsView {
               Flex({ wrap: FlexWrap.Wrap }) {
                 this.chipButton('自动识别', this.store.settings.translationTargetLang === 'auto', () => {
                   this.store.settings.translationTargetLang = 'auto';
+                  this.store.persistSettings();
                 })
                 this.chipButton('简体中文', this.store.settings.translationTargetLang === 'zh', () => {
                   this.store.settings.translationTargetLang = 'zh';
+                  this.store.persistSettings();
                 })
                 this.chipButton('English', this.store.settings.translationTargetLang === 'en', () => {
                   this.store.settings.translationTargetLang = 'en';
+                  this.store.persistSettings();
                 })
                 this.chipButton('日本語', this.store.settings.translationTargetLang === 'ja', () => {
                   this.store.settings.translationTargetLang = 'ja';
+                  this.store.persistSettings();
                 })
               }
               .width('100%')
@@ -537,12 +563,15 @@ export struct SystemSettingsView {
             this.toggleRow('会话串阅读模式', '将同一回复往来的收件与已发送邮件归并为对话时间线，可随时切换回单封列表',
               this.store.profile.conversationThreading, (next: boolean) => {
                 this.store.profile.conversationThreading = next;
+                this.store.persistProfile();
               })
 
             Divider().strokeWidth(0.5).color(LinenColors.outlineVariant).opacity(0.6)
 
-            this.toggleRow('发信后允许 5 秒撤回', '点击发送后预留 5 秒取消窗口，关闭后将立即发出', true,
-              (next: boolean) => {
+            this.toggleRow('发信后允许 5 秒撤回', '点击发送后预留 5 秒取消窗口，关闭后将立即发出',
+              this.store.profile.undoSeconds > 0, (next: boolean) => {
+                this.store.profile.undoSeconds = next ? 5 : 0;
+                this.store.persistProfile();
                 this.petShowToast(next ? '已开启 5 秒撤回' : '已关闭 5 秒撤回');
               })
 
@@ -561,6 +590,7 @@ export struct SystemSettingsView {
                 ForEach(['实时推送', '每 5 分钟', '每 15 分钟', '手动'], (option: string) => {
                   this.chipButton(this.syncFreqLabel(option), this.store.settings.syncFrequency === option, () => {
                     this.store.settings.syncFrequency = option;
+                    this.store.persistSettings();
                     this.petShowToast(`同步频率已切换为「${this.syncFreqLabel(option)}」`);
                   })
                 }, (option: string): string => option)
@@ -572,9 +602,9 @@ export struct SystemSettingsView {
 
             Divider().strokeWidth(0.5).color(LinenColors.outlineVariant).opacity(0.6)
 
-            this.toggleRow('新邮件系统通知', '收到未读新邮件时通过手机系统通知栏提醒，可在下方开启夜间免打扰',
+            this.toggleRow('新邮件系统通知', '收到未读新邮件时通过鸿蒙系统通知栏提醒，可在下方开启夜间免打扰',
               this.store.settings.desktopNotifications, (next: boolean) => {
-                this.store.settings.desktopNotifications = next;
+                this.handleToggleNotifications(next);
               })
 
             Row({ space: 10 }) {
@@ -604,6 +634,8 @@ export struct SystemSettingsView {
             .backgroundColor(LinenColors.surfaceLow)
             .onClick(() => {
               this.store.settings.quietNightMode = !this.store.settings.quietNightMode;
+              this.store.persistProfile();
+              this.store.persistSettings();
             })
 
             Divider().strokeWidth(0.5).color(LinenColors.outlineVariant).opacity(0.6)
@@ -627,10 +659,7 @@ export struct SystemSettingsView {
                 .padding({ left: 10, right: 10, top: 6, bottom: 6 })
                 .borderRadius(11)
                 .backgroundColor(LinenColors.surfaceLow)
-                .onClick(() => {
-                  this.store.clearCache();
-                  this.petShowToast('本地缓存已清理');
-                })
+                .onClick(() => this.handleClearCache())
             }
             .width('100%')
           }
@@ -659,9 +688,9 @@ export struct SystemSettingsView {
             }
             .width('100%')
 
-            this.cardDescription('素笺 LinenMail · 本地优先的极简邮件客户端。所有新版 APK 下载后均会强制校验 SHA-256 完整性，支持应用内直接拉起系统安装。')
+            this.cardDescription('素笺 LinenMail · HarmonyOS NEXT 原生鸿蒙版。共享纯 Rust 加密与 IMAP/SMTP 内核，支持通过系统文件选择器导出与恢复跨端互通的 .linenbackup 加密配置备份。')
 
-            Text(this.checking ? '正在检查...' : '立即检查更新')
+            Text(this.checking ? '正在检查...' : '检查当前内核状态')
               .fontSize(12)
               .fontColor(LinenColors.onPrimary)
               .textAlign(TextAlign.Center)
@@ -670,20 +699,17 @@ export struct SystemSettingsView {
               .borderRadius(12)
               .backgroundColor(LinenColors.primary)
               .onClick(() => {
-                if (this.checking) {
-                  return;
-                }
-                this.checking = true;
-                setTimeout(() => {
-                  this.checking = false;
-                  this.checkedOnce = true;
-                }, 900);
+                this.checkedOnce = true;
+                this.petShowToast(this.store.nativeReady
+                  ? `Rust 原生引擎 v${this.store.engineVersion} 运行正常`
+                  : '当前为示例预览模式');
               })
 
             this.toggleRow('自动静默检查更新',
-              '启动 8 秒后检查，并在后台每 2 小时及重新回到应用时（距上次超过 30 分钟）静默检查新版本',
+              '启动后定期检查新版本发布状态',
               this.store.settings.autoCheckUpdates, (next: boolean) => {
                 this.store.settings.autoCheckUpdates = next;
+                this.store.persistSettings();
               })
 
             Column({ space: 6 }) {
@@ -691,7 +717,7 @@ export struct SystemSettingsView {
                 .fontSize(13.5)
                 .fontWeight(FontWeight.Medium)
                 .fontColor(LinenColors.onSurface)
-              Text('支持自建镜像目录、GitHub 反向代理前缀或含 {url} 占位符的代理模板；优先经镜像拉取并校验 SHA-256，失败自动回退 GitHub 官方源。')
+              Text('支持自建镜像目录、GitHub 反向代理前缀或含 {url} 占位符的代理模板；保存后同步持久化到本地配置中。')
                 .fontSize(11)
                 .lineHeight(16)
                 .fontColor(LinenColors.onSurfaceVariant)
@@ -714,7 +740,11 @@ export struct SystemSettingsView {
                   .padding({ left: 10, right: 10, top: 6, bottom: 6 })
                   .borderRadius(11)
                   .backgroundColor(LinenColors.surfaceLow)
-                  .onClick(() => this.petShowToast(this.mirrorUrl.length > 0 ? '镜像加速地址已保存' : '已恢复直连 GitHub 官方源'))
+                  .onClick(() => {
+                    this.store.settings.updateMirrorUrl = this.mirrorUrl.trim();
+                    this.store.persistSettings();
+                    this.petShowToast(this.mirrorUrl.trim().length > 0 ? '镜像加速地址已保存' : '已恢复直连 GitHub 官方源');
+                  })
               }
               .width('100%')
             }

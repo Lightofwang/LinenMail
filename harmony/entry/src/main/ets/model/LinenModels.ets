@@ -1,14 +1,31 @@
 export class MailAttachment {
+  id: string = '';
   name: string = '';
   sizeText: string = '';
+  sizeBytes: number = 0;
   mimeType: string = 'application/octet-stream';
   cached: boolean = false;
+  localPath: string = '';
+  contentBase64: string = '';
 
-  constructor(name: string, sizeText: string, mimeType?: string, cached?: boolean) {
+  constructor(
+    name: string,
+    sizeText: string,
+    mimeType?: string,
+    cached?: boolean,
+    id?: string,
+    sizeBytes?: number,
+    localPath?: string,
+    contentBase64?: string
+  ) {
     this.name = name;
     this.sizeText = sizeText;
     this.mimeType = mimeType ?? 'application/octet-stream';
     this.cached = cached ?? false;
+    this.id = id ?? '';
+    this.sizeBytes = sizeBytes ?? 0;
+    this.localPath = localPath ?? '';
+    this.contentBase64 = contentBase64 ?? '';
   }
 
   get isImage(): boolean {
@@ -26,15 +43,22 @@ export interface EmailSeed {
   preview: string;
   timeLabel: string;
   fullTime: string;
+  timestampMs?: number;
   unread?: boolean;
   starred?: boolean;
+  archived?: boolean;
   folder?: string;
   tag?: string;
   attachment?: MailAttachment | null;
+  attachments?: MailAttachment[];
   paragraphs: string[];
+  bodyHtml?: string;
   signoff: string;
   to?: string;
   cc?: string;
+  messageId?: string;
+  inReplyTo?: string;
+  references?: string[];
 }
 
 @ObservedV2
@@ -48,15 +72,22 @@ export class EmailItem {
   preview: string = '';
   timeLabel: string = '';
   fullTime: string = '';
+  timestampMs: number = 0;
   @Trace unread: boolean = false;
   @Trace starred: boolean = false;
+  @Trace archived: boolean = false;
   @Trace folder: string = 'inbox';
   @Trace tag: string = '';
   attachment: MailAttachment | null = null;
+  attachments: MailAttachment[] = [];
   paragraphs: string[] = [];
+  @Trace bodyHtml: string = '';
   signoff: string = '';
   to: string = '';
   cc: string = '';
+  messageId: string = '';
+  inReplyTo: string = '';
+  references: string[] = [];
 
   constructor(seed: EmailSeed) {
     this.id = seed.id;
@@ -68,15 +99,22 @@ export class EmailItem {
     this.preview = seed.preview;
     this.timeLabel = seed.timeLabel;
     this.fullTime = seed.fullTime;
+    this.timestampMs = seed.timestampMs ?? 0;
     this.unread = seed.unread ?? false;
     this.starred = seed.starred ?? false;
+    this.archived = seed.archived ?? false;
     this.folder = seed.folder ?? 'inbox';
     this.tag = seed.tag ?? '';
-    this.attachment = seed.attachment ?? null;
+    this.attachments = seed.attachments ?? (seed.attachment !== undefined && seed.attachment !== null ? [seed.attachment] : []);
+    this.attachment = seed.attachment ?? (this.attachments.length > 0 ? this.attachments[0] : null);
     this.paragraphs = seed.paragraphs;
+    this.bodyHtml = seed.bodyHtml ?? '';
     this.signoff = seed.signoff;
     this.to = seed.to ?? '';
     this.cc = seed.cc ?? '';
+    this.messageId = seed.messageId ?? '';
+    this.inReplyTo = seed.inReplyTo ?? '';
+    this.references = seed.references ?? [];
   }
 
   get domain(): string {
@@ -86,6 +124,13 @@ export class EmailItem {
 
   get bodyText(): string {
     return this.paragraphs.join('\n');
+  }
+
+  get allAttachments(): MailAttachment[] {
+    if (this.attachments.length > 0) {
+      return this.attachments;
+    }
+    return this.attachment !== null ? [this.attachment] : [];
   }
 }
 
@@ -173,6 +218,8 @@ export interface AccountSeed {
   imapPort: number;
   smtpHost: string;
   smtpPort: number;
+  hasCredentials?: boolean;
+  lastSyncAt?: string;
 }
 
 @ObservedV2
@@ -187,7 +234,8 @@ export class AccountItem {
   imapPort: number = 993;
   smtpHost: string = '';
   smtpPort: number = 465;
-  lastSyncAt: string = '刚刚';
+  hasCredentials: boolean = false;
+  @Trace lastSyncAt: string = '尚未同步';
 
   constructor(seed: AccountSeed) {
     this.id = seed.id;
@@ -200,6 +248,8 @@ export class AccountItem {
     this.imapPort = seed.imapPort;
     this.smtpHost = seed.smtpHost;
     this.smtpPort = seed.smtpPort;
+    this.hasCredentials = seed.hasCredentials ?? false;
+    this.lastSyncAt = seed.lastSyncAt ?? '刚刚';
   }
 
   get compactLabel(): string {
@@ -262,6 +312,8 @@ export interface LlmProfileSeed {
   active?: boolean;
   enableTranslate?: boolean;
   enablePolish?: boolean;
+  hasApiKey?: boolean;
+  temperature?: number;
 }
 
 @ObservedV2
@@ -275,6 +327,7 @@ export class LlmProfileItem {
   enableTranslate: boolean = true;
   enablePolish: boolean = true;
   hasApiKey: boolean = true;
+  temperature: number = 0.3;
 
   constructor(seed: LlmProfileSeed) {
     this.id = seed.id;
@@ -285,6 +338,8 @@ export class LlmProfileItem {
     this.active = seed.active ?? false;
     this.enableTranslate = seed.enableTranslate ?? true;
     this.enablePolish = seed.enablePolish ?? true;
+    this.hasApiKey = seed.hasApiKey ?? true;
+    this.temperature = seed.temperature ?? 0.3;
   }
 }
 
@@ -350,22 +405,33 @@ export class UserProfileModel {
   @Trace initial: string = '周';
   @Trace primaryEmail: string = 'zhou@linenmail.cn';
   @Trace signature: string = '祝好，\n周明远 · 产品设计负责人\nAtelier Studio';
+  @Trace undoSeconds: number = 5;
   @Trace minimalReading: boolean = true;
+  @Trace enableShortcuts: boolean = true;
   @Trace conversationThreading: boolean = true;
 }
 
 @ObservedV2
 export class SystemSettingsModel {
+  @Trace vacationResponder: boolean = false;
+  @Trace autoForward: boolean = false;
+  @Trace minimizeToTray: boolean = true;
   @Trace desktopNotifications: boolean = true;
   @Trace quietNightMode: boolean = false;
   @Trace syncFrequency: string = '实时推送';
   @Trace defaultNotifyColor: string = 'terracotta';
   @Trace defaultNotifyStyle: string = 'letterpress';
+  @Trace blocklist: string[] = ['promo@linenmail.cn'];
   @Trace blocklistCount: number = 1;
+  @Trace cacheBytes: number = 0;
+  @Trace dbSizeBytes: number = 0;
   @Trace cacheText: string = '已缓存 18 个附件（14.6 MB） · SQLite 数据库 4.2 MB';
   @Trace cacheBytesText: string = '18.8 MB';
+  @Trace translationEngine: string = 'ai';
   @Trace translationTargetLang: string = 'auto';
   @Trace autoCheckUpdates: boolean = true;
+  @Trace skippedUpdateVersion: string = '';
+  @Trace updateMirrorUrl: string = '';
   @Trace appVersion: string = '1.0.0';
 }
 

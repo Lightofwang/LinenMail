@@ -1,4 +1,4 @@
-﻿import { LinenColors } from '../theme/LinenTheme';
+import { LinenColors } from '../theme/LinenTheme';
 import { LinenIcon } from '../common/LinenIcon';
 import {
   LinenAvatar,
@@ -10,6 +10,8 @@ import {
 } from '../common/LinenWidgets';
 import { AccountItem, EmailItem } from '../model/LinenModels';
 import { FolderSummary, LinenStore } from '../store/LinenStore';
+import { ImapFolderItemDto } from '../service/LinenNativeDtos';
+import { extractErrorMessage } from '../service/LinenNativeBridge';
 
 @ComponentV2
 struct EmailListRow {
@@ -109,6 +111,8 @@ export struct InboxView {
   @Local sheetMode: string = 'account';
   @Local sheetEmailId: string = '';
   @Local pendingEmail: EmailItem | null = null;
+  @Local newFolderName: string = '';
+  @Local creatingFolder: boolean = false;
 
   @Event onOpenEmail: (emailId: string) => void = () => {
   };
@@ -177,6 +181,55 @@ export struct InboxView {
   openAccountSheet(): void {
     this.sheetMode = 'account';
     this.sheetOpen = true;
+  }
+
+  openNewFolderSheet(): void {
+    this.newFolderName = '';
+    this.sheetMode = 'newFolder';
+    this.sheetOpen = true;
+  }
+
+  runSync(): void {
+    this.store.syncAllNative(false).then((msg: string) => {
+      if (msg.length > 0) {
+        this.petShowToast(msg);
+      }
+    }).catch((err: Object) => {
+      this.petShowToast(extractErrorMessage(err, '同步邮件失败'));
+    });
+  }
+
+  runRefreshFolders(): void {
+    this.store.refreshFoldersNative().then((msg: string) => {
+      this.petShowToast(msg);
+    }).catch((err: Object) => {
+      this.petShowToast(extractErrorMessage(err, '刷新文件夹失败'));
+    });
+  }
+
+  runCreateFolder(): void {
+    if (this.creatingFolder) {
+      return;
+    }
+    const trimmed: string = this.newFolderName.trim();
+    if (trimmed.length === 0) {
+      this.petShowToast('请输入文件夹名称');
+      return;
+    }
+    this.creatingFolder = true;
+    this.store.createImapFolderNative(trimmed).then((msg: string) => {
+      this.creatingFolder = false;
+      this.newFolderName = '';
+      this.sheetOpen = false;
+      this.petShowToast(msg);
+    }).catch((err: Object) => {
+      this.creatingFolder = false;
+      this.petShowToast(extractErrorMessage(err, '新建文件夹失败'));
+    });
+  }
+
+  get customImapFolders(): ImapFolderItemDto[] {
+    return this.store.imapFolders.filter((folder: ImapFolderItemDto): boolean => folder.kind === 'custom');
   }
 
   @Builder
@@ -413,6 +466,41 @@ export struct InboxView {
         })
       }, (folderKey: string): string => folderKey)
 
+      if (this.customImapFolders.length > 0) {
+        Text('自定义云端文件夹')
+          .fontSize(11.5)
+          .fontColor(LinenColors.onSurfaceVariant)
+          .width('100%')
+          .padding({ top: 6, bottom: 2 })
+
+        ForEach(this.customImapFolders, (folderItem: ImapFolderItemDto) => {
+          Row({ space: 10 }) {
+            LinenIcon({ iconName: 'folder', iconSize: 18, iconColor: LinenColors.onSurfaceVariant })
+            Text(folderItem.displayName)
+              .fontSize(13.5)
+              .fontColor(LinenColors.onSurface)
+              .layoutWeight(1)
+            if (folderItem.emailCount > 0) {
+              Text(`${folderItem.emailCount}`)
+                .fontSize(11.5)
+                .fontColor(LinenColors.onSurfaceVariant)
+            }
+            if (this.store.activeFolder === folderItem.folderKey) {
+              LinenIcon({ iconName: 'check', iconSize: 17, iconColor: LinenColors.primary })
+            }
+          }
+          .width('100%')
+          .height(40)
+          .padding({ left: 8, right: 8 })
+          .borderRadius(12)
+          .backgroundColor(LinenColors.surfaceLowest)
+          .onClick(() => {
+            this.store.setFolder(folderItem.folderKey);
+            this.sheetOpen = false;
+          })
+        }, (folderItem: ImapFolderItemDto): string => folderItem.id)
+      }
+
       Row({ space: 6 }) {
         LinenIcon({ iconName: 'draft', iconSize: 17, iconColor: LinenColors.primary })
         Text(`草稿箱（${this.store.drafts.length}）`)
@@ -431,6 +519,56 @@ export struct InboxView {
         this.sheetOpen = false;
         this.onOpenDrafts();
       })
+    }
+    .width('100%')
+    .padding({ left: 14, right: 14, top: 10, bottom: 26 })
+  }
+
+  @Builder
+  newFolderSheetContent() {
+    Column({ space: 10 }) {
+      Text('新建 IMAP 文件夹')
+        .fontSize(15)
+        .fontWeight(FontWeight.Bold)
+        .fontColor(LinenColors.onSurface)
+        .width('100%')
+
+      TextInput({ text: this.newFolderName, placeholder: '输入文件夹名称，如：项目归档' })
+        .fontSize(13.5)
+        .height(42)
+        .borderRadius(12)
+        .backgroundColor(LinenColors.surfaceLow)
+        .padding({ left: 12, right: 12 })
+        .width('100%')
+        .onChange((value: string) => {
+          this.newFolderName = value;
+        })
+
+      Row({ space: 8 }) {
+        Text('取消')
+          .fontSize(13)
+          .fontColor(LinenColors.onSurfaceVariant)
+          .textAlign(TextAlign.Center)
+          .layoutWeight(1)
+          .height(40)
+          .borderRadius(20)
+          .backgroundColor(LinenColors.surfaceLow)
+          .onClick(() => {
+            this.sheetOpen = false;
+          })
+
+        Text(this.creatingFolder ? '创建中...' : '创建文件夹')
+          .fontSize(13)
+          .fontWeight(FontWeight.Medium)
+          .fontColor(LinenColors.onPrimary)
+          .textAlign(TextAlign.Center)
+          .layoutWeight(1)
+          .height(40)
+          .borderRadius(20)
+          .backgroundColor(LinenColors.primary)
+          .onClick(() => this.runCreateFolder())
+      }
+      .width('100%')
     }
     .width('100%')
     .padding({ left: 14, right: 14, top: 10, bottom: 26 })
@@ -512,13 +650,7 @@ export struct InboxView {
             buttonSize: 36,
             buttonIconSize: 21,
             buttonColor: this.store.syncing ? LinenColors.primary : LinenColors.onSurfaceVariant,
-            onButtonTap: () => {
-              this.store.beginSync();
-              setTimeout(() => {
-                this.store.finishSync();
-                this.petShowToast('同步完成 · 本地已是最新');
-              }, 900);
-            }
+            onButtonTap: () => this.runSync()
           })
           Row({ space: 6 }) {
             LinenIcon({ iconName: 'compose', iconSize: 18, iconColor: LinenColors.onPrimary })
@@ -618,22 +750,14 @@ export struct InboxView {
           buttonIcon: 'folderPlus',
           buttonSize: 32,
           buttonIconSize: 18,
-          onButtonTap: () => {
-            this.petShowToast('新建文件夹将在阶段二接入 IMAP 服务');
-          }
+          onButtonTap: () => this.openNewFolderSheet()
         })
         LinenIconButton({
           buttonIcon: 'sync',
           buttonSize: 32,
           buttonIconSize: 18,
           buttonColor: this.store.syncing ? LinenColors.primary : LinenColors.onSurfaceVariant,
-          onButtonTap: () => {
-            this.store.beginSync();
-            setTimeout(() => {
-              this.store.finishSync();
-              this.petShowToast('文件夹已刷新');
-            }, 700);
-          }
+          onButtonTap: () => this.runRefreshFolders()
         })
       }
       .width('100%')
@@ -779,6 +903,8 @@ export struct InboxView {
               this.accountSheetContent()
             } else if (this.sheetMode === 'folder') {
               this.folderSheetContent()
+            } else if (this.sheetMode === 'newFolder') {
+              this.newFolderSheetContent()
             } else {
               this.actionSheetContent()
             }

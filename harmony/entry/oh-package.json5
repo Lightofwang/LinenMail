@@ -5,6 +5,8 @@
   "main": "",
   "author": "",
   "license": "",
-  "dependencies": {}
+  "dependencies": {
+    "liblinenmail_ohos.so": "file:./src/main/cpp/types/liblinenmail_ohos"
+  }
 }
 

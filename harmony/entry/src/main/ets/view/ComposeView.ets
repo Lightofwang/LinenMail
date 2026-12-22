@@ -3,6 +3,8 @@ import { LinenIcon } from '../common/LinenIcon';
 import { LinenIconButton } from '../common/LinenWidgets';
 import { AccountItem, MailAttachment } from '../model/LinenModels';
 import { LinenStore } from '../store/LinenStore';
+import { LinenFileService, PickedBinaryFile } from '../service/LinenFileService';
+import { extractErrorMessage } from '../service/LinenNativeBridge';
 
 @ComponentV2
 export struct ComposeView {
@@ -15,8 +17,13 @@ export struct ComposeView {
   @Local showCc: boolean = false;
   @Local attachmentName: string = '';
   @Local attachmentSize: string = '';
+  @Local attachmentMime: string = 'application/octet-stream';
+  @Local attachmentBytes: number = 0;
+  @Local attachmentBase64: string = '';
   @Local draftId: string = '';
+  @Local inReplyToId: string = '';
   @Local polishing: boolean = false;
+  @Local sending: boolean = false;
 
   @Event onClose: () => void = () => {
   };
@@ -29,9 +36,13 @@ export struct ComposeView {
     this.bodyText = prefill.body.length > 0 ? prefill.body : `\n\n${this.store.profile.signature}`;
     this.showCc = prefill.cc.length > 0;
     this.draftId = prefill.draftId;
+    this.inReplyToId = prefill.inReplyToId;
     if (prefill.attachment !== null) {
       this.attachmentName = prefill.attachment.name;
       this.attachmentSize = prefill.attachment.sizeText;
+      this.attachmentMime = prefill.attachment.mimeType;
+      this.attachmentBytes = prefill.attachment.sizeBytes;
+      this.attachmentBase64 = prefill.attachment.contentBase64;
     }
   }
 
@@ -66,26 +77,74 @@ export struct ComposeView {
     this.recipients = this.recipients.filter((item: string): boolean => item !== address);
   }
 
+  buildCurrentAttachment(): MailAttachment | null {
+    if (this.attachmentName.length === 0) {
+      return null;
+    }
+    return new MailAttachment(
+      this.attachmentName,
+      this.attachmentSize,
+      this.attachmentMime,
+      false,
+      '',
+      this.attachmentBytes,
+      '',
+      this.attachmentBase64
+    );
+  }
+
+  handlePickAttachment(): void {
+    const ctx = this.store.getAbilityContext();
+    if (ctx === null) {
+      this.petShowToast('当前预览环境不支持系统文件选择器');
+      return;
+    }
+    LinenFileService.pickBinaryAttachment(ctx).then((picked: PickedBinaryFile | null) => {
+      if (picked === null) {
+        return;
+      }
+      this.attachmentName = picked.fileName;
+      this.attachmentSize = picked.sizeText;
+      this.attachmentMime = picked.mimeType;
+      this.attachmentBytes = picked.sizeBytes;
+      this.attachmentBase64 = picked.base64;
+      this.petShowToast(`已添加附件：${picked.fileName}`);
+    }).catch((err: Object) => {
+      this.petShowToast(extractErrorMessage(err, '读取附件失败'));
+    });
+  }
+
   handleSend(): void {
+    if (this.sending) {
+      return;
+    }
     if (!this.canSend) {
       this.petShowToast('请至少填写一位收件人');
       return;
     }
     this.addRecipient();
-    this.store.sendEmail(
+    this.sending = true;
+    const attachment: MailAttachment | null = this.buildCurrentAttachment();
+    const replyRef: string | undefined = this.inReplyToId.length > 0 ? this.inReplyToId : undefined;
+
+    this.store.sendEmailNative(
       this.recipients,
       this.ccText,
       this.subjectText,
       this.bodyText,
-      this.attachmentName.length > 0
-        ? new MailAttachment(this.attachmentName, this.attachmentSize, 'application/pdf', false)
-        : null
-    );
-    if (this.draftId.length > 0) {
-      this.store.deleteDraft(this.draftId);
-    }
-    this.petShowToast('邮件已发送（阶段一为本地写入已发送箱）');
-    this.onClose();
+      attachment,
+      replyRef
+    ).then((msg: string) => {
+      this.sending = false;
+      if (this.draftId.length > 0) {
+        this.store.deleteDraft(this.draftId);
+      }
+      this.petShowToast(msg);
+      this.onClose();
+    }).catch((err: Object) => {
+      this.sending = false;
+      this.petShowToast(extractErrorMessage(err, '发送邮件失败'));
+    });
   }
 
   handleSaveDraft(): void {
@@ -94,11 +153,11 @@ export struct ComposeView {
       this.ccText,
       this.subjectText,
       this.bodyText,
-      this.attachmentName.length > 0 ? new MailAttachment(this.attachmentName, this.attachmentSize, 'application/pdf', false) : null,
+      this.buildCurrentAttachment(),
       this.draftId
     );
     this.draftId = draft.id;
-    this.petShowToast('草稿已保存');
+    this.petShowToast('草稿已保存到本地');
     this.onClose();
   }
 
@@ -111,11 +170,16 @@ export struct ComposeView {
       return;
     }
     this.polishing = true;
-    setTimeout(() => {
+    this.store.polishDraftNative(this.bodyText).then((polished: string) => {
       this.polishing = false;
-      this.bodyText = `${this.bodyText}\n\n（此段为 AI 润色示例文本：正式版本将由已启用的大模型在不改变原意的前提下优化措辞与语气。）`;
-      this.petShowToast('AI 润色完成（示例）');
-    }, 900);
+      if (polished.trim().length > 0) {
+        this.bodyText = polished.trim();
+        this.petShowToast('AI 润色完成');
+      }
+    }).catch((err: Object) => {
+      this.polishing = false;
+      this.petShowToast(extractErrorMessage(err, 'AI 润色失败'));
+    });
   }
 
   @Builder
@@ -143,7 +207,7 @@ export struct ComposeView {
 
       Row({ space: 4 }) {
         LinenIcon({ iconName: 'send', iconSize: 15, iconColor: LinenColors.onPrimary })
-        Text('发送')
+        Text(this.sending ? '发送中...' : '发送')
           .fontSize(13.5)
           .fontWeight(FontWeight.Medium)
           .fontColor(LinenColors.onPrimary)
@@ -151,7 +215,7 @@ export struct ComposeView {
       .height(34)
       .padding({ left: 12, right: 14 })
       .borderRadius(17)
-      .backgroundColor(this.canSend ? LinenColors.primary : LinenColors.outline)
+      .backgroundColor(this.canSend && !this.sending ? LinenColors.primary : LinenColors.outline)
       .onClick(() => this.handleSend())
     }
     .width('100%')
@@ -319,6 +383,8 @@ export struct ComposeView {
                 onButtonTap: () => {
                   this.attachmentName = '';
                   this.attachmentSize = '';
+                  this.attachmentBytes = 0;
+                  this.attachmentBase64 = '';
                 }
               })
             }
@@ -334,17 +400,13 @@ export struct ComposeView {
               buttonIcon: 'paperclip',
               buttonSize: 36,
               buttonIconSize: 19,
-              onButtonTap: () => {
-                this.attachmentName = 'Linen_Attachment_Sample.pdf';
-                this.attachmentSize = '640 KB';
-                this.petShowToast('已添加示例附件（阶段二接入系统文件选择器）');
-              }
+              onButtonTap: () => this.handlePickAttachment()
             })
             LinenIconButton({
               buttonIcon: 'image',
               buttonSize: 36,
               buttonIconSize: 19,
-              onButtonTap: () => this.petShowToast('内嵌图片将在阶段二支持')
+              onButtonTap: () => this.handlePickAttachment()
             })
             LinenIconButton({
               buttonIcon: 'sparkle',

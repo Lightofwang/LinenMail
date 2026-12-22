@@ -1,8 +1,18 @@
-﻿import { LinenColors } from '../theme/LinenTheme';
+import { LinenColors } from '../theme/LinenTheme';
 import { LinenIcon } from '../common/LinenIcon';
 import { LinenAvatar } from '../common/LinenWidgets';
 import { AccountItem } from '../model/LinenModels';
 import { LinenStore } from '../store/LinenStore';
+import { LinenFileService, PickedTextFile } from '../service/LinenFileService';
+import { extractErrorMessage } from '../service/LinenNativeBridge';
+import {
+  BackupEnvelopeMetaDto,
+  BackupExportResultDto,
+  BackupImportSummaryDto,
+  CardDavConfigInputDto,
+  CardDavConfigStateDto,
+  ContactSyncResultDto
+} from '../service/LinenNativeDtos';
 
 @ComponentV2
 export struct AccountView {
@@ -18,8 +28,26 @@ export struct AccountView {
   @Local activeNav: string = 'accounts';
   @Local sectionOffsets: number[] = [0, 0, 0, 0];
 
+  // Modal sheet state: '', 'exportBackup', 'importBackup', 'carddav', 'profile'
+  @Local modalMode: string = '';
+  @Local modalBusy: boolean = false;
+  @Local backupPassphrase: string = '';
+  @Local backupPassphraseConfirm: string = '';
+  @Local pendingBackupFileName: string = '';
+  @Local pendingBackupContent: string = '';
+  @Local pendingBackupMeta: string = '';
+  @Local restoreMode: string = 'merge';
+
+  @Local cardDavUrl: string = '';
+  @Local cardDavUsername: string = '';
+  @Local cardDavPassword: string = '';
+  @Local cardDavUseDefault: boolean = true;
+
+  @Local profileNameDraft: string = '';
+
   aboutToAppear(): void {
     this.signatureDraft = this.store.profile.signature;
+    this.profileNameDraft = this.store.profile.displayName;
   }
 
   accountEmail(): string {
@@ -32,7 +60,7 @@ export struct AccountView {
   }
 
   petShowToast(message: string): void {
-    this.getUIContext().getPromptAction().showToast({ message: message, duration: 1600 });
+    this.getUIContext().getPromptAction().showToast({ message: message, duration: 2000 });
   }
 
   jumpTo(index: number): void {
@@ -42,15 +70,210 @@ export struct AccountView {
     this.scroller.scrollTo({ xOffset: 0, yOffset: offset > 8 ? offset - 8 : 0 });
   }
 
+  closeModal(): void {
+    this.modalMode = '';
+    this.modalBusy = false;
+    this.backupPassphrase = '';
+    this.backupPassphraseConfirm = '';
+    this.pendingBackupContent = '';
+    this.pendingBackupFileName = '';
+    this.pendingBackupMeta = '';
+    this.cardDavPassword = '';
+  }
+
   deleteAccount(accountId: string): void {
-    const next: AccountItem[] = [];
-    for (let i = 0; i < this.store.accounts.length; i++) {
-      if (this.store.accounts[i].id !== accountId) {
-        next.push(this.store.accounts[i]);
-      }
+    this.store.deleteAccountNative(accountId).then(() => {
+      this.petShowToast('已移除该邮箱账户');
+    }).catch((err: Object) => {
+      this.petShowToast(extractErrorMessage(err, '移除邮箱账户失败'));
+    });
+  }
+
+  handleImportContacts(): void {
+    if (!this.store.nativeReady) {
+      this.petShowToast('请先编译并加载 liblinenmail_ohos.so 原生内核');
+      return;
     }
-    this.store.accounts = next;
-    this.petShowToast('已移除该邮箱账户');
+    const ctx = this.store.getAbilityContext();
+    if (ctx === null) {
+      this.petShowToast('当前环境不支持系统文件选择器');
+      return;
+    }
+    LinenFileService.pickContactsFile(ctx).then((picked: PickedTextFile | null) => {
+      if (picked === null) {
+        return;
+      }
+      this.store.importContactsTextNative(picked.content, picked.fileName).then((res: ContactSyncResultDto) => {
+        this.petShowToast(res.message.length > 0 ? res.message : `已导入 ${res.importedCount} 位联系人`);
+      }).catch((err: Object) => {
+        this.petShowToast(extractErrorMessage(err, '导入联系人失败'));
+      });
+    }).catch((err: Object) => {
+      this.petShowToast(extractErrorMessage(err, '读取联系人文件失败'));
+    });
+  }
+
+  openCardDavModal(): void {
+    this.cardDavPassword = '';
+    this.modalMode = 'carddav';
+    if (this.store.nativeReady) {
+      this.store.getCardDavConfigNative().then((cfg: CardDavConfigStateDto | null) => {
+        if (cfg !== null) {
+          this.cardDavUrl = cfg.serverUrl;
+          this.cardDavUsername = cfg.username;
+          this.cardDavUseDefault = cfg.useDefaultAccount;
+        }
+      }).catch(() => {
+        // Leave inputs editable even if no prior config exists
+      });
+    }
+  }
+
+  handleSyncCardDav(): void {
+    if (this.modalBusy) {
+      return;
+    }
+    if (!this.store.nativeReady) {
+      this.petShowToast('请先加载 liblinenmail_ohos.so 原生内核');
+      return;
+    }
+    if (this.cardDavUrl.trim().length === 0) {
+      this.petShowToast('请填写 CardDAV 服务器地址');
+      return;
+    }
+    this.modalBusy = true;
+    const input: CardDavConfigInputDto = {
+      serverUrl: this.cardDavUrl.trim(),
+      username: this.cardDavUsername.trim(),
+      password: this.cardDavPassword,
+      useDefaultAccount: this.cardDavUseDefault
+    };
+    this.store.syncCardDavNative(input).then((res: ContactSyncResultDto) => {
+      this.closeModal();
+      this.petShowToast(res.message.length > 0 ? res.message : `已同步 ${res.importedCount} 位联系人`);
+    }).catch((err: Object) => {
+      this.modalBusy = false;
+      this.petShowToast(extractErrorMessage(err, 'CardDAV 同步失败'));
+    });
+  }
+
+  openExportBackupModal(): void {
+    if (!this.store.nativeReady) {
+      this.petShowToast('请先编译并加载 liblinenmail_ohos.so 原生内核');
+      return;
+    }
+    this.backupPassphrase = '';
+    this.backupPassphraseConfirm = '';
+    this.modalMode = 'exportBackup';
+  }
+
+  handleRunExportBackup(): void {
+    if (this.modalBusy) {
+      return;
+    }
+    const pass: string = this.backupPassphrase;
+    if (pass.length < 6) {
+      this.petShowToast('备份加密口令至少需要 6 个字符');
+      return;
+    }
+    if (pass !== this.backupPassphraseConfirm) {
+      this.petShowToast('两次输入的备份口令不一致');
+      return;
+    }
+    const ctx = this.store.getAbilityContext();
+    if (ctx === null) {
+      this.petShowToast('当前环境不支持系统文件保存器');
+      return;
+    }
+    this.modalBusy = true;
+    this.store.exportEncryptedBackupNative(pass).then((result: BackupExportResultDto) => {
+      const content: string = result.content ?? '';
+      if (content.length === 0) {
+        throw new Error('加密备份内容为空');
+      }
+      LinenFileService.saveTextFile(ctx, result.fileName, content).then((savedName: string | null) => {
+        this.closeModal();
+        if (savedName !== null) {
+          this.petShowToast(`已导出加密备份：${savedName}（含 ${result.counts.accountsCount} 个账户）`);
+        } else {
+          this.petShowToast('已取消保存备份文件');
+        }
+      }).catch((err: Object) => {
+        this.modalBusy = false;
+        this.petShowToast(extractErrorMessage(err, '保存备份文件失败'));
+      });
+    }).catch((err: Object) => {
+      this.modalBusy = false;
+      this.petShowToast(extractErrorMessage(err, '生成加密备份失败'));
+    });
+  }
+
+  handlePickAndOpenRestore(): void {
+    if (!this.store.nativeReady) {
+      this.petShowToast('请先编译并加载 liblinenmail_ohos.so 原生内核');
+      return;
+    }
+    const ctx = this.store.getAbilityContext();
+    if (ctx === null) {
+      this.petShowToast('当前环境不支持系统文件选择器');
+      return;
+    }
+    LinenFileService.pickBackupFile(ctx).then((picked: PickedTextFile | null) => {
+      if (picked === null) {
+        return;
+      }
+      this.store.inspectEncryptedBackupNative(picked.content).then((meta: BackupEnvelopeMetaDto) => {
+        this.pendingBackupFileName = picked.fileName;
+        this.pendingBackupContent = picked.content;
+        this.pendingBackupMeta = `备份版本 v${meta.appVersion} · 创建于 ${meta.createdAt}`;
+        this.backupPassphrase = '';
+        this.restoreMode = 'merge';
+        this.modalMode = 'importBackup';
+      }).catch((err: Object) => {
+        this.petShowToast(extractErrorMessage(err, '备份文件格式无效'));
+      });
+    }).catch((err: Object) => {
+      this.petShowToast(extractErrorMessage(err, '读取备份文件失败'));
+    });
+  }
+
+  handleRunImportBackup(): void {
+    if (this.modalBusy) {
+      return;
+    }
+    if (this.backupPassphrase.length < 6) {
+      this.petShowToast('请输入完整的备份解密口令（至少 6 位）');
+      return;
+    }
+    this.modalBusy = true;
+    this.store.importEncryptedBackupNative(
+      this.pendingBackupContent,
+      this.backupPassphrase,
+      this.restoreMode
+    ).then((summary: BackupImportSummaryDto) => {
+      this.closeModal();
+      this.signatureDraft = this.store.profile.signature;
+      this.profileNameDraft = this.store.profile.displayName;
+      this.petShowToast(
+        `恢复完成：${summary.accountsCount} 个邮箱 · ${summary.llmProfilesCount} 个 AI · ${summary.filterRulesCount} 条规则`
+      );
+    }).catch((err: Object) => {
+      this.modalBusy = false;
+      this.petShowToast(extractErrorMessage(err, '解密恢复失败，请核对口令'));
+    });
+  }
+
+  handleSaveProfileModal(): void {
+    const trimmed: string = this.profileNameDraft.trim();
+    if (trimmed.length === 0) {
+      this.petShowToast('显示名称不能为空');
+      return;
+    }
+    this.store.profile.displayName = trimmed;
+    this.store.profile.initial = trimmed.substring(0, 1).toUpperCase();
+    this.store.persistProfile();
+    this.closeModal();
+    this.petShowToast('个人资料已保存');
   }
 
   @Builder
@@ -178,225 +401,486 @@ export struct AccountView {
     .alignItems(HorizontalAlign.Start)
   }
 
-  build() {
+  @Builder
+  modalSheetOverlay() {
     Column() {
-      Row({ space: 8 }) {
-        LinenIcon({ iconName: 'account', iconSize: 20, iconColor: LinenColors.primary })
-        Text('账户与管理')
-          .fontSize(19)
-          .fontWeight(FontWeight.Bold)
-          .fontColor(LinenColors.onSurface)
-          .layoutWeight(1)
-        LinenIcon({ iconName: 'check', iconSize: 15, iconColor: LinenColors.secondary })
-        Text('更改自动生效')
-          .fontSize(11)
-          .fontColor(LinenColors.secondary)
+      Blank()
+        .width('100%')
+        .layoutWeight(1)
+        .backgroundColor('rgba(35,25,20,0.42)')
+        .onClick(() => {
+          if (!this.modalBusy) {
+            this.closeModal();
+          }
+        })
+
+      Column({ space: 10 }) {
+        Row() {
+          Rect({ width: 36, height: 4 })
+            .radius(2)
+            .fill(LinenColors.outlineVariant)
+        }
+        .width('100%')
+        .justifyContent(FlexAlign.Center)
+        .padding({ top: 4, bottom: 2 })
+
+        if (this.modalMode === 'exportBackup') {
+          Text('导出 .linenbackup 加密配置备份')
+            .fontSize(15)
+            .fontWeight(FontWeight.Bold)
+            .fontColor(LinenColors.onSurface)
+            .width('100%')
+          Text('使用 PBKDF2-SHA256 + AES-256-GCM 独立口令二次加密，导出后可通过鸿蒙系统文件选择器安全保存，并与桌面端 / 安卓端互通恢复。')
+            .fontSize(11.5)
+            .lineHeight(17)
+            .fontColor(LinenColors.onSurfaceVariant)
+            .width('100%')
+          TextInput({ text: this.backupPassphrase, placeholder: '设置备份加密口令（至少 6 位）' })
+            .type(InputType.Password)
+            .fontSize(13)
+            .height(42)
+            .borderRadius(12)
+            .backgroundColor(LinenColors.surfaceLow)
+            .padding({ left: 12, right: 12 })
+            .width('100%')
+            .onChange((v: string) => {
+              this.backupPassphrase = v;
+            })
+          TextInput({ text: this.backupPassphraseConfirm, placeholder: '再次输入备份加密口令' })
+            .type(InputType.Password)
+            .fontSize(13)
+            .height(42)
+            .borderRadius(12)
+            .backgroundColor(LinenColors.surfaceLow)
+            .padding({ left: 12, right: 12 })
+            .width('100%')
+            .onChange((v: string) => {
+              this.backupPassphraseConfirm = v;
+            })
+          Row({ space: 8 }) {
+            Text('取消')
+              .fontSize(13)
+              .fontColor(LinenColors.onSurfaceVariant)
+              .textAlign(TextAlign.Center)
+              .layoutWeight(1)
+              .height(40)
+              .borderRadius(20)
+              .backgroundColor(LinenColors.surfaceLow)
+              .onClick(() => this.closeModal())
+            Text(this.modalBusy ? '正在加密导出...' : '加密并另存')
+              .fontSize(13)
+              .fontWeight(FontWeight.Medium)
+              .fontColor(LinenColors.onPrimary)
+              .textAlign(TextAlign.Center)
+              .layoutWeight(1)
+              .height(40)
+              .borderRadius(20)
+              .backgroundColor(LinenColors.primary)
+              .onClick(() => this.handleRunExportBackup())
+          }
+          .width('100%')
+        } else if (this.modalMode === 'importBackup') {
+          Text('从 .linenbackup 恢复配置')
+            .fontSize(15)
+            .fontWeight(FontWeight.Bold)
+            .fontColor(LinenColors.onSurface)
+            .width('100%')
+          Text(`${this.pendingBackupFileName}\n${this.pendingBackupMeta}`)
+            .fontSize(11.5)
+            .lineHeight(17)
+            .fontColor(LinenColors.onSurfaceVariant)
+            .width('100%')
+          TextInput({ text: this.backupPassphrase, placeholder: '输入备份解密口令' })
+            .type(InputType.Password)
+            .fontSize(13)
+            .height(42)
+            .borderRadius(12)
+            .backgroundColor(LinenColors.surfaceLow)
+            .padding({ left: 12, right: 12 })
+            .width('100%')
+            .onChange((v: string) => {
+              this.backupPassphrase = v;
+            })
+          Row({ space: 8 }) {
+            Text('合并恢复（推荐）')
+              .fontSize(12)
+              .fontColor(this.restoreMode === 'merge' ? LinenColors.onPrimary : LinenColors.onSurfaceVariant)
+              .padding({ left: 12, right: 12, top: 7, bottom: 7 })
+              .borderRadius(12)
+              .backgroundColor(this.restoreMode === 'merge' ? LinenColors.primary : LinenColors.surfaceLow)
+              .onClick(() => {
+                this.restoreMode = 'merge';
+              })
+            Text('清空覆盖恢复')
+              .fontSize(12)
+              .fontColor(this.restoreMode === 'replace' ? LinenColors.onPrimary : LinenColors.onSurfaceVariant)
+              .padding({ left: 12, right: 12, top: 7, bottom: 7 })
+              .borderRadius(12)
+              .backgroundColor(this.restoreMode === 'replace' ? LinenColors.error : LinenColors.surfaceLow)
+              .onClick(() => {
+                this.restoreMode = 'replace';
+              })
+          }
+          .width('100%')
+          Row({ space: 8 }) {
+            Text('取消')
+              .fontSize(13)
+              .fontColor(LinenColors.onSurfaceVariant)
+              .textAlign(TextAlign.Center)
+              .layoutWeight(1)
+              .height(40)
+              .borderRadius(20)
+              .backgroundColor(LinenColors.surfaceLow)
+              .onClick(() => this.closeModal())
+            Text(this.modalBusy ? '正在解密恢复...' : '验证并恢复')
+              .fontSize(13)
+              .fontWeight(FontWeight.Medium)
+              .fontColor(LinenColors.onPrimary)
+              .textAlign(TextAlign.Center)
+              .layoutWeight(1)
+              .height(40)
+              .borderRadius(20)
+              .backgroundColor(LinenColors.primary)
+              .onClick(() => this.handleRunImportBackup())
+          }
+          .width('100%')
+        } else if (this.modalMode === 'carddav') {
+          Text('同步 CardDAV 企业通讯录')
+            .fontSize(15)
+            .fontWeight(FontWeight.Bold)
+            .fontColor(LinenColors.onSurface)
+            .width('100%')
+          TextInput({ text: this.cardDavUrl, placeholder: 'CardDAV 服务器地址，如 https://dav.example.com' })
+            .fontSize(12.5)
+            .height(40)
+            .borderRadius(12)
+            .backgroundColor(LinenColors.surfaceLow)
+            .padding({ left: 12, right: 12 })
+            .width('100%')
+            .onChange((v: string) => {
+              this.cardDavUrl = v;
+            })
+          TextInput({ text: this.cardDavUsername, placeholder: '用户名（勾选复用默认账户时可留空）' })
+            .fontSize(12.5)
+            .height(40)
+            .borderRadius(12)
+            .backgroundColor(LinenColors.surfaceLow)
+            .padding({ left: 12, right: 12 })
+            .width('100%')
+            .onChange((v: string) => {
+              this.cardDavUsername = v;
+            })
+          TextInput({ text: this.cardDavPassword, placeholder: '密码 / 授权码（留空则沿用已加密凭据）' })
+            .type(InputType.Password)
+            .fontSize(12.5)
+            .height(40)
+            .borderRadius(12)
+            .backgroundColor(LinenColors.surfaceLow)
+            .padding({ left: 12, right: 12 })
+            .width('100%')
+            .onChange((v: string) => {
+              this.cardDavPassword = v;
+            })
+          Row({ space: 8 }) {
+            Text('取消')
+              .fontSize(13)
+              .fontColor(LinenColors.onSurfaceVariant)
+              .textAlign(TextAlign.Center)
+              .layoutWeight(1)
+              .height(40)
+              .borderRadius(20)
+              .backgroundColor(LinenColors.surfaceLow)
+              .onClick(() => this.closeModal())
+            Text(this.modalBusy ? '同步中...' : '立即同步')
+              .fontSize(13)
+              .fontWeight(FontWeight.Medium)
+              .fontColor(LinenColors.onPrimary)
+              .textAlign(TextAlign.Center)
+              .layoutWeight(1)
+              .height(40)
+              .borderRadius(20)
+              .backgroundColor(LinenColors.primary)
+              .onClick(() => this.handleSyncCardDav())
+          }
+          .width('100%')
+        } else if (this.modalMode === 'profile') {
+          Text('编辑个人资料')
+            .fontSize(15)
+            .fontWeight(FontWeight.Bold)
+            .fontColor(LinenColors.onSurface)
+            .width('100%')
+          TextInput({ text: this.profileNameDraft, placeholder: '输入你的显示名称' })
+            .fontSize(13.5)
+            .height(42)
+            .borderRadius(12)
+            .backgroundColor(LinenColors.surfaceLow)
+            .padding({ left: 12, right: 12 })
+            .width('100%')
+            .onChange((v: string) => {
+              this.profileNameDraft = v;
+            })
+          Row({ space: 8 }) {
+            Text('取消')
+              .fontSize(13)
+              .fontColor(LinenColors.onSurfaceVariant)
+              .textAlign(TextAlign.Center)
+              .layoutWeight(1)
+              .height(40)
+              .borderRadius(20)
+              .backgroundColor(LinenColors.surfaceLow)
+              .onClick(() => this.closeModal())
+            Text('保存资料')
+              .fontSize(13)
+              .fontWeight(FontWeight.Medium)
+              .fontColor(LinenColors.onPrimary)
+              .textAlign(TextAlign.Center)
+              .layoutWeight(1)
+              .height(40)
+              .borderRadius(20)
+              .backgroundColor(LinenColors.primary)
+              .onClick(() => this.handleSaveProfileModal())
+          }
+          .width('100%')
+        }
       }
       .width('100%')
-      .padding({ left: 16, right: 16, top: 8, bottom: 8 })
+      .padding({ left: 16, right: 16, top: 8, bottom: 26 })
+      .backgroundColor(LinenColors.surfaceLowest)
+      .borderRadius({ topLeft: 26, topRight: 26 })
+    }
+    .width('100%')
+    .height('100%')
+  }
 
-      Scroll(this.scroller) {
-        Column({ space: 12 }) {
+  build() {
+    Stack({ alignContent: Alignment.BottomEnd }) {
+      Column() {
+        Row({ space: 8 }) {
+          LinenIcon({ iconName: 'account', iconSize: 20, iconColor: LinenColors.primary })
+          Text('账户与管理')
+            .fontSize(19)
+            .fontWeight(FontWeight.Bold)
+            .fontColor(LinenColors.onSurface)
+            .layoutWeight(1)
+          LinenIcon({ iconName: 'check', iconSize: 15, iconColor: LinenColors.secondary })
+          Text(this.store.nativeReady ? 'Rust 内核已就绪' : '示例预览模式')
+            .fontSize(11)
+            .fontColor(LinenColors.secondary)
+        }
+        .width('100%')
+        .padding({ left: 16, right: 16, top: 8, bottom: 8 })
 
-          Column({ space: 8 }) {
-            LinenAvatar({ avatarLabel: this.store.profile.initial, avatarSize: 72, isSelf: true })
-            Text(this.store.profile.displayName)
-              .fontSize(20)
-              .fontWeight(FontWeight.Bold)
-              .fontColor(LinenColors.onSurface)
-            Text(this.accountEmail())
-              .fontSize(11.5)
-              .fontColor(LinenColors.onSurfaceVariant)
-            Row({ space: 5 }) {
-              LinenIcon({ iconName: 'pencil', iconSize: 14, iconColor: LinenColors.onSurface })
-              Text('编辑个人资料')
-                .fontSize(12)
-                .fontColor(LinenColors.onSurface)
-            }
-            .padding({ left: 12, right: 14, top: 7, bottom: 7 })
-            .borderRadius(14)
-            .backgroundColor(LinenColors.surfaceLow)
-            .margin({ top: 2 })
-            .onClick(() => this.petShowToast('编辑个人资料 · 阶段二接入表单'))
-          }
-          .width('100%')
-          .padding({ top: 16, bottom: 16 })
-          .borderRadius(14)
-          .backgroundColor(LinenColors.surfaceLowest)
-
-          Column({ space: 2 }) {
-            this.navRow(0, 'mail', '关联邮箱账户')
-            this.navRow(1, 'group', '通讯录同步与导入')
-            this.navRow(2, 'pencil', '默认邮件签名')
-            this.navRow(3, 'shield', '安全与设备管理')
-            Divider().strokeWidth(0.5).color(LinenColors.outlineVariant).opacity(0.6)
-              .margin({ top: 4, bottom: 4 })
-            Row({ space: 8 }) {
-              LinenIcon({ iconName: 'compose', iconSize: 17, iconColor: LinenColors.primary })
-              Text('打开邮箱初始化连接向导')
-                .fontSize(13)
-                .fontColor(LinenColors.primary)
-            }
-            .width('100%')
-            .height(40)
-            .padding({ left: 8 })
-            .onClick(() => this.onOpenOnboarding())
-          }
-          .width('100%')
-          .padding(8)
-          .borderRadius(14)
-          .backgroundColor(LinenColors.surfaceLowest)
-
-          Column({ space: 10 }) {
-            this.sectionTitle('关联邮箱账户', '')
-            this.footnote('在一个收件箱内统一收发多个邮箱地址的往来信件。')
-            Row() {
-              Blank()
-              this.pillButton('添加关联邮箱', 'plus', false, () => {
-                this.petShowToast('添加关联邮箱 · 阶段二接入表单');
-              })
-            }
-            .width('100%')
-
-            ForEach(this.store.accounts, (account: AccountItem) => {
-              this.accountCard(account)
-            }, (account: AccountItem): string => account.id)
-          }
-          .width('100%')
-          .padding(14)
-          .borderRadius(14)
-          .backgroundColor(LinenColors.surfaceLowest)
-          .alignItems(HorizontalAlign.Start)
-          .onAreaChange((oldArea: Area, newArea: Area) => {
-            this.sectionOffsets[0] = Number(newArea.position.y);
-          })
-
-          Column({ space: 10 }) {
-            this.sectionTitle('通讯录同步与导入', '')
-            this.footnote('同步企业邮箱 / 云端 CardDAV 通讯录，或导入本地 VCF / CSV 联系人文件，同步后自动展示在「联系人」标签与写信收件人补全中。')
-
-            Row({ space: 6 }) {
-              LinenIcon({ iconName: 'group', iconSize: 15, iconColor: LinenColors.onSurfaceVariant })
-              Text(`已导入 / 同步通讯录：${this.store.contacts.length} 位联系人`)
-                .fontSize(11.5)
-                .fontColor(LinenColors.onSurface)
-                .layoutWeight(1)
-            }
-            .width('100%')
-            .padding(10)
-            .borderRadius(11)
-            .backgroundColor(LinenColors.surfaceLow)
-
-            Flex({ wrap: FlexWrap.Wrap }) {
-              this.pillButton('同步企业通讯录', 'sync', true, () => {
-                this.petShowToast('同步企业通讯录 · 阶段二接入 CardDAV');
-              })
-              Row() {
-              }
-              .width(8)
-              .height(8)
-              this.pillButton('导入 VCF / CSV', 'upload', false, () => {
-                this.petShowToast('导入 VCF / CSV · 阶段二接入文件选择');
-              })
-            }
-            .width('100%')
-
-            Text('查看联系人 →')
-              .fontSize(12)
-              .fontColor(LinenColors.primary)
-              .onClick(() => this.onOpenContacts())
-          }
-          .width('100%')
-          .padding(14)
-          .borderRadius(14)
-          .backgroundColor(LinenColors.surfaceLowest)
-          .alignItems(HorizontalAlign.Start)
-          .onAreaChange((oldArea: Area, newArea: Area) => {
-            this.sectionOffsets[1] = Number(newArea.position.y);
-          })
-
-          Column({ space: 10 }) {
-            this.sectionTitle('默认邮件签名', '')
-            this.footnote('自定义撰写新邮件与回复时自动附带的默认落款。')
-            Text('签名内容')
-              .fontSize(12)
-              .fontColor(LinenColors.onSurface)
-            TextArea({ text: this.signatureDraft, placeholder: '输入默认签名' })
-              .fontSize(12.5)
-              .height(96)
-              .borderRadius(10)
-              .backgroundColor(LinenColors.surfaceLow)
-              .onChange((value: string) => {
-                this.signatureDraft = value;
-                this.store.profile.signature = value;
-              })
-          }
-          .width('100%')
-          .padding(14)
-          .borderRadius(14)
-          .backgroundColor(LinenColors.surfaceLowest)
-          .alignItems(HorizontalAlign.Start)
-          .onAreaChange((oldArea: Area, newArea: Area) => {
-            this.sectionOffsets[2] = Number(newArea.position.y);
-          })
-
-          Column({ space: 10 }) {
-            this.sectionTitle('安全与设备管理', '')
-            this.footnote('运行环境：素笺 HarmonyOS 客户端（本地加密存储）')
-            Divider().strokeWidth(0.5).color(LinenColors.outlineVariant).opacity(0.6)
+        Scroll(this.scroller) {
+          Column({ space: 12 }) {
 
             Column({ space: 8 }) {
-              Row({ space: 6 }) {
-                LinenIcon({ iconName: 'lock', iconSize: 16, iconColor: LinenColors.onSurface })
-                Text('配置一键加密备份与恢复')
-                  .fontSize(13.5)
-                  .fontWeight(FontWeight.Medium)
+              LinenAvatar({ avatarLabel: this.store.profile.initial, avatarSize: 72, isSelf: true })
+              Text(this.store.profile.displayName)
+                .fontSize(20)
+                .fontWeight(FontWeight.Bold)
+                .fontColor(LinenColors.onSurface)
+              Text(this.accountEmail())
+                .fontSize(11.5)
+                .fontColor(LinenColors.onSurfaceVariant)
+              Row({ space: 5 }) {
+                LinenIcon({ iconName: 'pencil', iconSize: 14, iconColor: LinenColors.onSurface })
+                Text('编辑个人资料')
+                  .fontSize(12)
                   .fontColor(LinenColors.onSurface)
               }
-              this.footnote('一键加密导出所有邮箱账号与授权码、AI 模型与 API Key、CardDAV 通讯录配置、标签、筛选规则、联系人与偏好设置，跨设备换机时可一键迁移恢复。不包含历史邮件正文与附件。')
+              .padding({ left: 12, right: 14, top: 7, bottom: 7 })
+              .borderRadius(14)
+              .backgroundColor(LinenColors.surfaceLow)
+              .margin({ top: 2 })
+              .onClick(() => {
+                this.profileNameDraft = this.store.profile.displayName;
+                this.modalMode = 'profile';
+              })
+            }
+            .width('100%')
+            .padding({ top: 16, bottom: 16 })
+            .borderRadius(14)
+            .backgroundColor(LinenColors.surfaceLowest)
+
+            Column({ space: 2 }) {
+              this.navRow(0, 'mail', '关联邮箱账户')
+              this.navRow(1, 'group', '通讯录同步与导入')
+              this.navRow(2, 'pencil', '默认邮件签名')
+              this.navRow(3, 'shield', '安全与设备管理')
+              Divider().strokeWidth(0.5).color(LinenColors.outlineVariant).opacity(0.6)
+                .margin({ top: 4, bottom: 4 })
+              Row({ space: 8 }) {
+                LinenIcon({ iconName: 'compose', iconSize: 17, iconColor: LinenColors.primary })
+                Text('打开邮箱初始化连接向导')
+                  .fontSize(13)
+                  .fontColor(LinenColors.primary)
+              }
+              .width('100%')
+              .height(40)
+              .padding({ left: 8 })
+              .onClick(() => this.onOpenOnboarding())
+            }
+            .width('100%')
+            .padding(8)
+            .borderRadius(14)
+            .backgroundColor(LinenColors.surfaceLowest)
+
+            Column({ space: 10 }) {
+              this.sectionTitle('关联邮箱账户', '')
+              this.footnote('在一个收件箱内统一收发多个邮箱地址的往来信件。')
+              Row() {
+                Blank()
+                this.pillButton('添加关联邮箱', 'plus', false, () => this.onOpenOnboarding())
+              }
+              .width('100%')
+
+              ForEach(this.store.accounts, (account: AccountItem) => {
+                this.accountCard(account)
+              }, (account: AccountItem): string => account.id)
+            }
+            .width('100%')
+            .padding(14)
+            .borderRadius(14)
+            .backgroundColor(LinenColors.surfaceLowest)
+            .alignItems(HorizontalAlign.Start)
+            .onAreaChange((_oldArea: Area, newArea: Area) => {
+              this.sectionOffsets[0] = Number(newArea.position.y);
+            })
+
+            Column({ space: 10 }) {
+              this.sectionTitle('通讯录同步与导入', '')
+              this.footnote('同步企业邮箱 / 云端 CardDAV 通讯录，或导入本地 VCF / CSV 联系人文件，同步后自动展示在「联系人」标签与写信收件人补全中。')
+
+              Row({ space: 6 }) {
+                LinenIcon({ iconName: 'group', iconSize: 15, iconColor: LinenColors.onSurfaceVariant })
+                Text(`已导入 / 同步通讯录：${this.store.contacts.length} 位联系人`)
+                  .fontSize(11.5)
+                  .fontColor(LinenColors.onSurface)
+                  .layoutWeight(1)
+              }
+              .width('100%')
+              .padding(10)
+              .borderRadius(11)
+              .backgroundColor(LinenColors.surfaceLow)
+
               Flex({ wrap: FlexWrap.Wrap }) {
-                this.pillButton('导出加密备份', 'download', true, () => {
-                  this.petShowToast('导出加密备份 · 阶段二接入');
-                })
+                this.pillButton('同步企业通讯录', 'sync', true, () => this.openCardDavModal())
                 Row() {
                 }
                 .width(8)
                 .height(8)
-                this.pillButton('从备份恢复配置', 'upload', false, () => {
-                  this.petShowToast('从备份恢复配置 · 阶段二接入');
+                this.pillButton('导入 VCF / CSV', 'upload', false, () => this.handleImportContacts())
+              }
+              .width('100%')
+
+              Text('查看联系人 →')
+                .fontSize(12)
+                .fontColor(LinenColors.primary)
+                .onClick(() => this.onOpenContacts())
+            }
+            .width('100%')
+            .padding(14)
+            .borderRadius(14)
+            .backgroundColor(LinenColors.surfaceLowest)
+            .alignItems(HorizontalAlign.Start)
+            .onAreaChange((_oldArea: Area, newArea: Area) => {
+              this.sectionOffsets[1] = Number(newArea.position.y);
+            })
+
+            Column({ space: 10 }) {
+              this.sectionTitle('默认邮件签名', '')
+              this.footnote('自定义撰写新邮件与回复时自动附带的默认落款。')
+              Text('签名内容')
+                .fontSize(12)
+                .fontColor(LinenColors.onSurface)
+              TextArea({ text: this.signatureDraft, placeholder: '输入默认签名' })
+                .fontSize(12.5)
+                .height(96)
+                .borderRadius(10)
+                .backgroundColor(LinenColors.surfaceLow)
+                .onChange((value: string) => {
+                  this.signatureDraft = value;
+                  this.store.profile.signature = value;
+                })
+              Row() {
+                Blank()
+                this.pillButton('保存签名', 'check', false, () => {
+                  this.store.profile.signature = this.signatureDraft;
+                  this.store.persistProfile();
+                  this.petShowToast('默认签名已保存');
                 })
               }
               .width('100%')
             }
             .width('100%')
-            .padding(11)
-            .borderRadius(12)
-            .backgroundColor(LinenColors.surfaceLow)
+            .padding(14)
+            .borderRadius(14)
+            .backgroundColor(LinenColors.surfaceLowest)
             .alignItems(HorizontalAlign.Start)
+            .onAreaChange((_oldArea: Area, newArea: Area) => {
+              this.sectionOffsets[2] = Number(newArea.position.y);
+            })
 
-            this.footnote('隐私保护说明：你的邮箱授权码、API Key 与 CardDAV 凭据仅在本地加密存储，零云端中转；导出备份时由你自定义的独立口令二次加密。')
+            Column({ space: 10 }) {
+              this.sectionTitle('安全与设备管理', '')
+              this.footnote(this.store.nativeReady
+                ? `运行环境：素笺 HarmonyOS NEXT 原生引擎 v${this.store.engineVersion}（SQLite + AES-256-GCM 本地加密）`
+                : '运行环境：素笺 HarmonyOS 客户端（示例预览模式，编译 Rust N-API 后自动切换本地加密库）')
+              Divider().strokeWidth(0.5).color(LinenColors.outlineVariant).opacity(0.6)
+
+              Column({ space: 8 }) {
+                Row({ space: 6 }) {
+                  LinenIcon({ iconName: 'lock', iconSize: 16, iconColor: LinenColors.onSurface })
+                  Text('配置一键加密备份与恢复')
+                    .fontSize(13.5)
+                    .fontWeight(FontWeight.Medium)
+                    .fontColor(LinenColors.onSurface)
+                }
+                this.footnote('一键加密导出所有邮箱账号与授权码、AI 模型与 API Key、CardDAV 通讯录配置、标签、筛选规则、联系人与偏好设置，与桌面端和安卓端完全互通。不包含历史邮件正文与附件。')
+                Flex({ wrap: FlexWrap.Wrap }) {
+                  this.pillButton('导出加密备份', 'download', true, () => this.openExportBackupModal())
+                  Row() {
+                  }
+                  .width(8)
+                  .height(8)
+                  this.pillButton('从备份恢复配置', 'upload', false, () => this.handlePickAndOpenRestore())
+                }
+                .width('100%')
+              }
+              .width('100%')
+              .padding(11)
+              .borderRadius(12)
+              .backgroundColor(LinenColors.surfaceLow)
+              .alignItems(HorizontalAlign.Start)
+
+              this.footnote('隐私保护说明：你的邮箱授权码、API Key 与 CardDAV 凭据仅在本地加密存储，零云端中转；导出备份时由你自定义的独立口令二次加密。')
+            }
+            .width('100%')
+            .padding(14)
+            .borderRadius(14)
+            .backgroundColor(LinenColors.surfaceLowest)
+            .alignItems(HorizontalAlign.Start)
+            .onAreaChange((_oldArea: Area, newArea: Area) => {
+              this.sectionOffsets[3] = Number(newArea.position.y);
+            })
           }
           .width('100%')
-          .padding(14)
-          .borderRadius(14)
-          .backgroundColor(LinenColors.surfaceLowest)
-          .alignItems(HorizontalAlign.Start)
-          .onAreaChange((oldArea: Area, newArea: Area) => {
-            this.sectionOffsets[3] = Number(newArea.position.y);
-          })
+          .padding({ left: 12, right: 12, top: 4, bottom: 24 })
         }
+        .layoutWeight(1)
         .width('100%')
-        .padding({ left: 12, right: 12, top: 4, bottom: 24 })
+        .scrollBar(BarState.Off)
+        .align(Alignment.Top)
       }
-      .layoutWeight(1)
       .width('100%')
-      .scrollBar(BarState.Off)
-      .align(Alignment.Top)
+      .height('100%')
+
+      if (this.modalMode.length > 0) {
+        this.modalSheetOverlay()
+      }
     }
     .width('100%')
     .height('100%')
     .backgroundColor(LinenColors.background)
   }
 }
-
-

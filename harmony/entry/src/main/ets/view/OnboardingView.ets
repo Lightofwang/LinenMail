@@ -4,6 +4,12 @@ import { LinenIconButton } from '../common/LinenWidgets';
 import { ProviderPreset } from '../model/LinenModels';
 import { buildProviderPresets } from '../data/LinenSeedData';
 import { LinenStore } from '../store/LinenStore';
+import {
+  AccountConfigInputDto,
+  TestConnectionInputDto,
+  TestConnectionResultDto
+} from '../service/LinenNativeDtos';
+import { extractErrorMessage } from '../service/LinenNativeBridge';
 
 @ComponentV2
 export struct OnboardingView {
@@ -18,6 +24,7 @@ export struct OnboardingView {
   @Local smtpPortText: string = '465';
   @Local advancedOpen: boolean = false;
   @Local testing: boolean = false;
+  @Local saving: boolean = false;
   @Local testFinished: boolean = false;
   @Local testSucceeded: boolean = false;
   @Local testMessage: string = '';
@@ -43,39 +50,93 @@ export struct OnboardingView {
     }
   }
 
+  parsePort(raw: string, fallback: number): number {
+    const parsed: number = Number(raw.trim());
+    if (!Number.isFinite(parsed) || parsed < 1 || parsed > 65535) {
+      return fallback;
+    }
+    return Math.floor(parsed);
+  }
+
   handleTest(): void {
+    if (this.testing) {
+      return;
+    }
     if (this.emailText.trim().length === 0 || this.authCodeText.trim().length === 0) {
       this.petShowToast('请先填写邮箱地址与授权码');
       return;
     }
     this.testing = true;
     this.testFinished = false;
-    setTimeout(() => {
+
+    const input: TestConnectionInputDto = {
+      email: this.emailText.trim(),
+      authCode: this.authCodeText.trim(),
+      imapHost: this.imapHost.trim(),
+      imapPort: this.parsePort(this.imapPortText, 993),
+      smtpHost: this.smtpHost.trim(),
+      smtpPort: this.parsePort(this.smtpPortText, 465)
+    };
+
+    this.store.testAccountConnectionNative(input).then((res: TestConnectionResultDto) => {
       this.testing = false;
       this.testFinished = true;
-      this.testSucceeded = true;
-      this.testMessage = `IMAP 握手成功 · SMTP 握手成功 · 往返延迟 186 ms（本地模拟）`;
-    }, 1100);
+      this.testSucceeded = res.success;
+      const imapTag: string = res.imapOk ? 'IMAP 通过' : 'IMAP 失败';
+      const smtpTag: string = res.smtpOk ? 'SMTP 通过' : 'SMTP 失败';
+      this.testMessage = `${imapTag} · ${smtpTag} · ${res.latencyMs} ms\n${res.message}`;
+    }).catch((err: Object) => {
+      this.testing = false;
+      this.testFinished = true;
+      this.testSucceeded = false;
+      this.testMessage = extractErrorMessage(err, '连接握手测试失败');
+    });
   }
 
   handleSave(): void {
-    if (this.emailText.trim().length === 0) {
+    if (this.saving) {
+      return;
+    }
+    const cleanEmail: string = this.emailText.trim();
+    const cleanAuth: string = this.authCodeText.trim();
+    if (cleanEmail.length === 0) {
       this.petShowToast('请填写邮箱地址');
       return;
     }
-    if (this.authCodeText.trim().length === 0) {
+    if (cleanAuth.length === 0) {
       this.petShowToast('请填写邮箱授权码');
       return;
     }
-    this.store.addAccount(
-      this.emailText.trim(),
-      this.activePreset.providerName,
-      this.imapHost,
-      this.smtpHost,
-      Number(this.smtpPortText)
-    );
-    this.petShowToast('账户已添加（阶段一为本地配置，真实握手在阶段二）');
-    this.onClose();
+    this.saving = true;
+
+    const input: AccountConfigInputDto = {
+      id: null,
+      email: cleanEmail,
+      badgeChar: cleanEmail.substring(0, 1).toUpperCase(),
+      label: this.activePreset.providerName,
+      provider: this.activePreset.providerName,
+      imapHost: this.imapHost.trim(),
+      imapPort: this.parsePort(this.imapPortText, 993),
+      smtpHost: this.smtpHost.trim(),
+      smtpPort: this.parsePort(this.smtpPortText, 465),
+      authCode: cleanAuth,
+      isDefault: this.store.accounts.length === 0
+    };
+
+    this.store.saveAccountNative(input).then(() => {
+      this.saving = false;
+      this.authCodeText = '';
+      this.petShowToast(this.store.nativeReady ? '账户已加密保存，正在同步收件箱' : '账户已添加（预览模式）');
+      if (this.store.nativeReady) {
+        this.store.syncAllNative(false).catch(() => {
+          // Background initial sync errors are stored on store.lastError
+        });
+      }
+      this.onClose();
+    }).catch((err: Object) => {
+      this.saving = false;
+      this.petShowToast(extractErrorMessage(err, '保存账户失败'));
+    });
   }
 
   @Builder
@@ -106,7 +167,7 @@ export struct OnboardingView {
         .padding(0)
         .height(36)
         .layoutWeight(1)
-        .type(fieldKind === 'password' ? InputType.Password : InputType.Normal)
+        .type(fieldKind === 'auth' ? InputType.Password : InputType.Normal)
         .onChange((value: string) => this.updateField(fieldKind, value))
     }
     .width('100%')
@@ -183,7 +244,9 @@ export struct OnboardingView {
               }
               .width('100%')
 
-              Text('阶段一接入本地配置与握手模拟，阶段二将使用 TCP + TLS 原生协议栈完成真实收发。')
+              Text(this.store.nativeReady
+                ? '使用 Rust 原生 TLS 协议栈直连邮箱服务器，授权码通过 AES-256-GCM 仅保存在本机沙盒。'
+                : '当前为示例预览模式；加载 liblinenmail_ohos.so 后将自动启用 Rust 原生 TLS 加密收发。')
                 .fontSize(10.5)
                 .lineHeight(16)
                 .fontColor(LinenColors.outline)
@@ -305,7 +368,7 @@ export struct OnboardingView {
 
             Row({ space: 6 }) {
               LinenIcon({ iconName: 'lock', iconSize: 12, iconColor: LinenColors.outline })
-              Text('授权码仅保存在本机，阶段二将使用 AES-256-GCM 加密存储')
+              Text('授权码通过 AES-256-GCM 本地加密保存，绝不经由任何第三方服务器中转')
                 .fontSize(9.5)
                 .fontColor(LinenColors.outline)
                 .layoutWeight(1)
@@ -314,7 +377,7 @@ export struct OnboardingView {
             .padding({ left: 4, top: 2 })
 
             Row() {
-              Text('保存并开始使用')
+              Text(this.saving ? '正在加密保存...' : '保存并开始使用')
                 .fontSize(14)
                 .fontWeight(FontWeight.Medium)
                 .fontColor(LinenColors.onPrimary)
