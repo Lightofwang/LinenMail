@@ -212,7 +212,7 @@ export struct AccountView {
     readTextFromClipboard().then((text: string) => {
       const trimmed: string = text.trim();
       if (trimmed.length === 0) {
-        this.petShowToast('系统剪贴板为空或未包含文本');
+        this.petShowToast('请长按上方输入框选择「粘贴」，或先复制加密备份文本');
         return;
       }
       this.pastedBackupText = trimmed;

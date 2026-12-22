@@ -73,6 +73,9 @@ export struct EmailDetailView {
   @Monitor('detailEmailId')
   onDetailEmailIdChanged(): void {
     this.resetDetailState();
+    if (this.webAttached && this.richHtmlMode && this.emailData.bodyHtml.trim().length > 0) {
+      this.loadSandboxedHtml(this.emailData.bodyHtml);
+    }
     this.fetchHtmlForCurrentEmail();
   }
 
@@ -95,7 +98,6 @@ export struct EmailDetailView {
     this.richHtmlMode = true;
     this.allowRemoteImages = false;
     this.blockedRemoteCount = 0;
-    this.webAttached = false;
     this.downloadingAttId = '';
   }
 

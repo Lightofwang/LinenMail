@@ -35,9 +35,11 @@ import {
   EmailSummaryRecordDto,
   EmailTranslationRecordDto,
   EngineStatusDto,
+  FilterRuleItemDto,
   ImapFolderItemDto,
   LlmChatMessageDto,
   LlmChatRequestDto,
+  LlmProfileDto,
   SendEmailPayloadDto,
   SyncOutcomeDto,
   TestConnectionInputDto,
@@ -1257,6 +1259,25 @@ export class LinenStore {
     return hits;
   }
 
+  async saveFilterRuleNative(rule: FilterRuleItemDto, applyExisting: boolean): Promise<number> {
+    if (!this.nativeReady) {
+      const localRule = new FilterRuleItem(
+        rule.id.length > 0 ? rule.id : `rule-${Date.now()}`,
+        rule.name,
+        rule.condition,
+        rule.action,
+        0,
+        rule.enabled,
+        rule.notifyEnabled !== false
+      );
+      this.filters = [localRule].concat(this.filters.filter((f: FilterRuleItem): boolean => f.id !== localRule.id));
+      return 0;
+    }
+    const hits: number = await LinenNativeBridge.saveFilterRule(rule, applyExisting);
+    await this.reloadWorkspace();
+    return hits;
+  }
+
   deleteFilterRule(filterId: string): void {
     const prev: FilterRuleItem[] = this.filters;
     this.filters = this.filters.filter((item: FilterRuleItem): boolean => item.id !== filterId);
@@ -1268,6 +1289,22 @@ export class LinenStore {
     }
   }
 
+  async saveLabelNative(id: string, name: string, colorHex: string, dotClass: string): Promise<void> {
+    const cleanId: string = id.length > 0 ? id : `lbl-${Date.now()}`;
+    if (!this.nativeReady) {
+      const existing = this.labels.find((l: LabelItem): boolean => l.id === cleanId);
+      if (existing !== undefined) {
+        existing.labelName = name;
+        existing.color = colorHex;
+      } else {
+        this.labels = this.labels.concat([new LabelItem(cleanId, name, colorHex, 0)]);
+      }
+      return;
+    }
+    await LinenNativeBridge.saveLabel(cleanId, name, dotClass);
+    await this.reloadWorkspace();
+  }
+
   deleteLabel(labelId: string): void {
     const prev: LabelItem[] = this.labels;
     this.labels = this.labels.filter((item: LabelItem): boolean => item.id !== labelId);
@@ -1277,6 +1314,29 @@ export class LinenStore {
         hilog.error(LOG_DOMAIN, LOG_TAG, 'deleteLabel failed and rolled back: %{public}s', String(err));
       });
     }
+  }
+
+  async saveLlmProfileNative(profile: LlmProfileDto): Promise<void> {
+    if (!this.nativeReady) {
+      const localItem = new LlmProfileItem(
+        profile.id.length > 0 ? profile.id : `llm-${Date.now()}`,
+        profile.name,
+        profile.baseUrl,
+        profile.model,
+        profile.active,
+        profile.apiFormat ?? 'openai',
+        profile.apiKey.length > 0 || profile.hasApiKey
+      );
+      if (localItem.active) {
+        for (const p of this.llmProfiles) {
+          p.active = false;
+        }
+      }
+      this.llmProfiles = [localItem].concat(this.llmProfiles.filter((p: LlmProfileItem): boolean => p.id !== localItem.id));
+      return;
+    }
+    await LinenNativeBridge.saveLlmProfile(profile);
+    await this.reloadWorkspace();
   }
 
   setActiveLlm(profileId: string): void {
