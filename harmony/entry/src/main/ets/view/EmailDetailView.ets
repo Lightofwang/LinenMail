@@ -1,6 +1,7 @@
 import { webview } from '@kit.ArkWeb';
 import { LinenColors } from '../theme/LinenTheme';
 import { LinenIcon } from '../common/LinenIcon';
+import { showLinenToast } from '../common/LinenToast';
 import { LinenAvatar, LinenIconButton, LinenTagPill } from '../common/LinenWidgets';
 import { EmailItem, MailAttachment } from '../model/LinenModels';
 import { LinenStore } from '../store/LinenStore';
@@ -12,7 +13,11 @@ function stripScriptTags(rawHtml: string): string {
   return rawHtml
     .replace(/<script[\s\S]*?>[\s\S]*?<\/script>/gi, '')
     .replace(/<iframe[\s\S]*?>[\s\S]*?<\/iframe>/gi, '')
-    .replace(/\son[a-z]+\s*=\s*(?:"[^"]*"|'[^']*'|[^\s>]+)/gi, '');
+    .replace(/<object[\s\S]*?>[\s\S]*?<\/object>/gi, '')
+    .replace(/<embed[^>]*>/gi, '')
+    .replace(/<meta[^>]*http-equiv\s*=\s*["']?refresh["']?[^>]*>/gi, '')
+    .replace(/\son[a-z]+\s*=\s*(?:"[^"]*"|'[^']*'|[^\s>]+)/gi, '')
+    .replace(/\s(href|src|action|xlink:href)\s*=\s*(?:"\s*javascript:[^"]*"|'\s*javascript:[^']*'|javascript:[^\s>]+)/gi, ' $1="#"');
 }
 
 function buildSandboxedEmailDocument(rawHtml: string): string {
@@ -31,11 +36,19 @@ function buildSandboxedEmailDocument(rawHtml: string): string {
     + '</body></html>';
 }
 
+function isRemoteResourceUrl(rawUrl: string): boolean {
+  const normalized: string = rawUrl.trim().toLowerCase();
+  return normalized.indexOf('http://') === 0
+    || normalized.indexOf('https://') === 0
+    || normalized.indexOf('//') === 0;
+}
+
 @ComponentV2
 export struct EmailDetailView {
   private store: LinenStore = LinenStore.shared();
   private webController: webview.WebviewController = new webview.WebviewController();
   @Param detailEmailId: string = '';
+  @Local requestEpoch: number = 0;
   @Local expandedHeaders: boolean = false;
   @Local replyText: string = '';
   @Local sendingReply: boolean = false;
@@ -57,9 +70,43 @@ export struct EmailDetailView {
   @Event onForward: (emailId: string) => void = () => {
   };
 
+  @Monitor('detailEmailId')
+  onDetailEmailIdChanged(): void {
+    this.resetDetailState();
+    this.fetchHtmlForCurrentEmail();
+  }
+
   aboutToAppear(): void {
-    if (this.detailEmailId.length > 0 && this.store.nativeReady) {
-      this.store.fetchEmailHtmlNative(this.detailEmailId).then((html: string) => {
+    this.resetDetailState();
+    this.fetchHtmlForCurrentEmail();
+  }
+
+  resetDetailState(): void {
+    this.requestEpoch += 1;
+    this.expandedHeaders = false;
+    this.replyText = '';
+    this.sendingReply = false;
+    this.translationShown = false;
+    this.translating = false;
+    this.translatedText = '';
+    this.summaryShown = false;
+    this.summarizing = false;
+    this.summaryText = '';
+    this.richHtmlMode = true;
+    this.allowRemoteImages = false;
+    this.blockedRemoteCount = 0;
+    this.webAttached = false;
+    this.downloadingAttId = '';
+  }
+
+  fetchHtmlForCurrentEmail(): void {
+    const targetId: string = this.detailEmailId;
+    const epoch: number = this.requestEpoch;
+    if (targetId.length > 0 && this.store.nativeReady) {
+      this.store.fetchEmailHtmlNative(targetId).then((html: string) => {
+        if (this.detailEmailId !== targetId || this.requestEpoch !== epoch) {
+          return;
+        }
         if (html.length > 0 && this.webAttached && this.richHtmlMode) {
           this.loadSandboxedHtml(html);
         }
@@ -90,17 +137,18 @@ export struct EmailDetailView {
   }
 
   petShowToast(message: string): void {
-    this.getUIContext().getPromptAction().showToast({ message: message, duration: 1800 });
+    showLinenToast(this.getUIContext(), message, 1800);
   }
 
   loadSandboxedHtml(rawHtml: string): void {
-    if (!this.webAttached || rawHtml.trim().length === 0) {
+    if (!this.webAttached || !this.richHtmlMode || rawHtml.trim().length === 0) {
       return;
     }
     try {
       const doc: string = buildSandboxedEmailDocument(rawHtml);
       this.webController.loadData(doc, 'text/html', 'UTF-8', 'about:blank', 'about:blank');
     } catch (_err) {
+      this.webAttached = false;
       this.richHtmlMode = false;
     }
   }
@@ -113,21 +161,32 @@ export struct EmailDetailView {
       this.petShowToast('请先输入回复内容');
       return;
     }
+    const targetId: string = this.detailEmailId;
+    const epoch: number = this.requestEpoch;
     this.sendingReply = true;
     const replyRef: string | undefined = item.messageId.length > 0 ? item.messageId : undefined;
+    const refs: string[] = item.references.slice(0);
+    if (item.messageId.length > 0 && refs.indexOf(item.messageId) < 0) {
+      refs.push(item.messageId);
+    }
     this.store.sendEmailNative(
       [item.emailAddress],
       '',
       item.subject.indexOf('回复：') === 0 ? item.subject : `回复：${item.subject}`,
       this.replyText,
       null,
-      replyRef
+      replyRef,
+      refs
     ).then((msg: string) => {
-      this.sendingReply = false;
-      this.replyText = '';
+      if (this.detailEmailId === targetId && this.requestEpoch === epoch) {
+        this.sendingReply = false;
+        this.replyText = '';
+      }
       this.petShowToast(msg);
     }).catch((err: Object) => {
-      this.sendingReply = false;
+      if (this.detailEmailId === targetId && this.requestEpoch === epoch) {
+        this.sendingReply = false;
+      }
       this.petShowToast(extractErrorMessage(err, '快捷回复失败'));
     });
   }
@@ -140,12 +199,20 @@ export struct EmailDetailView {
     if (this.translating) {
       return;
     }
+    const targetId: string = this.detailEmailId;
+    const epoch: number = this.requestEpoch;
     this.translating = true;
     this.store.translateEmailNative(item).then((text: string) => {
+      if (this.detailEmailId !== targetId || this.requestEpoch !== epoch) {
+        return;
+      }
       this.translating = false;
       this.translatedText = text;
       this.translationShown = true;
     }).catch((err: Object) => {
+      if (this.detailEmailId !== targetId || this.requestEpoch !== epoch) {
+        return;
+      }
       this.translating = false;
       this.petShowToast(extractErrorMessage(err, 'AI 翻译失败'));
     });
@@ -159,12 +226,20 @@ export struct EmailDetailView {
     if (this.summarizing) {
       return;
     }
+    const targetId: string = this.detailEmailId;
+    const epoch: number = this.requestEpoch;
     this.summarizing = true;
     this.store.summarizeEmailNative(item).then((text: string) => {
+      if (this.detailEmailId !== targetId || this.requestEpoch !== epoch) {
+        return;
+      }
       this.summarizing = false;
       this.summaryText = text;
       this.summaryShown = true;
     }).catch((err: Object) => {
+      if (this.detailEmailId !== targetId || this.requestEpoch !== epoch) {
+        return;
+      }
       this.summarizing = false;
       this.petShowToast(extractErrorMessage(err, '生成 AI 摘要失败'));
     });
@@ -194,20 +269,28 @@ export struct EmailDetailView {
       return;
     }
 
+    const targetId: string = this.detailEmailId;
+    const epoch: number = this.requestEpoch;
     this.downloadingAttId = attachment.id;
     this.store.downloadAttachmentBase64Native(attachment.id, attachment.name).then((dto: AttachmentBase64Dto) => {
       LinenFileService.saveBase64File(ctx, dto.fileName, dto.base64).then((saved: string | null) => {
-        this.downloadingAttId = '';
+        if (this.detailEmailId === targetId && this.requestEpoch === epoch) {
+          this.downloadingAttId = '';
+        }
         if (saved !== null) {
           attachment.cached = true;
           this.petShowToast(`已保存附件：${saved}`);
         }
       }).catch((err: Object) => {
-        this.downloadingAttId = '';
+        if (this.detailEmailId === targetId && this.requestEpoch === epoch) {
+          this.downloadingAttId = '';
+        }
         this.petShowToast(extractErrorMessage(err, '另存附件失败'));
       });
     }).catch((err: Object) => {
-      this.downloadingAttId = '';
+      if (this.detailEmailId === targetId && this.requestEpoch === epoch) {
+        this.downloadingAttId = '';
+      }
       this.petShowToast(extractErrorMessage(err, '拉取附件内容失败'));
     });
   }
@@ -419,14 +502,16 @@ export struct EmailDetailView {
         }
         .layoutWeight(1)
 
-        if (!this.allowRemoteImages) {
+        if (!this.allowRemoteImages && this.richHtmlMode) {
           Text('显示远程图')
             .fontSize(11)
             .fontColor(LinenColors.primary)
             .onClick(() => {
               this.allowRemoteImages = true;
               this.blockedRemoteCount = 0;
-              this.loadSandboxedHtml(item.bodyHtml);
+              if (this.webAttached) {
+                this.loadSandboxedHtml(item.bodyHtml);
+              }
             })
         }
 
@@ -434,9 +519,12 @@ export struct EmailDetailView {
           .fontSize(11)
           .fontColor(LinenColors.primary)
           .onClick(() => {
-            this.richHtmlMode = !this.richHtmlMode;
-            if (this.richHtmlMode && this.webAttached) {
-              this.loadSandboxedHtml(item.bodyHtml);
+            if (this.richHtmlMode) {
+              this.webAttached = false;
+              this.richHtmlMode = false;
+            } else {
+              this.webAttached = false;
+              this.richHtmlMode = true;
             }
           })
       }
@@ -448,7 +536,7 @@ export struct EmailDetailView {
       if (this.richHtmlMode) {
         Web({ src: 'about:blank', controller: this.webController })
           .width('100%')
-          .height(340)
+          .layoutMode(WebLayoutMode.FIT_CONTENT)
           .backgroundColor(LinenColors.background)
           .javaScriptAccess(false)
           .domStorageAccess(false)
@@ -457,15 +545,17 @@ export struct EmailDetailView {
           .mixedMode(MixedMode.None)
           .onControllerAttached(() => {
             this.webAttached = true;
-            this.loadSandboxedHtml(item.bodyHtml);
+            this.loadSandboxedHtml(this.emailData.bodyHtml);
+          })
+          .onDisAppear(() => {
+            this.webAttached = false;
           })
           .onInterceptRequest((event) => {
-            if (event === undefined || event === null) {
+            if (event === undefined || event === null || event.request === undefined || event.request === null) {
               return null;
             }
-            const url: string = event.data.getRequestUrl();
-            const isRemote: boolean = url.indexOf('http://') === 0 || url.indexOf('https://') === 0;
-            if (isRemote && !this.allowRemoteImages) {
+            const url: string = event.request.getRequestUrl();
+            if (isRemoteResourceUrl(url) && !this.allowRemoteImages) {
               this.blockedRemoteCount += 1;
               const blocked: WebResourceResponse = new WebResourceResponse();
               blocked.setResponseData('');

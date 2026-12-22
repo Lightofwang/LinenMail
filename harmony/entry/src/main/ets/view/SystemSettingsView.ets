@@ -1,5 +1,6 @@
 import { LinenColors } from '../theme/LinenTheme';
 import { LinenIcon } from '../common/LinenIcon';
+import { showLinenToast } from '../common/LinenToast';
 import { FilterRuleItem, LabelItem, LlmProfileItem } from '../model/LinenModels';
 import { LinenStore } from '../store/LinenStore';
 import { LinenNotificationService } from '../service/LinenNotificationService';
@@ -24,7 +25,7 @@ export struct SystemSettingsView {
   }
 
   petShowToast(message: string): void {
-    this.getUIContext().getPromptAction().showToast({ message: message, duration: 1800 });
+    showLinenToast(this.getUIContext(), message, 1800);
   }
 
   jumpTo(index: number): void {
@@ -127,7 +128,7 @@ export struct SystemSettingsView {
           .padding({ left: 8, right: 10, top: 4, bottom: 4 })
           .borderRadius(12)
           .backgroundColor(LinenColors.surfaceLow)
-          .onClick(() => this.petShowToast(`${actionLabel} · 阶段二接入表单`))
+          .onClick(() => this.petShowToast(`可在桌面端配置「${actionLabel}」后通过加密备份一键同步`))
         }
         .width('100%')
       }
@@ -146,16 +147,17 @@ export struct SystemSettingsView {
   }
 
   @Builder
-  navRow(index: number, iconName: string, label: string, count: string) {
+  navRow(index: number, navKey: string, iconName: string, label: string, count: string) {
     Row({ space: 10 }) {
       LinenIcon({
         iconName: iconName,
         iconSize: 18,
-        iconColor: this.activeNav === label ? LinenColors.primary : LinenColors.onSurfaceVariant
+        iconColor: this.activeNav === navKey ? LinenColors.primary : LinenColors.onSurfaceVariant
       })
       Text(label)
         .fontSize(13)
-        .fontColor(this.activeNav === label ? LinenColors.primary : LinenColors.onSurface)
+        .fontWeight(this.activeNav === navKey ? FontWeight.Medium : FontWeight.Normal)
+        .fontColor(this.activeNav === navKey ? LinenColors.primary : LinenColors.onSurface)
         .layoutWeight(1)
       if (count.length > 0) {
         Text(count)
@@ -168,7 +170,7 @@ export struct SystemSettingsView {
     .height(38)
     .padding({ left: 8, right: 6 })
     .borderRadius(9)
-    .backgroundColor(this.activeNav === label ? LinenColors.surfaceLow : Color.Transparent)
+    .backgroundColor(this.activeNav === navKey ? LinenColors.surfaceLow : Color.Transparent)
     .onClick(() => this.jumpTo(index))
   }
 
@@ -325,7 +327,7 @@ export struct SystemSettingsView {
         .fontColor(LinenColors.primary)
         .onClick(() => this.petShowToast(`查看「${label.labelName}」邮件`))
       LinenIcon({ iconName: 'pencil', iconSize: 15, iconColor: LinenColors.onSurfaceVariant })
-        .onClick(() => this.petShowToast('编辑标签 · 阶段二接入表单'))
+        .onClick(() => this.petShowToast(`可在桌面端编辑「${label.labelName}」后通过加密备份同步`))
       LinenIcon({ iconName: 'trash', iconSize: 15, iconColor: LinenColors.onSurfaceVariant })
         .onClick(() => this.removeLabel(label.id))
     }
@@ -405,11 +407,11 @@ export struct SystemSettingsView {
         Column({ space: 12 }) {
 
           Column({ space: 2 }) {
-            this.navRow(0, 'funnel', '过滤与拦截', `${this.store.filters.length}`)
-            this.navRow(1, 'tag', '个人标签', `${this.store.labels.length}`)
-            this.navRow(2, 'sparkle', 'AI 大模型配置', '')
-            this.navRow(3, 'sliders', '偏好、通知与同步', '')
-            this.navRow(4, 'cloud', '软件更新与关于', '')
+            this.navRow(0, 'filters', 'funnel', '过滤与拦截', `${this.store.filters.length}`)
+            this.navRow(1, 'labels', 'tag', '个人标签', `${this.store.labels.length}`)
+            this.navRow(2, 'llm', 'sparkle', 'AI 大模型配置', '')
+            this.navRow(3, 'prefs', 'sliders', '偏好、通知与同步', '')
+            this.navRow(4, 'about', 'cloud', '软件更新与关于', '')
           }
           .width('100%')
           .padding(8)

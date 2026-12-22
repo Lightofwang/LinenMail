@@ -1,5 +1,6 @@
 import { LinenColors } from '../theme/LinenTheme';
 import { LinenIcon } from '../common/LinenIcon';
+import { showLinenToast } from '../common/LinenToast';
 import { LinenIconButton } from '../common/LinenWidgets';
 import { AccountItem, MailAttachment } from '../model/LinenModels';
 import { LinenStore } from '../store/LinenStore';
@@ -9,6 +10,7 @@ import { extractErrorMessage } from '../service/LinenNativeBridge';
 @ComponentV2
 export struct ComposeView {
   private store: LinenStore = LinenStore.shared();
+  private undoTimerId: number = -1;
   @Local recipients: string[] = [];
   @Local ccText: string = '';
   @Local recipientInput: string = '';
@@ -22,8 +24,10 @@ export struct ComposeView {
   @Local attachmentBase64: string = '';
   @Local draftId: string = '';
   @Local inReplyToId: string = '';
+  @Local replyReferences: string[] = [];
   @Local polishing: boolean = false;
   @Local sending: boolean = false;
+  @Local undoRemaining: number = 0;
 
   @Event onClose: () => void = () => {
   };
@@ -37,6 +41,7 @@ export struct ComposeView {
     this.showCc = prefill.cc.length > 0;
     this.draftId = prefill.draftId;
     this.inReplyToId = prefill.inReplyToId;
+    this.replyReferences = prefill.references.slice(0);
     if (prefill.attachment !== null) {
       this.attachmentName = prefill.attachment.name;
       this.attachmentSize = prefill.attachment.sizeText;
@@ -46,8 +51,25 @@ export struct ComposeView {
     }
   }
 
+  aboutToDisappear(): void {
+    this.clearUndoTimer();
+  }
+
+  clearUndoTimer(): void {
+    if (this.undoTimerId !== -1) {
+      clearInterval(this.undoTimerId);
+      this.undoTimerId = -1;
+    }
+    this.undoRemaining = 0;
+  }
+
+  handleClose(): void {
+    this.clearUndoTimer();
+    this.onClose();
+  }
+
   petShowToast(message: string): void {
-    this.getUIContext().getPromptAction().showToast({ message: message, duration: 1600 });
+    showLinenToast(this.getUIContext(), message, 1600);
   }
 
   get defaultAccountEmail(): string {
@@ -114,18 +136,22 @@ export struct ComposeView {
     });
   }
 
-  handleSend(): void {
+  cancelPendingSend(): void {
+    if (this.undoRemaining <= 0) {
+      return;
+    }
+    this.clearUndoTimer();
+    this.petShowToast('已撤回发送，可继续编辑');
+  }
+
+  executeSendNow(): void {
     if (this.sending) {
       return;
     }
-    if (!this.canSend) {
-      this.petShowToast('请至少填写一位收件人');
-      return;
-    }
-    this.addRecipient();
     this.sending = true;
     const attachment: MailAttachment | null = this.buildCurrentAttachment();
     const replyRef: string | undefined = this.inReplyToId.length > 0 ? this.inReplyToId : undefined;
+    const refs: string[] = this.replyReferences.slice(0);
 
     this.store.sendEmailNative(
       this.recipients,
@@ -133,21 +159,48 @@ export struct ComposeView {
       this.subjectText,
       this.bodyText,
       attachment,
-      replyRef
+      replyRef,
+      refs
     ).then((msg: string) => {
       this.sending = false;
       if (this.draftId.length > 0) {
         this.store.deleteDraft(this.draftId);
       }
       this.petShowToast(msg);
-      this.onClose();
+      this.handleClose();
     }).catch((err: Object) => {
       this.sending = false;
       this.petShowToast(extractErrorMessage(err, '发送邮件失败'));
     });
   }
 
+  handleSend(): void {
+    if (this.sending || this.undoRemaining > 0) {
+      return;
+    }
+    if (!this.canSend) {
+      this.petShowToast('请至少填写一位收件人');
+      return;
+    }
+    this.addRecipient();
+    const undoSec: number = this.store.profile.undoSeconds;
+    if (undoSec > 0) {
+      this.undoRemaining = undoSec;
+      this.undoTimerId = setInterval(() => {
+        if (this.undoRemaining <= 1) {
+          this.clearUndoTimer();
+          this.executeSendNow();
+        } else {
+          this.undoRemaining -= 1;
+        }
+      }, 1000);
+      return;
+    }
+    this.executeSendNow();
+  }
+
   handleSaveDraft(): void {
+    this.clearUndoTimer();
     const draft = this.store.saveDraft(
       this.recipients,
       this.ccText,
@@ -158,7 +211,7 @@ export struct ComposeView {
     );
     this.draftId = draft.id;
     this.petShowToast('草稿已保存到本地');
-    this.onClose();
+    this.handleClose();
   }
 
   handlePolish(): void {
@@ -189,7 +242,7 @@ export struct ComposeView {
         buttonIcon: 'close',
         buttonSize: 36,
         buttonIconSize: 20,
-        onButtonTap: () => this.onClose()
+        onButtonTap: () => this.handleClose()
       })
       Column({ space: 1 }) {
         Text('写新邮件')
@@ -207,7 +260,7 @@ export struct ComposeView {
 
       Row({ space: 4 }) {
         LinenIcon({ iconName: 'send', iconSize: 15, iconColor: LinenColors.onPrimary })
-        Text(this.sending ? '发送中...' : '发送')
+        Text(this.sending ? '发送中...' : (this.undoRemaining > 0 ? `${this.undoRemaining}s` : '发送'))
           .fontSize(13.5)
           .fontWeight(FontWeight.Medium)
           .fontColor(LinenColors.onPrimary)
@@ -215,7 +268,7 @@ export struct ComposeView {
       .height(34)
       .padding({ left: 12, right: 14 })
       .borderRadius(17)
-      .backgroundColor(this.canSend && !this.sending ? LinenColors.primary : LinenColors.outline)
+      .backgroundColor(this.canSend && !this.sending && this.undoRemaining === 0 ? LinenColors.primary : LinenColors.outline)
       .onClick(() => this.handleSend())
     }
     .width('100%')
@@ -258,7 +311,7 @@ export struct ComposeView {
             .onChange((value: string) => {
               this.recipientInput = value;
             })
-            .onSubmit((enterKey: EnterKeyType) => {
+            .onSubmit((_enterKey: EnterKeyType) => {
               this.addRecipient();
             })
         }
@@ -331,6 +384,29 @@ export struct ComposeView {
     NavDestination() {
       Column() {
         this.topBar()
+
+        if (this.undoRemaining > 0) {
+          Row({ space: 10 }) {
+            LinenIcon({ iconName: 'clock', iconSize: 16, iconColor: LinenColors.primary })
+            Text(`将在 ${this.undoRemaining} 秒后正式发出`)
+              .fontSize(12.5)
+              .fontColor(LinenColors.onSurface)
+              .layoutWeight(1)
+            Text('立即撤回')
+              .fontSize(12.5)
+              .fontWeight(FontWeight.Bold)
+              .fontColor(LinenColors.primary)
+              .padding({ left: 10, right: 10, top: 5, bottom: 5 })
+              .borderRadius(12)
+              .backgroundColor(LinenColors.surfaceLowest)
+              .onClick(() => this.cancelPendingSend())
+          }
+          .width('100%')
+          .padding({ left: 14, right: 12, top: 8, bottom: 8 })
+          .margin({ left: 10, right: 10, bottom: 8 })
+          .borderRadius(14)
+          .backgroundColor(LinenColors.surfaceContainer)
+        }
 
         Column() {
           this.recipientBlock()
@@ -419,7 +495,11 @@ export struct ComposeView {
               buttonIcon: 'clock',
               buttonSize: 36,
               buttonIconSize: 19,
-              onButtonTap: () => this.petShowToast('定时发送将在阶段二接入发送队列')
+              buttonColor: this.store.profile.undoSeconds > 0 ? LinenColors.primary : LinenColors.onSurfaceVariant,
+              onButtonTap: () => {
+                const sec: number = this.store.profile.undoSeconds;
+                this.petShowToast(sec > 0 ? `已开启 ${sec} 秒发信撤回缓冲，可在系统设置调整` : '已关闭发信撤回缓冲，点击发送将立即发出');
+              }
             })
             Blank()
             Row({ space: 4 }) {

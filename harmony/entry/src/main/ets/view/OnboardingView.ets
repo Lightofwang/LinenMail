@@ -1,5 +1,6 @@
 import { LinenColors } from '../theme/LinenTheme';
 import { LinenIcon } from '../common/LinenIcon';
+import { showLinenToast } from '../common/LinenToast';
 import { LinenIconButton } from '../common/LinenWidgets';
 import { ProviderPreset } from '../model/LinenModels';
 import { buildProviderPresets } from '../data/LinenSeedData';
@@ -37,7 +38,7 @@ export struct OnboardingView {
   }
 
   petShowToast(message: string): void {
-    this.getUIContext().getPromptAction().showToast({ message: message, duration: 1600 });
+    showLinenToast(this.getUIContext(), message, 1600);
   }
 
   selectProvider(preset: ProviderPreset): void {

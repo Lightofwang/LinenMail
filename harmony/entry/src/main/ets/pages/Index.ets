@@ -1,4 +1,4 @@
-﻿import { LinenColors } from '../theme/LinenTheme';
+import { LinenColors } from '../theme/LinenTheme';
 import { LinenIcon } from '../common/LinenIcon';
 import { LinenBadge } from '../common/LinenWidgets';
 import { LinenStore } from '../store/LinenStore';
@@ -152,86 +152,171 @@ struct Index {
     }
   }
 
-  build() {
-    Navigation(this.navStack) {
-      Tabs({ barPosition: BarPosition.End, index: this.activeTab }) {
-        TabContent() {
-          InboxView({
-            onOpenEmail: (emailId: string) => this.openEmailDetail(emailId),
-            onOpenCompose: () => this.openComposeNew(),
-            onOpenDrafts: () => this.openDrafts(),
-            onOpenAccounts: () => {
-              this.activeTab = 3;
-            }
-          })
-        }
-        .tabBar(this.tabItem({
-          tabIndex: 0,
-          tabLabel: '邮件',
-          tabIcon: 'mail',
-          tabFilledIcon: 'mailFilled',
-          tabBadge: this.store.unreadCount
-        }))
-
-        TabContent() {
-          ContactsView({
-            onOpenContact: (contactId: string) => this.openContactDetail(contactId),
-            onComposeTo: (emailAddress: string) => this.openComposeTo(emailAddress)
-          })
-        }
-        .tabBar(this.tabItem({
-          tabIndex: 1,
-          tabLabel: '联系人',
-          tabIcon: 'group',
-          tabFilledIcon: 'groupFilled',
-          tabBadge: 0
-        }))
-
-        TabContent() {
-          SystemSettingsView({
-            onOpenAccountPage: () => {
-              this.activeTab = 3;
-            }
-          })
-        }
-        .tabBar(this.tabItem({
-          tabIndex: 2,
-          tabLabel: '设置',
-          tabIcon: 'sliders',
-          tabFilledIcon: 'slidersFilled',
-          tabBadge: 0
-        }))
-
-        TabContent() {
-          AccountView({
-            onOpenOnboarding: () => this.openOnboarding(),
-            onOpenSystemSettings: () => {
-              this.activeTab = 2;
-            }
-          })
-        }
-        .tabBar(this.tabItem({
-          tabIndex: 3,
-          tabLabel: '账户',
-          tabIcon: 'account',
-          tabFilledIcon: 'accountFilled',
-          tabBadge: 0
-        }))
+  @Builder
+  bootstrapLoadingView() {
+    Column({ space: 14 }) {
+      Stack() {
+        LinenIcon({ iconName: 'mailFilled', iconSize: 30, iconColor: LinenColors.onPrimary })
       }
-      .barHeight(56)
-      .barBackgroundColor(LinenColors.surfaceLowest)
-      .animationDuration(180)
-      .scrollable(true)
-      .onChange((index: number) => {
-        this.activeTab = index;
-      })
-      .width('100%')
-      .height('100%')
+      .width(64)
+      .height(64)
+      .borderRadius(20)
+      .backgroundColor(LinenColors.primaryContainer)
+
+      Text('素笺 LinenMail')
+        .fontSize(20)
+        .fontWeight(FontWeight.Bold)
+        .fontColor(LinenColors.onSurface)
+
+      Text('正在启动素笺本地加密内核...')
+        .fontSize(13)
+        .fontColor(LinenColors.onSurfaceVariant)
     }
-    .hideTitleBar(true)
-    .hideToolBar(true)
-    .mode(NavigationMode.Stack)
-    .navDestination(this.pageMap)
+    .width('100%')
+    .height('100%')
+    .justifyContent(FlexAlign.Center)
+    .backgroundColor(LinenColors.background)
+  }
+
+  @Builder
+  bootstrapErrorView() {
+    Column({ space: 12 }) {
+      Stack() {
+        LinenIcon({ iconName: 'shield', iconSize: 28, iconColor: LinenColors.error })
+      }
+      .width(60)
+      .height(60)
+      .borderRadius(18)
+      .backgroundColor(LinenColors.surfaceLow)
+
+      Text('本地加密内核初始化失败')
+        .fontSize(18)
+        .fontWeight(FontWeight.Bold)
+        .fontColor(LinenColors.onSurface)
+
+      Text(this.store.lastError.length > 0 ? this.store.lastError : '请检查应用沙盒存储空间后重试')
+        .fontSize(12.5)
+        .lineHeight(19)
+        .fontColor(LinenColors.onSurfaceVariant)
+        .textAlign(TextAlign.Center)
+        .padding({ left: 28, right: 28 })
+
+      Row({ space: 6 }) {
+        LinenIcon({ iconName: 'sync', iconSize: 15, iconColor: LinenColors.onPrimary })
+        Text('重试初始化')
+          .fontSize(13.5)
+          .fontWeight(FontWeight.Medium)
+          .fontColor(LinenColors.onPrimary)
+      }
+      .height(42)
+      .padding({ left: 22, right: 24 })
+      .borderRadius(21)
+      .backgroundColor(LinenColors.primary)
+      .margin({ top: 6 })
+      .onClick(() => {
+        this.store.retryBootstrapNative();
+      })
+    }
+    .width('100%')
+    .height('100%')
+    .justifyContent(FlexAlign.Center)
+    .backgroundColor(LinenColors.background)
+  }
+
+  build() {
+    Stack() {
+      if (this.store.bootstrapping) {
+        this.bootstrapLoadingView()
+      } else if (this.store.bootstrapFailed) {
+        this.bootstrapErrorView()
+      } else {
+        Navigation(this.navStack) {
+          Tabs({ barPosition: BarPosition.End, index: this.activeTab }) {
+            TabContent() {
+              InboxView({
+                onOpenEmail: (emailId: string) => this.openEmailDetail(emailId),
+                onOpenCompose: () => this.openComposeNew(),
+                onOpenDrafts: () => this.openDrafts(),
+                onOpenAccounts: () => {
+                  this.activeTab = 3;
+                }
+              })
+            }
+            .tabBar(this.tabItem({
+              tabIndex: 0,
+              tabLabel: '邮件',
+              tabIcon: 'mail',
+              tabFilledIcon: 'mailFilled',
+              tabBadge: this.store.unreadCount
+            }))
+
+            TabContent() {
+              ContactsView({
+                onOpenContact: (contactId: string) => this.openContactDetail(contactId),
+                onComposeTo: (emailAddress: string) => this.openComposeTo(emailAddress)
+              })
+            }
+            .tabBar(this.tabItem({
+              tabIndex: 1,
+              tabLabel: '联系人',
+              tabIcon: 'group',
+              tabFilledIcon: 'groupFilled',
+              tabBadge: 0
+            }))
+
+            TabContent() {
+              SystemSettingsView({
+                onOpenAccountPage: () => {
+                  this.activeTab = 3;
+                }
+              })
+            }
+            .tabBar(this.tabItem({
+              tabIndex: 2,
+              tabLabel: '设置',
+              tabIcon: 'sliders',
+              tabFilledIcon: 'slidersFilled',
+              tabBadge: 0
+            }))
+
+            TabContent() {
+              AccountView({
+                onOpenOnboarding: () => this.openOnboarding(),
+                onOpenSystemSettings: () => {
+                  this.activeTab = 2;
+                },
+                onOpenContacts: () => {
+                  this.activeTab = 1;
+                }
+              })
+            }
+            .tabBar(this.tabItem({
+              tabIndex: 3,
+              tabLabel: '账户',
+              tabIcon: 'account',
+              tabFilledIcon: 'accountFilled',
+              tabBadge: 0
+            }))
+          }
+          .barHeight(56)
+          .barBackgroundColor(LinenColors.surfaceLowest)
+          .animationDuration(180)
+          .scrollable(true)
+          .onChange((index: number) => {
+            this.activeTab = index;
+          })
+          .width('100%')
+          .height('100%')
+        }
+        .hideTitleBar(true)
+        .hideToolBar(true)
+        .mode(NavigationMode.Stack)
+        .navDestination(this.pageMap)
+        .width('100%')
+        .height('100%')
+        .backgroundColor(LinenColors.background)
+      }
+    }
     .width('100%')
     .height('100%')
     .backgroundColor(LinenColors.background)

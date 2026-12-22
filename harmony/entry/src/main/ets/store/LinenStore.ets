@@ -62,6 +62,68 @@ import { LinenNotificationService } from '../service/LinenNotificationService';
 const LOG_DOMAIN: number = 0x4C4D;
 const LOG_TAG: string = 'LinenStore';
 
+interface ParsedSummaryPayload {
+  conclusion?: string;
+  actionItems?: string[];
+  deadline?: string | null;
+}
+
+function stripReasoningTags(raw: string): string {
+  return raw
+    .replace(/<think>[\s\S]*?<\/think>/gi, '')
+    .replace(/<reasoning>[\s\S]*?<\/reasoning>/gi, '')
+    .trim();
+}
+
+function computeContentHash(text: string): string {
+  let hash: number = 2166136261;
+  for (let i = 0; i < text.length; i++) {
+    hash ^= text.charCodeAt(i);
+    hash = Math.imul(hash, 16777619) >>> 0;
+  }
+  return `${hash.toString(16)}-${text.length}`;
+}
+
+function parseStructuredSummary(rawReply: string): ParsedSummaryPayload {
+  const cleaned: string = stripReasoningTags(rawReply);
+  const fencedMatch: RegExpMatchArray | null = cleaned.match(/```(?:json)?\s*([\s\S]*?)```/i);
+  const candidate: string = fencedMatch !== null && fencedMatch.length > 1 ? fencedMatch[1].trim() : cleaned;
+  const startIdx: number = candidate.indexOf('{');
+  const endIdx: number = candidate.lastIndexOf('}');
+  if (startIdx >= 0 && endIdx > startIdx) {
+    try {
+      const parsed: ParsedSummaryPayload = JSON.parse(candidate.substring(startIdx, endIdx + 1)) as ParsedSummaryPayload;
+      if (parsed.conclusion !== undefined && parsed.conclusion.trim().length > 0) {
+        return parsed;
+      }
+    } catch (_err) {
+      // Fall back to plain-text conclusion below
+    }
+  }
+  const fallback: ParsedSummaryPayload = {
+    conclusion: cleaned,
+    actionItems: [],
+    deadline: null
+  };
+  return fallback;
+}
+
+function formatSummaryDisplay(
+  providerLabel: string,
+  conclusion: string,
+  actionItems: string[],
+  deadline: string | null | undefined
+): string {
+  const parts: string[] = [`【AI 摘要 · ${providerLabel}】`, conclusion.trim()];
+  if (actionItems.length > 0) {
+    parts.push(`待办事项：\n• ${actionItems.join('\n• ')}`);
+  }
+  if (deadline !== undefined && deadline !== null && deadline.trim().length > 0) {
+    parts.push(`截止时间：${deadline.trim()}`);
+  }
+  return parts.join('\n\n');
+}
+
 export class FolderSummary {
   inbox: number = 0;
   unread: number = 0;
@@ -103,19 +165,23 @@ export class LinenStore {
 
   private abilityContext: common.UIAbilityContext | null = null;
   private lastSilentSyncMs: number = 0;
+  private lastFilesDir: string = '';
 
+  @Trace bootstrapping: boolean = true;
+  @Trace bootstrapFailed: boolean = false;
   @Trace nativeReady: boolean = false;
-  @Trace engineMode: string = 'preview';
+  @Trace engineMode: string = 'initializing';
   @Trace engineVersion: string = '1.0.0';
   @Trace dataDir: string = '';
   @Trace lastError: string = '';
 
-  @Trace emails: EmailItem[] = buildSeedEmails();
-  @Trace contacts: ContactItem[] = buildSeedContacts();
-  @Trace accounts: AccountItem[] = buildSeedAccounts();
-  @Trace labels: LabelItem[] = buildSeedLabels();
-  @Trace filters: FilterRuleItem[] = buildSeedFilters();
-  @Trace llmProfiles: LlmProfileItem[] = buildSeedLlmProfiles();
+  // Start empty to prevent flashing fake seed accounts/emails on real-device cold start.
+  @Trace emails: EmailItem[] = [];
+  @Trace contacts: ContactItem[] = [];
+  @Trace accounts: AccountItem[] = [];
+  @Trace labels: LabelItem[] = [];
+  @Trace filters: FilterRuleItem[] = [];
+  @Trace llmProfiles: LlmProfileItem[] = [];
   @Trace drafts: DraftItem[] = [];
   @Trace imapFolders: ImapFolderItemDto[] = [];
   @Trace profile: UserProfileModel = new UserProfileModel();
@@ -124,10 +190,18 @@ export class LinenStore {
   @Trace activeFolder: string = 'inbox';
   @Trace composePrefill: ComposePrefill = new ComposePrefill();
   @Trace syncing: boolean = false;
-  @Trace lastSyncLabel: string = '刚刚同步';
+  @Trace lastSyncLabel: string = '尚未同步';
   @Trace selectedContactId: string = '';
 
   private constructor() {
+    this.profile.displayName = '我的邮箱';
+    this.profile.initial = '我';
+    this.profile.primaryEmail = '';
+    this.profile.signature = '';
+    this.settings.blocklist = [];
+    this.settings.blocklistCount = 0;
+    this.settings.cacheText = '正在读取本地存储状态...';
+    this.settings.cacheBytesText = '0 KB';
   }
 
   setAbilityContext(ctx: common.UIAbilityContext): void {
@@ -138,10 +212,30 @@ export class LinenStore {
     return this.abilityContext;
   }
 
+  loadPreviewSeedData(): void {
+    this.emails = buildSeedEmails();
+    this.contacts = buildSeedContacts();
+    this.accounts = buildSeedAccounts();
+    this.labels = buildSeedLabels();
+    this.filters = buildSeedFilters();
+    this.llmProfiles = buildSeedLlmProfiles();
+    this.drafts = [];
+    this.profile = new UserProfileModel();
+    this.settings = new SystemSettingsModel();
+    this.lastSyncLabel = '示例预览';
+  }
+
   async bootstrapNative(filesDir: string): Promise<boolean> {
+    this.lastFilesDir = filesDir;
+    this.bootstrapping = true;
+    this.bootstrapFailed = false;
+    this.lastError = '';
+
     if (!LinenNativeBridge.isNativeAvailable()) {
       this.nativeReady = false;
       this.engineMode = 'preview';
+      this.loadPreviewSeedData();
+      this.bootstrapping = false;
       hilog.info(LOG_DOMAIN, LOG_TAG, 'liblinenmail_ohos.so not present; running in seed preview mode');
       return false;
     }
@@ -155,15 +249,29 @@ export class LinenStore {
       this.engineMode = 'native';
       this.lastError = '';
       await this.reloadWorkspace();
+      this.bootstrapping = false;
       return true;
     } catch (err) {
-      const msg: string = extractErrorMessage(err as Object, '初始化 Rust 引擎失败');
+      const msg: string = extractErrorMessage(err as Object, '初始化 Rust 本地数据库引擎失败');
       this.lastError = msg;
       this.nativeReady = false;
-      this.engineMode = 'preview';
+      this.bootstrapFailed = true;
+      this.engineMode = 'error';
+      this.bootstrapping = false;
       hilog.error(LOG_DOMAIN, LOG_TAG, 'bootstrapNative failed: %{public}s', msg);
       return false;
     }
+  }
+
+  async retryBootstrapNative(): Promise<boolean> {
+    const dir: string = this.lastFilesDir.length > 0
+      ? this.lastFilesDir
+      : (this.abilityContext !== null ? this.abilityContext.filesDir : '');
+    if (dir.length === 0) {
+      this.lastError = '未能获取应用沙盒 filesDir 路径';
+      return false;
+    }
+    return await this.bootstrapNative(dir);
   }
 
   async reloadWorkspace(): Promise<void> {
@@ -490,7 +598,7 @@ export class LinenStore {
   }
 
   // ---------------------------------------------------------------------------
-  // Email Mutations (Optimistic UI + Rust Persistence)
+  // Email Mutations (Optimistic UI + Rust Persistence & Full Rollbacks)
   // ---------------------------------------------------------------------------
 
   toggleStar(emailId: string): void {
@@ -554,21 +662,36 @@ export class LinenStore {
       return;
     }
     const prevFolder: string = item.folder;
+    const prevArchived: boolean = item.archived;
     item.folder = folder;
+    if (folder === 'archive') {
+      item.archived = true;
+    } else if (folder === 'inbox') {
+      item.archived = false;
+    }
+
     if (this.nativeReady) {
       if (folder === 'archive') {
         LinenNativeBridge.updateEmailFlags(emailId, null, null, true, null).catch((err: Object) => {
           item.folder = prevFolder;
+          item.archived = prevArchived;
           hilog.error(LOG_DOMAIN, LOG_TAG, 'archive persist failed: %{public}s', String(err));
         });
       } else if (folder === 'trash') {
         LinenNativeBridge.deleteEmail(emailId).catch((err: Object) => {
           item.folder = prevFolder;
+          item.archived = prevArchived;
           hilog.error(LOG_DOMAIN, LOG_TAG, 'trash persist failed: %{public}s', String(err));
         });
       } else {
-        LinenNativeBridge.moveEmailToFolder(emailId, folder).catch((err: Object) => {
+        const persistTask: Promise<void> = (prevArchived && folder === 'inbox')
+          ? LinenNativeBridge.updateEmailFlags(emailId, null, null, false, null).then(() =>
+            LinenNativeBridge.moveEmailToFolder(emailId, folder)
+          )
+          : LinenNativeBridge.moveEmailToFolder(emailId, folder);
+        persistTask.catch((err: Object) => {
           item.folder = prevFolder;
+          item.archived = prevArchived;
           hilog.error(LOG_DOMAIN, LOG_TAG, 'moveEmail persist failed: %{public}s', String(err));
         });
       }
@@ -599,13 +722,23 @@ export class LinenStore {
   }
 
   emptyTrash(): number {
-    const before = this.emails.length;
-    this.emails = this.emails.filter((item: EmailItem): boolean => item.folder !== 'trash');
-    const removed: number = before - this.emails.length;
+    const prev: EmailItem[] = this.emails;
+    const scopeAccountId: string = this.activeAccountId;
+    this.emails = this.emails.filter((item: EmailItem): boolean => {
+      if (item.folder !== 'trash') {
+        return true;
+      }
+      if (scopeAccountId !== 'all' && item.accountId !== scopeAccountId) {
+        return true;
+      }
+      return false;
+    });
+    const removed: number = prev.length - this.emails.length;
     if (this.nativeReady) {
-      const accountId: string | undefined = this.activeAccountId !== 'all' ? this.activeAccountId : undefined;
+      const accountId: string | undefined = scopeAccountId !== 'all' ? scopeAccountId : undefined;
       LinenNativeBridge.emptyTrash(accountId).catch((err: Object) => {
-        hilog.error(LOG_DOMAIN, LOG_TAG, 'emptyTrash failed: %{public}s', String(err));
+        this.emails = prev;
+        hilog.error(LOG_DOMAIN, LOG_TAG, 'emptyTrash failed and rolled back: %{public}s', String(err));
       });
     }
     return removed;
@@ -678,7 +811,19 @@ export class LinenStore {
     this.composePrefill.reset();
     this.composePrefill.accountId = email.accountId;
     this.composePrefill.recipients = [email.emailAddress];
-    this.composePrefill.inReplyToId = email.messageId.length > 0 ? email.messageId : email.id;
+    // Strictly use RFC 5322 Message-ID; never substitute internal SQLite primary key.
+    this.composePrefill.inReplyToId = email.messageId.trim();
+    const refs: string[] = [];
+    for (let i = 0; i < email.references.length; i++) {
+      const r: string = email.references[i].trim();
+      if (r.length > 0 && refs.indexOf(r) < 0) {
+        refs.push(r);
+      }
+    }
+    if (this.composePrefill.inReplyToId.length > 0 && refs.indexOf(this.composePrefill.inReplyToId) < 0) {
+      refs.push(this.composePrefill.inReplyToId);
+    }
+    this.composePrefill.references = refs;
     const subject = email.subject;
     this.composePrefill.subject = subject.indexOf('回复：') === 0 ? subject : `回复：${subject}`;
     this.composePrefill.body = `\n\n—— 原邮件 ——\n${email.sender} 写道：\n${email.paragraphs.join('\n')}`;
@@ -735,9 +880,11 @@ export class LinenStore {
   }
 
   deleteDraft(draftId: string): void {
+    const prev: DraftItem[] = this.drafts;
     this.drafts = this.drafts.filter((item: DraftItem): boolean => item.id !== draftId);
     if (this.nativeReady) {
       LinenNativeBridge.deleteDraft(draftId).catch((err: Object) => {
+        this.drafts = prev;
         hilog.error(LOG_DOMAIN, LOG_TAG, 'deleteDraft persist failed: %{public}s', String(err));
       });
     }
@@ -777,7 +924,8 @@ export class LinenStore {
     subject: string,
     body: string,
     attachment: MailAttachment | null,
-    inReplyTo?: string
+    inReplyTo?: string,
+    references?: string[]
   ): Promise<string> {
     if (!this.nativeReady) {
       this.sendEmail(recipients, cc, subject, body, attachment);
@@ -795,7 +943,8 @@ export class LinenStore {
       subject,
       body,
       attachment,
-      inReplyTo ?? null
+      inReplyTo ?? null,
+      references
     );
     const sentDto = await LinenNativeBridge.sendEmail(payload);
     const mapped: EmailItem = mapEmailFromDto(sentDto);
@@ -804,7 +953,7 @@ export class LinenStore {
   }
 
   // ---------------------------------------------------------------------------
-  // Account Management
+  // Account Management (with Failure Rollbacks)
   // ---------------------------------------------------------------------------
 
   async testAccountConnectionNative(input: TestConnectionInputDto): Promise<TestConnectionResultDto> {
@@ -831,22 +980,35 @@ export class LinenStore {
   }
 
   setDefaultAccount(accountId: string): void {
+    const prevDefaults: Map<string, boolean> = new Map<string, boolean>();
     for (const account of this.accounts) {
+      prevDefaults.set(account.id, account.isDefault);
       account.isDefault = account.id === accountId;
     }
     if (this.nativeReady) {
       LinenNativeBridge.setDefaultAccount(accountId).catch((err: Object) => {
-        hilog.error(LOG_DOMAIN, LOG_TAG, 'setDefaultAccount failed: %{public}s', String(err));
+        for (const account of this.accounts) {
+          const oldVal: boolean | undefined = prevDefaults.get(account.id);
+          if (oldVal !== undefined) {
+            account.isDefault = oldVal;
+          }
+        }
+        hilog.error(LOG_DOMAIN, LOG_TAG, 'setDefaultAccount failed and rolled back: %{public}s', String(err));
       });
     }
   }
 
   async deleteAccountNative(accountId: string): Promise<void> {
-    const next: AccountItem[] = this.accounts.filter((acc: AccountItem): boolean => acc.id !== accountId);
-    this.accounts = next;
+    const prev: AccountItem[] = this.accounts;
+    this.accounts = this.accounts.filter((acc: AccountItem): boolean => acc.id !== accountId);
     if (this.nativeReady) {
-      await LinenNativeBridge.deleteAccount(accountId);
-      await this.reloadWorkspace();
+      try {
+        await LinenNativeBridge.deleteAccount(accountId);
+        await this.reloadWorkspace();
+      } catch (err) {
+        this.accounts = prev;
+        throw err instanceof Error ? err : new Error(extractErrorMessage(err as Object, '删除邮箱账户失败'));
+      }
     }
   }
 
@@ -967,7 +1129,8 @@ export class LinenStore {
       messages: [sysMsg, userMsg]
     };
 
-    const reply: string = await LinenNativeBridge.invokeLlmChat(req);
+    const rawReply: string = await LinenNativeBridge.invokeLlmChat(req);
+    const reply: string = stripReasoningTags(rawReply);
     const lines: string[] = reply.split('\n').filter((line: string): boolean => line.trim().length > 0);
     const record: EmailTranslationRecordDto = {
       emailId: email.id,
@@ -987,12 +1150,10 @@ export class LinenStore {
       return `核心结论：${email.subject}\n发件人：${email.sender}（预览模式）`;
     }
     const cacheKey: string = `single:${email.id}`;
+    const expectedHash: string = computeContentHash(`${email.subject}\n${email.bodyText}`);
     const cached: EmailSummaryRecordDto | null = await LinenNativeBridge.getEmailSummary(cacheKey);
-    if (cached !== null && cached.conclusion.length > 0) {
-      const actionsText: string = cached.actionItems.length > 0
-        ? `\n待办事项：\n• ${cached.actionItems.join('\n• ')}`
-        : '';
-      return `【AI 摘要 · ${cached.providerLabel}】\n${cached.conclusion}${actionsText}`;
+    if (cached !== null && cached.conclusion.length > 0 && cached.contentHash === expectedHash) {
+      return formatSummaryDisplay(cached.providerLabel, cached.conclusion, cached.actionItems, cached.deadline);
     }
 
     const activeProfile: LlmProfileItem | null = this.activeLlmProfile();
@@ -1002,7 +1163,7 @@ export class LinenStore {
 
     const sysMsg: LlmChatMessageDto = {
       role: 'system',
-      content: '你是素笺邮件摘要助手。请用 2-3 句简明中文提炼这封邮件的核心结论、关键待办事项和截止时间（如有）。'
+      content: '你是素笺邮件摘要助手。请仅返回严格 JSON（不要附加解释文字），字段为：{"conclusion":"1-2句核心结论","actionItems":["待办项1"],"deadline":"截止时间或null"}。'
     };
     const userMsg: LlmChatMessageDto = {
       role: 'user',
@@ -1018,20 +1179,27 @@ export class LinenStore {
       messages: [sysMsg, userMsg]
     };
 
-    const reply: string = await LinenNativeBridge.invokeLlmChat(req);
+    const rawReply: string = await LinenNativeBridge.invokeLlmChat(req);
+    const parsed: ParsedSummaryPayload = parseStructuredSummary(rawReply);
+    const conclusion: string = (parsed.conclusion ?? '').trim();
+    const actionItems: string[] = parsed.actionItems ?? [];
+    const deadline: string | null = parsed.deadline !== undefined && parsed.deadline !== null && parsed.deadline.trim().length > 0
+      ? parsed.deadline.trim()
+      : null;
+
     const record: EmailSummaryRecordDto = {
       cacheKey: cacheKey,
       emailId: email.id,
       scope: 'single',
-      contentHash: `${email.subject.length}-${email.bodyText.length}`,
-      conclusion: reply,
-      actionItems: [],
-      deadline: null,
+      contentHash: expectedHash,
+      conclusion: conclusion,
+      actionItems: actionItems,
+      deadline: deadline,
       providerLabel: activeProfile.profileName,
       updatedAt: ''
     };
     await LinenNativeBridge.saveEmailSummary(record);
-    return `【AI 摘要 · ${activeProfile.profileName}】\n${reply}`;
+    return formatSummaryDisplay(activeProfile.profileName, conclusion, actionItems, deadline);
   }
 
   async polishDraftNative(bodyText: string): Promise<string> {
@@ -1059,11 +1227,12 @@ export class LinenStore {
       apiFormat: null,
       messages: [sysMsg, userMsg]
     };
-    return await LinenNativeBridge.invokeLlmChat(req);
+    const rawReply: string = await LinenNativeBridge.invokeLlmChat(req);
+    return stripReasoningTags(rawReply);
   }
 
   // ---------------------------------------------------------------------------
-  // Rules, Labels, LLM Profiles, Preferences & Cache
+  // Rules, Labels, LLM Profiles, Preferences & Cache (with Failure Rollbacks)
   // ---------------------------------------------------------------------------
 
   toggleFilter(filterId: string): void {
@@ -1089,41 +1258,55 @@ export class LinenStore {
   }
 
   deleteFilterRule(filterId: string): void {
+    const prev: FilterRuleItem[] = this.filters;
     this.filters = this.filters.filter((item: FilterRuleItem): boolean => item.id !== filterId);
     if (this.nativeReady) {
       LinenNativeBridge.deleteFilterRule(filterId).catch((err: Object) => {
-        hilog.error(LOG_DOMAIN, LOG_TAG, 'deleteFilterRule failed: %{public}s', String(err));
+        this.filters = prev;
+        hilog.error(LOG_DOMAIN, LOG_TAG, 'deleteFilterRule failed and rolled back: %{public}s', String(err));
       });
     }
   }
 
   deleteLabel(labelId: string): void {
+    const prev: LabelItem[] = this.labels;
     this.labels = this.labels.filter((item: LabelItem): boolean => item.id !== labelId);
     if (this.nativeReady) {
       LinenNativeBridge.deleteLabel(labelId).catch((err: Object) => {
-        hilog.error(LOG_DOMAIN, LOG_TAG, 'deleteLabel failed: %{public}s', String(err));
+        this.labels = prev;
+        hilog.error(LOG_DOMAIN, LOG_TAG, 'deleteLabel failed and rolled back: %{public}s', String(err));
       });
     }
   }
 
   setActiveLlm(profileId: string): void {
+    const prevActives: Map<string, boolean> = new Map<string, boolean>();
     for (const profile of this.llmProfiles) {
+      prevActives.set(profile.id, profile.active);
       profile.active = profile.id === profileId;
     }
     if (this.nativeReady) {
       LinenNativeBridge.activateLlmProfile(profileId).catch((err: Object) => {
-        hilog.error(LOG_DOMAIN, LOG_TAG, 'activateLlmProfile failed: %{public}s', String(err));
+        for (const profile of this.llmProfiles) {
+          const oldVal: boolean | undefined = prevActives.get(profile.id);
+          if (oldVal !== undefined) {
+            profile.active = oldVal;
+          }
+        }
+        hilog.error(LOG_DOMAIN, LOG_TAG, 'activateLlmProfile failed and rolled back: %{public}s', String(err));
       });
     }
   }
 
   deleteLlmProfile(profileId: string): void {
+    const prev: LlmProfileItem[] = this.llmProfiles;
     this.llmProfiles = this.llmProfiles.filter((p: LlmProfileItem): boolean => p.id !== profileId);
     if (this.nativeReady) {
       LinenNativeBridge.deleteLlmProfile(profileId).then(() => {
         this.reloadWorkspace();
       }).catch((err: Object) => {
-        hilog.error(LOG_DOMAIN, LOG_TAG, 'deleteLlmProfile failed: %{public}s', String(err));
+        this.llmProfiles = prev;
+        hilog.error(LOG_DOMAIN, LOG_TAG, 'deleteLlmProfile failed and rolled back: %{public}s', String(err));
       });
     }
   }

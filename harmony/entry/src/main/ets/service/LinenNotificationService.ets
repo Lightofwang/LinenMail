@@ -51,42 +51,43 @@ export class LinenNotificationService {
     }
 
     const list: SyncedMailNotificationDto[] = outcome.incomingNotifications;
-    try {
-      if (list.length === 1) {
-        const item: SyncedMailNotificationDto = list[0];
-        const title: string = item.sender.length > 0 ? item.sender : item.senderEmail;
-        const body: string = item.preview.length > 0 ? `${item.subject} — ${item.preview}` : item.subject;
-        await LinenNotificationService.publishBasic(title, body, item.ruleName ?? '新邮件');
-        return 1;
-      }
-
-      const first: SyncedMailNotificationDto = list[0];
-      const title: string = `收到 ${list.length} 封新邮件`;
-      const summary: string = `${first.sender}：${first.subject} 等 ${list.length} 封`;
-      await LinenNotificationService.publishBasic(title, summary, '素笺收件箱');
-      return list.length;
-    } catch (err) {
-      hilog.error(LOG_DOMAIN, LOG_TAG, 'Failed to publish mail notification: %{public}s', String(err));
-      return 0;
+    if (list.length === 1) {
+      const item: SyncedMailNotificationDto = list[0];
+      const title: string = item.sender.length > 0 ? item.sender : item.senderEmail;
+      const body: string = item.preview.length > 0 ? `${item.subject} — ${item.preview}` : item.subject;
+      const published: boolean = await LinenNotificationService.publishBasic(title, body, item.ruleName ?? '新邮件');
+      return published ? 1 : 0;
     }
+
+    const first: SyncedMailNotificationDto = list[0];
+    const title: string = `收到 ${list.length} 封新邮件`;
+    const summary: string = `${first.sender}：${first.subject} 等 ${list.length} 封`;
+    const published: boolean = await LinenNotificationService.publishBasic(title, summary, '素笺收件箱');
+    return published ? list.length : 0;
   }
 
-  private static async publishBasic(title: string, text: string, additionalText: string): Promise<void> {
-    const content: notificationManager.NotificationBasicContent = {
-      title: title,
-      text: text,
-      additionalText: additionalText
-    };
-    const notificationContent: notificationManager.NotificationContent = {
-      notificationContentType: notificationManager.ContentType.NOTIFICATION_CONTENT_BASIC_TEXT,
-      normal: content
-    };
-    const request: notificationManager.NotificationRequest = {
-      id: LinenNotificationService.nextId,
-      notificationSlotType: notificationManager.SlotType.CONTENT_INFORMATION,
-      content: notificationContent
-    };
-    LinenNotificationService.nextId += 1;
-    await notificationManager.publish(request);
+  private static async publishBasic(title: string, text: string, additionalText: string): Promise<boolean> {
+    try {
+      const content: notificationManager.NotificationBasicContent = {
+        title: title,
+        text: text,
+        additionalText: additionalText
+      };
+      const notificationContent: notificationManager.NotificationContent = {
+        notificationContentType: notificationManager.ContentType.NOTIFICATION_CONTENT_BASIC_TEXT,
+        normal: content
+      };
+      const request: notificationManager.NotificationRequest = {
+        id: LinenNotificationService.nextId,
+        notificationSlotType: notificationManager.SlotType.CONTENT_INFORMATION,
+        content: notificationContent
+      };
+      LinenNotificationService.nextId += 1;
+      await notificationManager.publish(request);
+      return true;
+    } catch (err) {
+      hilog.error(LOG_DOMAIN, LOG_TAG, 'Failed to publish mail notification: %{public}s', String(err));
+      return false;
+    }
   }
 }

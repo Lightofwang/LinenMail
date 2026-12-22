@@ -21,7 +21,9 @@ import {
   LlmChatRequestDto,
   LlmProfileDto,
   LoadOlderResultDto,
+  ScheduledEmailItemDto,
   SendEmailPayloadDto,
+  SmartFolderItemDto,
   SyncOutcomeDto,
   SystemSettingsStateDto,
   TestConnectionInputDto,
@@ -199,6 +201,23 @@ export class LinenNativeBridge {
     return JSON.parse(raw) as EmailItemDto;
   }
 
+  static async scheduleEmail(item: ScheduledEmailItemDto): Promise<ScheduledEmailItemDto> {
+    LinenNativeBridge.ensureNative();
+    const raw: string = await nativeLib.scheduleEmail(JSON.stringify(item));
+    return JSON.parse(raw) as ScheduledEmailItemDto;
+  }
+
+  static async cancelScheduledEmail(id: string): Promise<void> {
+    LinenNativeBridge.ensureNative();
+    await nativeLib.cancelScheduledEmail(id);
+  }
+
+  static async dispatchDueScheduledEmails(): Promise<string[]> {
+    LinenNativeBridge.ensureNative();
+    const raw: string = await nativeLib.dispatchDueScheduledEmails();
+    return JSON.parse(raw) as string[];
+  }
+
   static async saveDraft(draft: DraftItemDto): Promise<DraftItemDto> {
     LinenNativeBridge.ensureNative();
     const raw: string = await nativeLib.saveDraft(JSON.stringify(draft));
@@ -288,6 +307,21 @@ export class LinenNativeBridge {
   static async deleteFilterRule(id: string): Promise<void> {
     LinenNativeBridge.ensureNative();
     await nativeLib.deleteFilterRule(id);
+  }
+
+  static async saveSmartFolder(folder: SmartFolderItemDto): Promise<void> {
+    LinenNativeBridge.ensureNative();
+    await nativeLib.saveSmartFolder(JSON.stringify(folder));
+  }
+
+  static async toggleSmartFolder(id: string): Promise<void> {
+    LinenNativeBridge.ensureNative();
+    await nativeLib.toggleSmartFolder(id);
+  }
+
+  static async deleteSmartFolder(id: string): Promise<void> {
+    LinenNativeBridge.ensureNative();
+    await nativeLib.deleteSmartFolder(id);
   }
 
   static async saveLabel(id: string, name: string, dotClass: string): Promise<void> {

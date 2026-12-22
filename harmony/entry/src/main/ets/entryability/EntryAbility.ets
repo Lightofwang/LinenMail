@@ -15,7 +15,7 @@ export default class EntryAbility extends UIAbility {
     store.bootstrapNative(filesDir).then((ready: boolean) => {
       hilog.info(DOMAIN, TAG, 'Native Rust engine bootstrap complete: ready=%{public}s', String(ready));
     }).catch((err: Object) => {
-      hilog.warn(DOMAIN, TAG, 'Native Rust engine fallback to preview mode: %{public}s', String(err));
+      hilog.warn(DOMAIN, TAG, 'Native Rust engine bootstrap exception: %{public}s', String(err));
     });
   }
 
@@ -38,12 +38,6 @@ export default class EntryAbility extends UIAbility {
       this.context.getApplicationContext().setColorMode(ConfigurationConstant.ColorMode.COLOR_MODE_LIGHT);
     } catch (err) {
       hilog.error(DOMAIN, TAG, 'Failed to set colorMode. Cause: %{public}s', JSON.stringify(err));
-    }
-
-    try {
-      windowStage.getMainWindowSync().setWindowBackgroundColor('#FFF8F6');
-    } catch (err) {
-      hilog.error(DOMAIN, TAG, 'Failed to set window background. Cause: %{public}s', JSON.stringify(err));
     }
   }
 

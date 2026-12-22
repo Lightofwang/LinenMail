@@ -1,5 +1,6 @@
 import { LinenColors } from '../theme/LinenTheme';
 import { LinenIcon } from '../common/LinenIcon';
+import { showLinenToast } from '../common/LinenToast';
 import {
   LinenAvatar,
   LinenBadge,
@@ -163,7 +164,7 @@ export struct InboxView {
   }
 
   petShowToast(message: string): void {
-    this.getUIContext().getPromptAction().showToast({ message: message, duration: 1600 });
+    showLinenToast(this.getUIContext(), message, 1600);
   }
 
   handleRowTap(email: EmailItem): void {

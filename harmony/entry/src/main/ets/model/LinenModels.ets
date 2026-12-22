@@ -140,13 +140,25 @@ export class ContactAttachmentItem {
   dateLabel: string = '';
   direction: string = '对方发送';
   isImage: boolean = false;
+  emailId: string = '';
+  attachmentId: string = '';
 
-  constructor(name: string, sizeText: string, dateLabel: string, direction: string, isImage: boolean) {
+  constructor(
+    name: string,
+    sizeText: string,
+    dateLabel: string,
+    direction: string,
+    isImage: boolean,
+    emailId?: string,
+    attachmentId?: string
+  ) {
     this.name = name;
     this.sizeText = sizeText;
     this.dateLabel = dateLabel;
     this.direction = direction;
     this.isImage = isImage;
+    this.emailId = emailId ?? '';
+    this.attachmentId = attachmentId ?? '';
   }
 }
 
@@ -386,6 +398,7 @@ export class ComposePrefill {
   body: string = '';
   attachment: MailAttachment | null = null;
   inReplyToId: string = '';
+  references: string[] = [];
 
   reset(): void {
     this.draftId = '';
@@ -396,6 +409,7 @@ export class ComposePrefill {
     this.body = '';
     this.attachment = null;
     this.inReplyToId = '';
+    this.references = [];
   }
 }
 

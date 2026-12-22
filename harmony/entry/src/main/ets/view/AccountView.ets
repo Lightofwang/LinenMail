@@ -1,5 +1,7 @@
+import { pasteboard } from '@kit.BasicServicesKit';
 import { LinenColors } from '../theme/LinenTheme';
 import { LinenIcon } from '../common/LinenIcon';
+import { showLinenToast } from '../common/LinenToast';
 import { LinenAvatar } from '../common/LinenWidgets';
 import { AccountItem } from '../model/LinenModels';
 import { LinenStore } from '../store/LinenStore';
@@ -13,6 +15,28 @@ import {
   CardDavConfigStateDto,
   ContactSyncResultDto
 } from '../service/LinenNativeDtos';
+
+async function copyTextToClipboard(text: string): Promise<boolean> {
+  try {
+    const data: pasteboard.PasteData = pasteboard.createData(pasteboard.MIMETYPE_TEXT_PLAIN, text);
+    const systemPasteboard: pasteboard.SystemPasteboard = pasteboard.getSystemPasteboard();
+    await systemPasteboard.setData(data);
+    return true;
+  } catch (_err) {
+    return false;
+  }
+}
+
+async function readTextFromClipboard(): Promise<string> {
+  try {
+    const systemPasteboard: pasteboard.SystemPasteboard = pasteboard.getSystemPasteboard();
+    const data: pasteboard.PasteData = await systemPasteboard.getData();
+    const text: string = data.getPrimaryText();
+    return text !== undefined && text !== null ? text : '';
+  } catch (_err) {
+    return '';
+  }
+}
 
 @ComponentV2
 export struct AccountView {
@@ -28,11 +52,14 @@ export struct AccountView {
   @Local activeNav: string = 'accounts';
   @Local sectionOffsets: number[] = [0, 0, 0, 0];
 
-  // Modal sheet state: '', 'exportBackup', 'importBackup', 'carddav', 'profile'
+  // Modal sheet state: '', 'exportBackup', 'pasteBackup', 'importBackup', 'carddav', 'profile'
   @Local modalMode: string = '';
   @Local modalBusy: boolean = false;
   @Local backupPassphrase: string = '';
   @Local backupPassphraseConfirm: string = '';
+  @Local lastExportedCiphertext: string = '';
+  @Local lastExportedSummary: string = '';
+  @Local pastedBackupText: string = '';
   @Local pendingBackupFileName: string = '';
   @Local pendingBackupContent: string = '';
   @Local pendingBackupMeta: string = '';
@@ -60,7 +87,7 @@ export struct AccountView {
   }
 
   petShowToast(message: string): void {
-    this.getUIContext().getPromptAction().showToast({ message: message, duration: 2000 });
+    showLinenToast(this.getUIContext(), message, 2000);
   }
 
   jumpTo(index: number): void {
@@ -75,6 +102,9 @@ export struct AccountView {
     this.modalBusy = false;
     this.backupPassphrase = '';
     this.backupPassphraseConfirm = '';
+    this.lastExportedCiphertext = '';
+    this.lastExportedSummary = '';
+    this.pastedBackupText = '';
     this.pendingBackupContent = '';
     this.pendingBackupFileName = '';
     this.pendingBackupMeta = '';
@@ -164,7 +194,105 @@ export struct AccountView {
     }
     this.backupPassphrase = '';
     this.backupPassphraseConfirm = '';
+    this.lastExportedCiphertext = '';
+    this.lastExportedSummary = '';
     this.modalMode = 'exportBackup';
+  }
+
+  openPasteBackupModal(): void {
+    if (!this.store.nativeReady) {
+      this.petShowToast('请先编译并加载 liblinenmail_ohos.so 原生内核');
+      return;
+    }
+    this.pastedBackupText = '';
+    this.modalMode = 'pasteBackup';
+  }
+
+  handlePasteFromClipboard(): void {
+    readTextFromClipboard().then((text: string) => {
+      const trimmed: string = text.trim();
+      if (trimmed.length === 0) {
+        this.petShowToast('系统剪贴板为空或未包含文本');
+        return;
+      }
+      this.pastedBackupText = trimmed;
+      this.petShowToast('已从剪贴板粘贴加密文本');
+    });
+  }
+
+  handleInspectPastedBackup(): void {
+    if (this.modalBusy) {
+      return;
+    }
+    const content: string = this.pastedBackupText.trim();
+    if (content.length === 0) {
+      this.petShowToast('请先粘贴加密备份文本');
+      return;
+    }
+    this.modalBusy = true;
+    this.store.inspectEncryptedBackupNative(content).then((meta: BackupEnvelopeMetaDto) => {
+      this.modalBusy = false;
+      this.pendingBackupFileName = '剪贴板粘贴备份';
+      this.pendingBackupContent = content;
+      this.pendingBackupMeta = `备份版本 v${meta.appVersion} · 创建于 ${meta.createdAt}`;
+      this.backupPassphrase = '';
+      this.restoreMode = 'merge';
+      this.modalMode = 'importBackup';
+    }).catch((err: Object) => {
+      this.modalBusy = false;
+      this.petShowToast(extractErrorMessage(err, '加密文本格式无效'));
+    });
+  }
+
+  handleCopyCachedCiphertext(): void {
+    if (this.lastExportedCiphertext.length === 0) {
+      return;
+    }
+    copyTextToClipboard(this.lastExportedCiphertext).then((copied: boolean) => {
+      if (copied) {
+        const summary: string = this.lastExportedSummary;
+        this.closeModal();
+        this.petShowToast(summary.length > 0 ? `已复制加密文本（${summary}）` : '已复制加密备份文本到剪贴板');
+      } else {
+        this.petShowToast('写入系统剪贴板失败');
+      }
+    });
+  }
+
+  handleRunExportBackupToClipboard(): void {
+    if (this.modalBusy) {
+      return;
+    }
+    const pass: string = this.backupPassphrase;
+    if (pass.length < 6) {
+      this.petShowToast('备份加密口令至少需要 6 个字符');
+      return;
+    }
+    if (pass !== this.backupPassphraseConfirm) {
+      this.petShowToast('两次输入的备份口令不一致');
+      return;
+    }
+    this.modalBusy = true;
+    this.store.exportEncryptedBackupNative(pass).then((result: BackupExportResultDto) => {
+      const content: string = result.content ?? '';
+      if (content.length === 0) {
+        throw new Error('加密备份内容为空');
+      }
+      copyTextToClipboard(content).then((copied: boolean) => {
+        this.modalBusy = false;
+        if (copied) {
+          this.closeModal();
+          this.petShowToast(`已复制加密备份文本（含 ${result.counts.accountsCount} 个账户）`);
+        } else {
+          this.lastExportedCiphertext = content;
+          this.lastExportedSummary = `含 ${result.counts.accountsCount} 个账户`;
+          this.petShowToast('写入剪贴板失败，可点击下方按钮重试或另存为文件');
+        }
+      });
+    }).catch((err: Object) => {
+      this.modalBusy = false;
+      this.petShowToast(extractErrorMessage(err, '生成加密备份失败'));
+    });
   }
 
   handleRunExportBackup(): void {
@@ -182,7 +310,7 @@ export struct AccountView {
     }
     const ctx = this.store.getAbilityContext();
     if (ctx === null) {
-      this.petShowToast('当前环境不支持系统文件保存器');
+      this.petShowToast('当前环境不支持系统文件保存器，请改用「复制加密文本」');
       return;
     }
     this.modalBusy = true;
@@ -192,15 +320,20 @@ export struct AccountView {
         throw new Error('加密备份内容为空');
       }
       LinenFileService.saveTextFile(ctx, result.fileName, content).then((savedName: string | null) => {
-        this.closeModal();
         if (savedName !== null) {
+          this.closeModal();
           this.petShowToast(`已导出加密备份：${savedName}（含 ${result.counts.accountsCount} 个账户）`);
         } else {
-          this.petShowToast('已取消保存备份文件');
+          this.modalBusy = false;
+          this.lastExportedCiphertext = content;
+          this.lastExportedSummary = `含 ${result.counts.accountsCount} 个账户`;
+          this.petShowToast('已取消文件保存，可直接点击下方复制刚生成的加密文本');
         }
       }).catch((err: Object) => {
         this.modalBusy = false;
-        this.petShowToast(extractErrorMessage(err, '保存备份文件失败'));
+        this.lastExportedCiphertext = content;
+        this.lastExportedSummary = `含 ${result.counts.accountsCount} 个账户`;
+        this.petShowToast(extractErrorMessage(err, '保存备份文件失败，可改用复制加密文本'));
       });
     }).catch((err: Object) => {
       this.modalBusy = false;
@@ -215,7 +348,7 @@ export struct AccountView {
     }
     const ctx = this.store.getAbilityContext();
     if (ctx === null) {
-      this.petShowToast('当前环境不支持系统文件选择器');
+      this.petShowToast('当前环境不支持系统文件选择器，可使用「粘贴加密文本恢复」');
       return;
     }
     LinenFileService.pickBackupFile(ctx).then((picked: PickedTextFile | null) => {
@@ -317,20 +450,22 @@ export struct AccountView {
     .padding({ left: 12, right: 14, top: 8, bottom: 8 })
     .borderRadius(14)
     .backgroundColor(primary ? LinenColors.primary : LinenColors.surfaceLow)
+    .margin({ right: 8, bottom: 8 })
     .onClick(onTap)
   }
 
   @Builder
-  navRow(index: number, iconName: string, label: string) {
+  navRow(index: number, navKey: string, iconName: string, label: string) {
     Row({ space: 10 }) {
       LinenIcon({
         iconName: iconName,
         iconSize: 18,
-        iconColor: this.activeNav === label ? LinenColors.primary : LinenColors.onSurfaceVariant
+        iconColor: this.activeNav === navKey ? LinenColors.primary : LinenColors.onSurfaceVariant
       })
       Text(label)
         .fontSize(13)
-        .fontColor(this.activeNav === label ? LinenColors.primary : LinenColors.onSurface)
+        .fontWeight(this.activeNav === navKey ? FontWeight.Medium : FontWeight.Normal)
+        .fontColor(this.activeNav === navKey ? LinenColors.primary : LinenColors.onSurface)
         .layoutWeight(1)
       LinenIcon({ iconName: 'chevronRight', iconSize: 15, iconColor: LinenColors.outline })
     }
@@ -338,7 +473,7 @@ export struct AccountView {
     .height(38)
     .padding({ left: 8, right: 6 })
     .borderRadius(9)
-    .backgroundColor(this.activeNav === label ? LinenColors.surfaceLow : Color.Transparent)
+    .backgroundColor(this.activeNav === navKey ? LinenColors.surfaceLow : Color.Transparent)
     .onClick(() => this.jumpTo(index))
   }
 
@@ -430,7 +565,7 @@ export struct AccountView {
             .fontWeight(FontWeight.Bold)
             .fontColor(LinenColors.onSurface)
             .width('100%')
-          Text('使用 PBKDF2-SHA256 + AES-256-GCM 独立口令二次加密，导出后可通过鸿蒙系统文件选择器安全保存，并与桌面端 / 安卓端互通恢复。')
+          Text('使用 PBKDF2-SHA256 + AES-256-GCM 独立口令二次加密，可另存为文件或直接复制加密文本跨端传输，与桌面端 / 安卓端完全互通。')
             .fontSize(11.5)
             .lineHeight(17)
             .fontColor(LinenColors.onSurfaceVariant)
@@ -457,18 +592,41 @@ export struct AccountView {
             .onChange((v: string) => {
               this.backupPassphraseConfirm = v;
             })
+
+          if (this.lastExportedCiphertext.length > 0) {
+            Row({ space: 8 }) {
+              Text(`已生成加密备份（${this.lastExportedSummary}）`)
+                .fontSize(11.5)
+                .fontColor(LinenColors.secondary)
+                .layoutWeight(1)
+              Text('一键复制')
+                .fontSize(12)
+                .fontWeight(FontWeight.Medium)
+                .fontColor(LinenColors.primary)
+                .padding({ left: 10, right: 10, top: 5, bottom: 5 })
+                .borderRadius(10)
+                .backgroundColor(LinenColors.surfaceLowest)
+                .onClick(() => this.handleCopyCachedCiphertext())
+            }
+            .width('100%')
+            .padding(10)
+            .borderRadius(12)
+            .backgroundColor(LinenColors.secondaryContainer)
+          }
+
           Row({ space: 8 }) {
-            Text('取消')
-              .fontSize(13)
-              .fontColor(LinenColors.onSurfaceVariant)
+            Text(this.modalBusy ? '加密中...' : '复制加密文本')
+              .fontSize(12.5)
+              .fontWeight(FontWeight.Medium)
+              .fontColor(LinenColors.primary)
               .textAlign(TextAlign.Center)
               .layoutWeight(1)
               .height(40)
               .borderRadius(20)
               .backgroundColor(LinenColors.surfaceLow)
-              .onClick(() => this.closeModal())
-            Text(this.modalBusy ? '正在加密导出...' : '加密并另存')
-              .fontSize(13)
+              .onClick(() => this.handleRunExportBackupToClipboard())
+            Text(this.modalBusy ? '正在导出...' : '加密并另存')
+              .fontSize(12.5)
               .fontWeight(FontWeight.Medium)
               .fontColor(LinenColors.onPrimary)
               .textAlign(TextAlign.Center)
@@ -479,6 +637,64 @@ export struct AccountView {
               .onClick(() => this.handleRunExportBackup())
           }
           .width('100%')
+
+          Text('取消')
+            .fontSize(12.5)
+            .fontColor(LinenColors.onSurfaceVariant)
+            .textAlign(TextAlign.Center)
+            .width('100%')
+            .height(34)
+            .onClick(() => this.closeModal())
+        } else if (this.modalMode === 'pasteBackup') {
+          Text('粘贴加密文本恢复配置')
+            .fontSize(15)
+            .fontWeight(FontWeight.Bold)
+            .fontColor(LinenColors.onSurface)
+            .width('100%')
+          Text('支持直接粘贴桌面端或鸿蒙端导出的 .linenbackup 加密 JSON 文本，无需经过文件管理器即可跨设备恢复。')
+            .fontSize(11.5)
+            .lineHeight(17)
+            .fontColor(LinenColors.onSurfaceVariant)
+            .width('100%')
+          TextArea({ text: this.pastedBackupText, placeholder: '在此粘贴 .linenbackup 加密 JSON 文本...' })
+            .fontSize(12)
+            .height(110)
+            .borderRadius(12)
+            .backgroundColor(LinenColors.surfaceLow)
+            .padding(10)
+            .width('100%')
+            .onChange((v: string) => {
+              this.pastedBackupText = v;
+            })
+          Row({ space: 8 }) {
+            Text('从剪贴板粘贴')
+              .fontSize(12.5)
+              .fontColor(LinenColors.primary)
+              .textAlign(TextAlign.Center)
+              .layoutWeight(1)
+              .height(40)
+              .borderRadius(20)
+              .backgroundColor(LinenColors.surfaceLow)
+              .onClick(() => this.handlePasteFromClipboard())
+            Text(this.modalBusy ? '解析中...' : '下一步：输入口令')
+              .fontSize(12.5)
+              .fontWeight(FontWeight.Medium)
+              .fontColor(LinenColors.onPrimary)
+              .textAlign(TextAlign.Center)
+              .layoutWeight(1)
+              .height(40)
+              .borderRadius(20)
+              .backgroundColor(LinenColors.primary)
+              .onClick(() => this.handleInspectPastedBackup())
+          }
+          .width('100%')
+          Text('取消')
+            .fontSize(12.5)
+            .fontColor(LinenColors.onSurfaceVariant)
+            .textAlign(TextAlign.Center)
+            .width('100%')
+            .height(34)
+            .onClick(() => this.closeModal())
         } else if (this.modalMode === 'importBackup') {
           Text('从 .linenbackup 恢复配置')
             .fontSize(15)
@@ -703,10 +919,10 @@ export struct AccountView {
             .backgroundColor(LinenColors.surfaceLowest)
 
             Column({ space: 2 }) {
-              this.navRow(0, 'mail', '关联邮箱账户')
-              this.navRow(1, 'group', '通讯录同步与导入')
-              this.navRow(2, 'pencil', '默认邮件签名')
-              this.navRow(3, 'shield', '安全与设备管理')
+              this.navRow(0, 'accounts', 'mail', '关联邮箱账户')
+              this.navRow(1, 'contacts', 'group', '通讯录同步与导入')
+              this.navRow(2, 'signature', 'pencil', '默认邮件签名')
+              this.navRow(3, 'security', 'shield', '安全与设备管理')
               Divider().strokeWidth(0.5).color(LinenColors.outlineVariant).opacity(0.6)
                 .margin({ top: 4, bottom: 4 })
               Row({ space: 8 }) {
@@ -765,10 +981,6 @@ export struct AccountView {
 
               Flex({ wrap: FlexWrap.Wrap }) {
                 this.pillButton('同步企业通讯录', 'sync', true, () => this.openCardDavModal())
-                Row() {
-                }
-                .width(8)
-                .height(8)
                 this.pillButton('导入 VCF / CSV', 'upload', false, () => this.handleImportContacts())
               }
               .width('100%')
@@ -836,14 +1048,11 @@ export struct AccountView {
                     .fontWeight(FontWeight.Medium)
                     .fontColor(LinenColors.onSurface)
                 }
-                this.footnote('一键加密导出所有邮箱账号与授权码、AI 模型与 API Key、CardDAV 通讯录配置、标签、筛选规则、联系人与偏好设置，与桌面端和安卓端完全互通。不包含历史邮件正文与附件。')
+                this.footnote('一键加密导出所有邮箱账号与授权码、AI 模型与 API Key、CardDAV 通讯录配置、标签、筛选规则、联系人与偏好设置，与桌面端和安卓端完全互通。支持文件另存或加密文本剪贴板迁移，不包含历史邮件正文与附件。')
                 Flex({ wrap: FlexWrap.Wrap }) {
                   this.pillButton('导出加密备份', 'download', true, () => this.openExportBackupModal())
-                  Row() {
-                  }
-                  .width(8)
-                  .height(8)
-                  this.pillButton('从备份恢复配置', 'upload', false, () => this.handlePickAndOpenRestore())
+                  this.pillButton('从备份文件恢复', 'upload', false, () => this.handlePickAndOpenRestore())
+                  this.pillButton('粘贴加密文本恢复', 'compose', false, () => this.openPasteBackupModal())
                 }
                 .width('100%')
               }
@@ -853,7 +1062,7 @@ export struct AccountView {
               .backgroundColor(LinenColors.surfaceLow)
               .alignItems(HorizontalAlign.Start)
 
-              this.footnote('隐私保护说明：你的邮箱授权码、API Key 与 CardDAV 凭据仅在本地加密存储，零云端中转；导出备份时由你自定义的独立口令二次加密。')
+              this.footnote('隐私保护说明：你的邮箱授权码、API Key 与 CardDAV 凭据仅在本地加密存储，零云端中转且禁止云备份导出；导出备份时由你自定义的独立口令二次加密。')
             }
             .width('100%')
             .padding(14)

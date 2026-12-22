@@ -287,7 +287,7 @@ export function buildContactsFromSnapshot(
       const att: MailAttachment = atts[j];
       const direction: string = mail.folder === 'sent' ? '我发送' : '对方发送';
       existing.attachments.push(
-        new ContactAttachmentItem(att.name, att.sizeText, mail.timeLabel, direction, att.isImage)
+        new ContactAttachmentItem(att.name, att.sizeText, mail.timeLabel, direction, att.isImage, mail.id, att.id)
       );
     }
   }
@@ -470,9 +470,26 @@ export function buildSendEmailPayloadDto(
   subject: string,
   body: string,
   attachment: MailAttachment | null,
-  inReplyTo: string | null
+  inReplyTo: string | null,
+  references?: string[]
 ): SendEmailPayloadDto {
   const attachments: EmailAttachmentDto[] = attachment !== null ? [mapAttachmentToDto(attachment)] : [];
+  const mergedRefs: string[] = [];
+  if (references !== undefined) {
+    for (let i = 0; i < references.length; i++) {
+      const ref: string = references[i].trim();
+      if (ref.length > 0 && mergedRefs.indexOf(ref) < 0) {
+        mergedRefs.push(ref);
+      }
+    }
+  }
+  const cleanInReplyTo: string | null = inReplyTo !== null && inReplyTo.trim().length > 0
+    ? inReplyTo.trim()
+    : null;
+  if (cleanInReplyTo !== null && mergedRefs.indexOf(cleanInReplyTo) < 0) {
+    mergedRefs.push(cleanInReplyTo);
+  }
+
   const dto: SendEmailPayloadDto = {
     accountId: accountId,
     recipients: recipients.slice(0),
@@ -482,8 +499,8 @@ export function buildSendEmailPayloadDto(
     bodyHtml: null,
     attachments: attachments,
     inlineImages: [],
-    inReplyTo: inReplyTo,
-    references: inReplyTo !== null && inReplyTo.length > 0 ? [inReplyTo] : []
+    inReplyTo: cleanInReplyTo,
+    references: mergedRefs
   };
   return dto;
 }

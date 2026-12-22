@@ -1,8 +1,12 @@
 import { LinenColors } from '../theme/LinenTheme';
 import { LinenIcon } from '../common/LinenIcon';
+import { showLinenToast } from '../common/LinenToast';
 import { LinenAvatar } from '../common/LinenWidgets';
 import { ContactAttachmentItem, ContactItem, ContactThreadItem } from '../model/LinenModels';
 import { LinenStore } from '../store/LinenStore';
+import { LinenFileService } from '../service/LinenFileService';
+import { extractErrorMessage } from '../service/LinenNativeBridge';
+import { AttachmentBase64Dto } from '../service/LinenNativeDtos';
 
 @ComponentV2
 export struct ContactDetailView {
@@ -15,6 +19,7 @@ export struct ContactDetailView {
   @Event onOpenEmail: (emailId: string) => void = () => {
   };
   @Local detailTab: string = 'attachments';
+  @Local downloadingAttId: string = '';
 
   get contactData(): ContactItem {
     return this.store.getContactByIdOrEmpty(this.detailContactId);
@@ -22,6 +27,48 @@ export struct ContactDetailView {
 
   get contactExists(): boolean {
     return this.contactData.id.length > 0;
+  }
+
+  petShowToast(message: string): void {
+    showLinenToast(this.getUIContext(), message, 1800);
+  }
+
+  handleOpenAttachmentEmail(attachment: ContactAttachmentItem): void {
+    if (attachment.emailId.length > 0) {
+      this.onOpenEmail(attachment.emailId);
+    } else {
+      this.petShowToast('未关联到原始邮件');
+    }
+  }
+
+  handleSaveAttachment(attachment: ContactAttachmentItem): void {
+    if (this.downloadingAttId.length > 0) {
+      return;
+    }
+    const ctx = this.store.getAbilityContext();
+    if (ctx === null) {
+      this.petShowToast('当前环境不支持系统文件保存器');
+      return;
+    }
+    if (!this.store.nativeReady || attachment.attachmentId.length === 0) {
+      this.petShowToast('当前为示例预览附件，加载原生内核后支持拉取并另存');
+      return;
+    }
+    this.downloadingAttId = attachment.attachmentId;
+    this.store.downloadAttachmentBase64Native(attachment.attachmentId, attachment.name).then((dto: AttachmentBase64Dto) => {
+      LinenFileService.saveBase64File(ctx, dto.fileName, dto.base64).then((saved: string | null) => {
+        this.downloadingAttId = '';
+        if (saved !== null) {
+          this.petShowToast(`已保存附件：${saved}`);
+        }
+      }).catch((err: Object) => {
+        this.downloadingAttId = '';
+        this.petShowToast(extractErrorMessage(err, '另存附件失败'));
+      });
+    }).catch((err: Object) => {
+      this.downloadingAttId = '';
+      this.petShowToast(extractErrorMessage(err, '拉取附件内容失败'));
+    });
   }
 
   @Builder
@@ -94,19 +141,22 @@ export struct ContactDetailView {
       .height(30)
       .borderRadius(15)
       .backgroundColor(LinenColors.surfaceLowest)
-      .onClick(() => {
-        this.getUIContext().getPromptAction().showToast({ message: '定位原邮件 · 阶段二接入', duration: 1500 });
-      })
+      .onClick(() => this.handleOpenAttachmentEmail(attachment))
+
       Stack() {
-        LinenIcon({ iconName: 'download', iconSize: 15, iconColor: LinenColors.onSurfaceVariant })
+        LinenIcon({
+          iconName: 'download',
+          iconSize: 15,
+          iconColor: this.downloadingAttId === attachment.attachmentId && attachment.attachmentId.length > 0
+            ? LinenColors.primary
+            : LinenColors.onSurfaceVariant
+        })
       }
       .width(30)
       .height(30)
       .borderRadius(15)
       .backgroundColor(LinenColors.surfaceLowest)
-      .onClick(() => {
-        this.getUIContext().getPromptAction().showToast({ message: `正在下载 ${attachment.name}`, duration: 1500 });
-      })
+      .onClick(() => this.handleSaveAttachment(attachment))
     }
     .width('100%')
     .padding(9)
@@ -250,7 +300,8 @@ export struct ContactDetailView {
                 } else {
                   ForEach(this.contactData.attachments, (attachment: ContactAttachmentItem) => {
                     this.attachmentRow(attachment)
-                  }, (attachment: ContactAttachmentItem): string => `${attachment.name}-${attachment.dateLabel}`)
+                  }, (attachment: ContactAttachmentItem, idx: number): string =>
+                    `${attachment.attachmentId}-${attachment.name}-${attachment.dateLabel}-${idx}`)
                 }
               } else {
                 if (this.contactData.threads.length === 0) {
