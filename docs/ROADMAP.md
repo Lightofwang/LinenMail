@@ -10,7 +10,8 @@
 ## 待补齐架构加固与演进池 (Backlog)
 - [ ] **P0 - 安全边界加固**：确认 `aiClient.ts` 的 API 请求走 Rust 后端转发，确保解密后的 API Key 彻底不出 Rust 内存
 - [ ] **P0 - Android / 鸿蒙卓易通端加密备份文件选择与导出修复**：移除移动端 `<input type="file">` 对自定义扩展名 `.linenbackup` 的 `accept` 过滤（解决 Tauri/wry `MimeTypeMap` 丢弃未知后缀导致文件置灰不可选），在 `MainActivity.kt` 新增原生 Android SAF（`ACTION_OPEN_DOCUMENT` / `ACTION_CREATE_DOCUMENT` + `ACTION_SEND`）JS Bridge `LinenAndroidBackup` 彻底兼容鸿蒙卓易通与各类安卓 ROM，并加固 `isMobileUserAgent` 鸿蒙 UA 识别防止误走桌面空命令
-- [ ] **P1 - Monorepo 合并与统一 Rust 后端（`crates/linenmail-core` + `crates/linenmail-ohos` + `harmony/`）**：保住根目录 React + Tauri 结构零破坏，将鸿蒙原生 ArkUI 工程脱敏迁入 `harmony/`，抽离零 Tauri 依赖的纯 Rust 共享引擎 `crates/linenmail-core`，通过独立入口 `path` 依赖保持既有 Win/macOS/Android CI 路径不变，鸿蒙端经 `napi-ohos`（`ohrs`）编译 `liblinenmail_ohos.so` 对接原生前端
+- [x] **P1 - Monorepo 合并与统一 Rust 后端（`crates/linenmail-core` + `crates/linenmail-ohos` + `harmony/`）**：保住根目录 React + Tauri 结构零破坏，将鸿蒙原生 ArkUI 工程脱敏迁入 `harmony/`，抽离零 Tauri 依赖的纯 Rust 共享引擎 `crates/linenmail-core`，通过独立入口 `path` 依赖保持既有 Win/macOS/Android CI 路径不变，鸿蒙端经 `napi-ohos`（`ohrs`）编译 `liblinenmail_ohos.so` 对接原生前端
+- [ ] **P0 - 鸿蒙端品牌图标补齐与 Android 移动端极简双层 UI 视觉对齐**：替换 `harmony/` 残留的 DevEco 默认蓝色四方块桌面图标与启动页为素笺赤陶火漆信封品牌图标、加固 `LinenIcon.ets` 真机 SVG 着色与实心选中态图标，并将鸿蒙收件箱「4–5 层叠罗汉顶栏（~260vp）」按 `docs/screenshots/mobile-inbox.png` 与既有 `f248147`/`7eef165` 规格压缩为「44vp 极简主顶栏 + 34vp 紧凑筛选条 + 右下角悬浮写信 FAB + 统一账户/文件夹底部抽屉」，实现四 Tab 顶栏基线与列表纸张流样式 100% 对齐最新 Android 版
 - [ ] **P0 - IMAP 多文件夹与状态机完善**：支持 Sent / Trash / Spam 双向同步，增加 `UIDVALIDITY` 变更检测与服务端彻底删除（Expunge）本地清理
 - [x] **P1 - 跨平台自动更新引擎与发布清单**：基于 Rust 原生 `updater.rs` + 多平台 `latest.json`（含 SHA-256 校验），适配 Windows NSIS / Windows 便携版 / macOS Ad-Hoc DMG / Android APK
 - [x] **P1 - Windows 默认新邮件弹窗与过滤器差异化样式体系**：支持全局默认新邮件右下角提醒样式（可独立配置与测试），并与过滤规则的「跟随默认 / 专属覆盖 / 静默免打扰」三态模型联动
@@ -2600,3 +2601,122 @@ LinenMail/                                # 唯一 Git 仓库
 
 ### 5. 给施工 AI 的可直接复制指令（阶段 2）
 > 请严格参照本规格书第 1–4 节（重点落实「阶段 2：抽离共享纯 Rust 核心 `crates/linenmail-core`」）及仓库根目录 `GEMINI.md` 施工，完整 Prompt 见本次架构师对话输出《AI Studio 阶段 2 施工专用 Prompt》。
+
+---
+
+## 功能规格书：鸿蒙端品牌图标补齐与 Android 移动端极简双层 UI 视觉对齐 (HarmonyOS Icon & Mobile UI Parity Spec)
+
+> **制定日期**：2026-12-22
+> **架构基线**：`f4d27de`（阶段 4 已真机实测装机跑通）
+> **真机反馈根因实证**：
+> 1. **应用桌面图标 & 启动页缺失品牌图 + 界面图标真机着色隐患**：
+>    - `harmony/AppScope/resources/base/media/{background.png, foreground.png}` 与 `harmony/entry/src/main/resources/base/media/{background.png, foreground.png, startIcon.png}` 仍残留 DevEco Studio 默认的**蓝色四方块模板占位图**，未替换为仓库已有的素笺赤陶火漆信封品牌图标（`src-tauri/icons/icon-square.png` & `src-tauri/icons/icon.png`）；
+>    - `harmony/entry/src/main/resources/base/element/color.json`（及 `dark/element/color.json`）的 `start_window_background` 为生硬的 `#FFFFFF` / `#000000`，冷启动闪白/闪黑而非素笺暖纸张 `#FFF8F6`；
+>    - `harmony/entry/src/main/ets/common/LinenIcon.ets:38` 向 `Image.colorFilter(...)` 直接传裸 `number[]`（未用 `new ColorFilter(matrix)` 包装），且 `ic_mail_filled.svg`、`ic_group_filled.svg`、`ic_sliders_filled.svg`、`ic_account_filled.svg`、`ic_star_filled.svg` 实际上与空心版完全一致（均为 `fill="none" stroke="#000000"`），在部分真机 SVG 渲染管线下易导致图标显示异常或底栏选中态无实心视觉区分。
+> 2. **鸿蒙界面停留在旧版多行叠罗汉样式，未对齐最新 Android 移动端极简重构（参考 `docs/screenshots/mobile-inbox.png` 与历史规格 `f248147` / `7eef165`）**：
+>    - `harmony/entry/src/main/ets/view/InboxView.ets:579-821` 顶部仍堆砌 5 块 / 4 大行标题栏（品牌白胶囊 `~58vp` + 账户整行条 `48vp` + 文件夹整行条 `54vp` + 重复的 `27vp` 大标题 `~36vp` + 筛选条 `34vp`，合计吃掉 `~260vp` 屏高），「收件箱」与「同步」按钮均重复出现两次，且缺少右下角悬浮写信 FAB；
+>    - 邮件列表每行都使用独立厚白圆角块（`#FFFFFF`, `borderRadius(18)`），缺少 Android 最新版「暖纸张底流 + 仅首条/未读轻白卡片」的呼吸感，且四 Tab 顶栏高度、内边距、图标选中态与底栏分割线细节尚未与 `docs/screenshots/mobile-inbox.png` 统一。
+
+---
+
+### 1. 品牌图标、启动页与界面图标全量修复方案
+
+#### 1.1 桌面应用图标与启动页（复用仓库既有高清素笺图标，零新增外部依赖）
+1. **源素材定位**：
+   - `src-tauri/icons/icon-square.png`（1024×1024 无圆角满铺赤陶火漆信封，最适配 HarmonyOS 桌面图标蒙版统一裁切，绝不出现双层圆角白边）；
+   - `src-tauri/icons/icon.png`（1024×1024 带圆角，适合用作 `startIcon.png` 启动屏居中图标）。
+2. **鸿蒙资源替换清单**：
+   - 新增/更新图标资源文件（可通过轻量 Node/sharp 或直接复用 PNG 并保持体积适中）：
+     - 将 `src-tauri/icons/icon-square.png`（推荐输出为 `512×512` 或 `1024×1024` 干净 PNG）分别同步为 `harmony/AppScope/resources/base/media/app_icon.png` 与 `harmony/entry/src/main/resources/base/media/app_icon.png`；
+     - 同步替换 `harmony/AppScope/resources/base/media/{background.png, foreground.png}` 与 `harmony/entry/src/main/resources/base/media/{background.png, foreground.png}`（`background.png` 为纯赤陶渐变底 `#903F00 → #B45309`，`foreground.png` 为居中安全区火漆信封，或与 `app_icon.png` 一致），彻底清除全部默认蓝色四方块残留；
+     - 更新 `harmony/entry/src/main/resources/base/media/startIcon.png` 为素笺圆角品牌图（推荐 `256×256` PNG，控制包体大小）；
+   - **配置引用更新**：
+     - `harmony/AppScope/app.json5`：`"icon": "$media:app_icon"`（确保桌面与任务切换器 100% 稳定显示素笺满铺图标）；
+     - `harmony/entry/src/main/module.json5`：`EntryAbility` 的 `"icon": "$media:app_icon"`，`"startWindowIcon": "$media:startIcon"`；
+     - `harmony/entry/src/main/resources/base/element/color.json` 与 `harmony/entry/src/main/resources/dark/element/color.json`：`start_window_background` 统一改为素笺暖纸张 `#FFF8F6`（冷启动与首页零闪烁衔接）。
+
+#### 1.2 界面内图标真机渲染与实心选中态加固（`LinenIcon.ets` + `ic_*_filled.svg`）
+1. **修复 `LinenIcon.ets` 真机着色兼容性**：
+   - 将 `.colorFilter(this.tintMatrix())` 升级为标准 ArkUI `new ColorFilter(this.tintMatrix())`（对照 HarmonyOS SDK `component/image.d.ts:1157` 签名 `colorFilter(value: ColorFilter | DrawingColorFilter)`，严禁裸传原始 `number[]`）；
+   - 同时确认 `tintMatrix()` 在 HarmonyOS NEXT 真机渲染矩阵中正确将源像素重着色为目标 `RGB`（保留原 Alpha），并开启 `.syncLoad(true)` 消除列表滚动时图标闪烁。
+   - **更稳妥的真机双保险建议**：对于单色纯填充型 SVG（`fill="#000000"`）使用 `.fillColor(this.iconColor)`，或将描边型 SVG 统一保留 `stroke="#000000"` + `new ColorFilter(...)`，并在 `LinenIcon.ets` 保证 100% 匹配 API 26 `hvigorw assembleHap` 零错误零警告。
+2. **修复实心选中态图标资源**：
+   - 修正 `ic_mail_filled.svg`、`ic_star_filled.svg`、`ic_inbox.svg`、`ic_group_filled.svg`、`ic_sliders_filled.svg`、`ic_account_filled.svg` 为真正的实心/高对比选中态矢量图形（参考 `docs/screenshots/mobile-inbox.png` 底栏实心赤陶信封与收件箱顶栏实心赤陶收件箱图标），使底部导航选中态和星标状态一目了然。
+
+---
+
+### 2. 收件箱顶栏与列表彻底对齐 Android 最新版（参考 `docs/screenshots/mobile-inbox.png`）
+
+#### 2.1 收件箱 2 层紧致顶栏（由 ~260vp 压缩至 ~86vp，释放 >170vp 首屏空间）
+彻底移除 `InboxView.ets` 中的品牌厚白浮卡、独立整行账户条、独立整行文件夹条与重复的 `27vp` 大标题，严格对齐 `docs/screenshots/mobile-inbox.png`：
+1. **第 1 层：44vp 极简原生通栏**（直接融于 `#FFF8F6` 暖纸张背景，无白卡底与阴影，左右内边距 `14vp`）：
+   - **常态模式**：
+     - **左侧（统一账户+文件夹底部抽屉触发器）**：
+       - `[当前文件夹实心图标 20vp, #903F00]` + **当前文件夹名**（如 `收件箱`，`19vp Bold #231914`，`maxLines(1)`）+ 下拉箭头 `chevronDown (16vp, #564338)` + 紧凑状态计数（在 `inbox` 且 `folderUnread > 0` 时显示青碧色 `#006A61` 的 `{folderUnread} 未读`；其他文件夹显示柔和灰字 `{total}`）；
+       - 若多账户且当前选中了某个单账户（`activeAccountId !== 'all'`），在标题旁以超紧凑胶囊展示账户短名，不另起新行；
+       - 点击左侧整块直接拉起**合并后的「统一账户与文件夹底部抽屉」**。
+     - **右侧（仅 2 个紧凑按钮，`36×36vp`）**：
+       - `🔍 搜索`：点击后第 1 层原地切换为 `40vp` 单行圆角搜索框（自动占位，含清空 `×` 与「取消」），不额外增加高度；
+       - `🔄 同步`：执行全量/当前账户同步（同步中主色高亮），彻底消除此前重复的两个刷新按钮。
+2. **第 2 层：34vp 单行紧凑筛选条**（`Row`，左右两端对齐，单行绝不折行）：
+   - **左侧横向可滑筛选胶囊**（`height(28)`、`padding({ left: 11, right: 11 })`、`borderRadius(14)`，`fontSize(12)`）：
+     - 在 `inbox` 文件夹显示 `全部` / `未读` / `星标` / `附件`（选中态背景 `#F2DFD6` 粗体 `#231914`，未选态背景 `#FFF1EB` 常规 `#564338`）；
+     - 在其他文件夹按需保留 `全部` / `未读` / `星标` 或简洁隐藏筛选仅保留右侧上下文操作；
+   - **右侧轻量上下文操作（不另起一行）**：
+     - 若当前在 `trash` 文件夹且回收站非空：显示紧凑红色「清空」胶囊（点击弹二次确认后清空）；
+     - 否则若绑定了多个账户（`accounts.length > 1`）：显示完全复刻 `mobile-inbox.png` 右侧的轻量账户快切胶囊 **`{accounts.length}账户 ↕`**（单账户筛选态显示单账户简名 `↕`，底色 `#FFF1EB`、高 `28vp`、圆角 `14vp`，点击打开统一账户/文件夹底部抽屉）。
+
+#### 2.2 统一账户与文件夹底部抽屉（合并原 `accountSheetContent` + `folderSheetContent`）
+- 单一底部抽屉整合两大区块（支持垂直滚动，底部安全区 `padding({ bottom: 26 })`）：
+  1. **顶部「邮箱账户」区块**：`全部邮箱`（含总未读数）+ 已绑定各邮箱账户（含头像、邮箱地址、单账户未读角标、当前选中勾选）+ 右上角「管理账户 →」快捷跳转；
+  2. **下方「邮件文件夹」区块**：标题行右侧内嵌「新建文件夹 (`folderPlus`)」与「刷新文件夹 (`sync`)」两个紧凑小按钮（不再占用收件箱顶栏空间）；下方列出 `收件箱 / 已发送 / 归档 / 回收站 / 垃圾邮件` + `草稿箱（含草稿数）` + 全部自定义云端 IMAP 文件夹。
+
+#### 2.3 右下角悬浮写信 FAB（完全复刻 `mobile-inbox.png`）
+- 在 `InboxView` 根 `Stack({ alignContent: Alignment.BottomEnd })` 中新增圆形悬浮写信按钮：
+  - 尺寸 `54×54vp`、`borderRadius(27)`、背景赤陶主色 `LinenColors.primary (#903F00)`、内嵌白色 `compose (22vp)` 图标、暖色投影 `shadow({ radius: 14, color: 'rgba(144,63,0,0.30)', offsetY: 5 })`、`margin({ right: 16, bottom: 16 })`；
+  - **防遮挡铁律（对齐主仓 `4550395`）**：仅当 `!this.searchOpen && !this.sheetOpen` 时显示；进入搜索态或打开任意底部抽屉时自动隐藏。
+
+#### 2.4 邮件列表行温润纸张流样式（对齐 `docs/screenshots/mobile-inbox.png`）
+- 改造 `EmailListRow`（`InboxView.ets:33-102`）：
+  - **去掉“每行厚白砖块”**：常规/已读邮件采用透明底直接融于 `#FFF8F6` 暖纸张背景，仅未读首条或按下/选中态（或未读邮件以柔和极轻白卡 `#FFFFFF` `borderRadius(16)` + 列表项间轻盈分隔）呈现层次，视觉干净通透；
+  - **紧凑行内排版**：
+    - 左侧 `42×42vp` 薄荷/柔和色圆头像；
+    - 第 1 行：未读青碧色 `7vp` 圆点（`#006A61`，仅未读显示）+ 发件人（`15vp`, 未读 `Bold` / 已读 `Medium`）+ 右侧时间（`12vp #564338`）+ 紧凑 `···` 更多按钮（`24×24vp`）；
+    - 第 2 行：邮件主题（`14.5vp`, 未读 `Bold` / 已读 `Normal`, `#231914`, 单行省略）；
+    - 第 3 行：发件域名（`12vp #903F00`）+ ` · ` + 摘要预览（`12.5vp #564338`, 单行省略）+ 若含附件靠右显示回形针图标（`15vp #564338`）；
+  - 列表尾部提示统一为居中小字 `已加载全部历史邮件`（底部留 `84vp` 空白防止最后一条邮件被悬浮 FAB 遮挡！）。
+
+---
+
+### 3. 全 Tab 顶栏统一与底部导航栏对齐（参考 `7eef165` & `mobile-inbox.png`）
+
+1. **四大主 Tab 44vp 极简通栏基线对齐**：
+   - **邮件 (`InboxView`)**、**联系人 (`ContactsView`)**、**设置 (`SystemSettingsView`)**、**账户 (`AccountView`)** 四个 Tab 顶栏全部统一为：
+     - 高度 `44vp`、左右内边距 `14vp`、透明融于 `#FFF8F6` 背景、左侧 `20vp` 主色 `#903F00` 图标 + `19vp Bold #231914` 标题；
+     - 联系人页紧接下方的 `全部联系人 / 星标常用 / 企业·团队` 筛选条高度与收件箱第 2 层完全统一（`height(28)`、`borderRadius(14)`、`fontSize(12)`）；
+     - 四个 Tab 之间切换时，顶栏高度、标题基线、背景色完全对齐零跳动。
+2. **底部导航栏精修 (`Index.ets`)**：
+   - 底部 `Tabs` 导航栏背景使用柔和暖白 `#FFFBF9` / `#FFFFFF`，上方增加 `0.5vp` 细边框线（`#DDC1B3`, opacity `0.55`），barHeight `56vp`；
+   - 图标采用修复后的真·实心选中态图标（`mailFilled` / `groupFilled` / `slidersFilled` / `accountFilled`），选中色 `#903F00`、未选色 `#564338`，文字 `11vp`，未读角标 `#006A61` 圆丸贴合邮件图标右上角，与 `docs/screenshots/mobile-inbox.png` 高度一致。
+
+---
+
+### 4. QA 排雷与验收清单
+1. **桌面与启动图标真机实证**：卸载重装或覆盖安装到真机后，桌面显示**素笺赤陶火漆信封图标**（彻底告别蓝色四方块），冷启动屏为暖纸张 `#FFF8F6` + 素笺图标，零白屏/黑屏闪烁。
+2. **界面图标 100% 清晰可见**：底部 4 个 Tab 选中态为实心赤陶色、未选态为线性暖棕灰；顶栏、筛选、附件、写信 FAB、邮件详情、设置页、账户页全部图标在真机清晰锐利、无透明/缺图/错色。
+3. **收件箱 2 层顶栏与屏效**：收件箱顶栏从 4–5 行压缩为 2 层（总高 `≤ 86vp`），首屏流畅露出 6+ 封邮件；搜索态不增高且自动隐藏右下角 FAB；底部留足 `84vp` 安全滚动余量防止末行邮件被 FAB 遮挡；合并抽屉可顺畅切换账户、切换/新建/刷新文件夹与进入草稿箱。
+4. **零跨层破坏与零编译告警**：严禁修改 `src/`、`src-tauri/`、`crates/`；严禁提交 `harmony/build-profile.json5` 本地调试签名；本机 DevEco Studio `hvigorw clean && hvigorw assembleHap` 必须 **0 ArkTS Error、0 ArkTS Warning**，主仓 `npx tsc --noEmit`、`npm run build`、`cargo check` 保持零回归。
+
+---
+
+### 5. 改动文件范围（仅 `harmony/` 资源与 ArkUI 视图层，零 Rust/SQLite 变更）
+- `harmony/AppScope/app.json5`、`harmony/AppScope/resources/base/media/{app_icon.png,background.png,foreground.png}`
+- `harmony/entry/src/main/module.json5`
+- `harmony/entry/src/main/resources/base/media/{app_icon.png,background.png,foreground.png,startIcon.png}` 及实心选中态 SVG（`ic_mail_filled.svg`、`ic_star_filled.svg`、`ic_inbox.svg`、`ic_group_filled.svg`、`ic_sliders_filled.svg`、`ic_account_filled.svg`）
+- `harmony/entry/src/main/resources/{base,dark}/element/color.json`
+- `harmony/entry/src/main/ets/common/{LinenIcon.ets,LinenWidgets.ets}`
+- `harmony/entry/src/main/ets/pages/Index.ets`
+- `harmony/entry/src/main/ets/view/{InboxView.ets,ContactsView.ets,SystemSettingsView.ets,AccountView.ets}`
+
+### 6. 给施工 AI 的可直接复制指令
+> 请严格参照本规格书第 1–5 节及仓库根目录 `GEMINI.md` 施工，完整 Prompt 见本次架构师对话输出《AI Studio 施工专用 Prompt》。
