@@ -52,6 +52,11 @@ export struct ComposeView {
   }
 
   aboutToDisappear(): void {
+    if (this.undoRemaining > 0) {
+      this.clearUndoTimer();
+      this.autoSavePendingAsDraft();
+      return;
+    }
     this.clearUndoTimer();
   }
 
@@ -63,7 +68,34 @@ export struct ComposeView {
     this.undoRemaining = 0;
   }
 
+  autoSavePendingAsDraft(): void {
+    const draft = this.store.saveDraft(
+      this.recipients,
+      this.ccText,
+      this.subjectText,
+      this.bodyText,
+      this.buildCurrentAttachment(),
+      this.draftId
+    );
+    this.draftId = draft.id;
+  }
+
+  cancelUndoOnEdit(): void {
+    if (this.undoRemaining <= 0) {
+      return;
+    }
+    this.clearUndoTimer();
+    this.petShowToast('内容已修改，已自动暂停发送倒计时');
+  }
+
   handleClose(): void {
+    if (this.undoRemaining > 0) {
+      this.clearUndoTimer();
+      this.autoSavePendingAsDraft();
+      this.petShowToast('已取消发送并暂存至草稿箱');
+      this.onClose();
+      return;
+    }
     this.clearUndoTimer();
     this.onClose();
   }
@@ -96,6 +128,7 @@ export struct ComposeView {
   }
 
   removeRecipient(address: string): void {
+    this.cancelUndoOnEdit();
     this.recipients = this.recipients.filter((item: string): boolean => item !== address);
   }
 
@@ -116,6 +149,7 @@ export struct ComposeView {
   }
 
   handlePickAttachment(): void {
+    this.cancelUndoOnEdit();
     const ctx = this.store.getAbilityContext();
     if (ctx === null) {
       this.petShowToast('当前预览环境不支持系统文件选择器');
@@ -183,7 +217,7 @@ export struct ComposeView {
       return;
     }
     this.addRecipient();
-    const undoSec: number = this.store.profile.undoSeconds;
+    const undoSec: number = this.store.profile.undoSeconds > 0 ? 5 : 0;
     if (undoSec > 0) {
       this.undoRemaining = undoSec;
       this.undoTimerId = setInterval(() => {
@@ -309,6 +343,9 @@ export struct ComposeView {
             .height(28)
             .width(150)
             .onChange((value: string) => {
+              if (this.recipientInput !== value) {
+                this.cancelUndoOnEdit();
+              }
               this.recipientInput = value;
             })
             .onSubmit((_enterKey: EnterKeyType) => {
@@ -335,6 +372,9 @@ export struct ComposeView {
             .height(28)
             .layoutWeight(1)
             .onChange((value: string) => {
+              if (this.ccText !== value) {
+                this.cancelUndoOnEdit();
+              }
               this.ccText = value;
             })
         }
@@ -356,6 +396,9 @@ export struct ComposeView {
           .height(32)
           .layoutWeight(1)
           .onChange((value: string) => {
+            if (this.subjectText !== value) {
+              this.cancelUndoOnEdit();
+            }
             this.subjectText = value;
           })
       }
@@ -426,6 +469,9 @@ export struct ComposeView {
             .padding({ left: 12, right: 12, top: 12, bottom: 12 })
             .layoutWeight(1)
             .onChange((value: string) => {
+              if (this.bodyText !== value) {
+                this.cancelUndoOnEdit();
+              }
               this.bodyText = value;
             })
 
@@ -497,8 +543,8 @@ export struct ComposeView {
               buttonIconSize: 19,
               buttonColor: this.store.profile.undoSeconds > 0 ? LinenColors.primary : LinenColors.onSurfaceVariant,
               onButtonTap: () => {
-                const sec: number = this.store.profile.undoSeconds;
-                this.petShowToast(sec > 0 ? `已开启 ${sec} 秒发信撤回缓冲，可在系统设置调整` : '已关闭发信撤回缓冲，点击发送将立即发出');
+                const enabled: boolean = this.store.profile.undoSeconds > 0;
+                this.petShowToast(enabled ? '已开启 5 秒发信撤回缓冲，可在系统设置调整' : '已关闭发信撤回缓冲，点击发送将立即发出');
               }
             })
             Blank()

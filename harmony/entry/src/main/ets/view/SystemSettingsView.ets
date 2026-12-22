@@ -14,11 +14,12 @@ interface LabelColorOption {
 }
 
 const LABEL_COLOR_OPTIONS: LabelColorOption[] = [
-  { label: '赤陶', hex: '#903F00', dotClass: 'bg-orange-700' },
-  { label: '松绿', hex: '#3A6648', dotClass: 'bg-emerald-700' },
-  { label: '靛蓝', hex: '#2563EB', dotClass: 'bg-blue-600' },
-  { label: '紫檀', hex: '#7C3AED', dotClass: 'bg-purple-600' },
-  { label: '朱砂', hex: '#DC2626', dotClass: 'bg-red-600' }
+  { label: '青碧', hex: '#2E6A4E', dotClass: 'bg-light-secondary' },
+  { label: '琥珀', hex: '#B85B1C', dotClass: 'bg-amber-500' },
+  { label: '赤陶', hex: '#903F00', dotClass: 'bg-light-primary' },
+  { label: '翠绿', hex: '#346941', dotClass: 'bg-emerald-600' },
+  { label: '丁香', hex: '#6E4B8A', dotClass: 'bg-purple-600' },
+  { label: '靛蓝', hex: '#395C87', dotClass: 'bg-light-tertiary' }
 ];
 
 @ComponentV2
@@ -31,13 +32,17 @@ export struct SystemSettingsView {
   @Local filterTab: string = 'rules';
   @Local blockInput: string = '';
   @Local mirrorUrl: string = '';
+  @Local mirrorUrlEdited: boolean = false;
   @Local checking: boolean = false;
   @Local checkedOnce: boolean = false;
   @Local sectionOffsets: number[] = [0, 0, 0, 0, 0];
 
-  // Native editor bottom-sheet modal: '', 'filter', 'label', 'llm'
+  // Native editor bottom-sheet modal: '', 'filter', 'label', 'llm', 'confirmDelete'
   @Local modalMode: string = '';
   @Local modalBusy: boolean = false;
+  @Local confirmDeleteKind: string = '';
+  @Local confirmDeleteId: string = '';
+  @Local confirmDeleteName: string = '';
 
   // Label form state
   @Local labelEditId: string = '';
@@ -64,6 +69,11 @@ export struct SystemSettingsView {
 
   aboutToAppear(): void {
     this.mirrorUrl = this.store.settings.updateMirrorUrl;
+    this.mirrorUrlEdited = false;
+  }
+
+  get displayedMirrorUrl(): string {
+    return this.mirrorUrlEdited ? this.mirrorUrl : this.store.settings.updateMirrorUrl;
   }
 
   petShowToast(message: string): void {
@@ -81,6 +91,29 @@ export struct SystemSettingsView {
     this.modalMode = '';
     this.modalBusy = false;
     this.llmApiKeyDraft = '';
+    this.confirmDeleteKind = '';
+    this.confirmDeleteId = '';
+    this.confirmDeleteName = '';
+  }
+
+  openConfirmDelete(kind: string, id: string, displayName: string): void {
+    this.confirmDeleteKind = kind;
+    this.confirmDeleteId = id;
+    this.confirmDeleteName = displayName;
+    this.modalMode = 'confirmDelete';
+  }
+
+  handleConfirmDelete(): void {
+    const kind: string = this.confirmDeleteKind;
+    const targetId: string = this.confirmDeleteId;
+    const targetName: string = this.confirmDeleteName;
+    this.closeModal();
+    if (kind === 'rule' && targetId.length > 0) {
+      this.removeRule(targetId);
+    } else if (kind === 'llm' && targetId.length > 0) {
+      this.store.deleteLlmProfile(targetId);
+      this.petShowToast(`已移除模型 ${targetName}`);
+    }
   }
 
   openNewLabelModal(): void {
@@ -93,14 +126,24 @@ export struct SystemSettingsView {
   openEditLabelModal(label: LabelItem): void {
     this.labelEditId = label.id;
     this.labelNameDraft = label.labelName;
-    let matchedIdx: number = 0;
-    for (let i = 0; i < LABEL_COLOR_OPTIONS.length; i++) {
-      if (LABEL_COLOR_OPTIONS[i].hex.toLowerCase() === label.color.toLowerCase()) {
-        matchedIdx = i;
-        break;
+    let matchedIdx: number = -1;
+    if (label.dotClass.length > 0) {
+      for (let i = 0; i < LABEL_COLOR_OPTIONS.length; i++) {
+        if (LABEL_COLOR_OPTIONS[i].dotClass === label.dotClass) {
+          matchedIdx = i;
+          break;
+        }
       }
     }
-    this.labelColorIndex = matchedIdx;
+    if (matchedIdx < 0) {
+      for (let i = 0; i < LABEL_COLOR_OPTIONS.length; i++) {
+        if (LABEL_COLOR_OPTIONS[i].hex.toLowerCase() === label.color.toLowerCase()) {
+          matchedIdx = i;
+          break;
+        }
+      }
+    }
+    this.labelColorIndex = matchedIdx >= 0 ? matchedIdx : 2;
     this.modalMode = 'label';
   }
 
@@ -154,9 +197,10 @@ export struct SystemSettingsView {
     const fieldLabel: string = this.ruleField === 'sender'
       ? '发件人'
       : (this.ruleField === 'subject' ? '主题' : '正文');
+    // Match crates/linenmail-core/src/db.rs email_matches_rule Chinese field/op enum contract
     const condItem: FilterConditionDto = {
-      field: this.ruleField,
-      op: 'contains',
+      field: fieldLabel,
+      op: '包含',
       value: cleanKeyword
     };
     const actionParts: string[] = [];
@@ -225,6 +269,12 @@ export struct SystemSettingsView {
     const cleanKey: string = this.llmApiKeyDraft.trim();
     if (cleanName.length === 0 || cleanUrl.length === 0 || cleanModel.length === 0) {
       this.petShowToast('请完整填写模型名称、接口地址与模型 ID');
+      return;
+    }
+    const lowerUrl: string = cleanUrl.toLowerCase();
+    const hasValidScheme: boolean = lowerUrl.indexOf('http://') === 0 || lowerUrl.indexOf('https://') === 0;
+    if (!hasValidScheme || cleanUrl.length <= 8) {
+      this.petShowToast('接口地址必须以 http:// 或 https:// 开头');
       return;
     }
     const dto: LlmProfileDto = {
@@ -498,7 +548,7 @@ export struct SystemSettingsView {
 
         Blank()
         LinenIcon({ iconName: 'trash', iconSize: 16, iconColor: LinenColors.onSurfaceVariant })
-          .onClick(() => this.removeRule(rule.id))
+          .onClick(() => this.openConfirmDelete('rule', rule.id, rule.ruleName))
         Row() {
           this.switchTrack(rule.enabled)
         }
@@ -584,10 +634,7 @@ export struct SystemSettingsView {
       Row({ space: 10 }) {
         Blank()
         LinenIcon({ iconName: 'trash', iconSize: 15, iconColor: LinenColors.onSurfaceVariant })
-          .onClick(() => {
-            this.store.deleteLlmProfile(profile.id);
-            this.petShowToast(`已移除模型 ${profile.profileName}`);
-          })
+          .onClick(() => this.openConfirmDelete('llm', profile.id, profile.profileName))
       }
       .width('100%')
     }
@@ -639,7 +686,7 @@ export struct SystemSettingsView {
               this.labelNameDraft = v;
             })
 
-          Row({ space: 8 }) {
+          Flex({ wrap: FlexWrap.Wrap }) {
             ForEach(LABEL_COLOR_OPTIONS, (opt: LabelColorOption, idx: number) => {
               Row({ space: 4 }) {
                 Row() {
@@ -655,10 +702,11 @@ export struct SystemSettingsView {
               .padding({ left: 9, right: 10, top: 6, bottom: 6 })
               .borderRadius(12)
               .backgroundColor(this.labelColorIndex === idx ? LinenColors.primary : LinenColors.surfaceLow)
+              .margin({ right: 6, bottom: 6 })
               .onClick(() => {
                 this.labelColorIndex = idx;
               })
-            }, (opt: LabelColorOption): string => opt.hex)
+            }, (opt: LabelColorOption): string => opt.dotClass)
           }
           .width('100%')
 
@@ -858,6 +906,39 @@ export struct SystemSettingsView {
               .onClick(() => this.handleSaveLlmProfile())
           }
           .width('100%')
+        } else if (this.modalMode === 'confirmDelete') {
+          Text(this.confirmDeleteKind === 'llm' ? '确认移除 AI 大模型配置？' : '确认删除自动过滤规则？')
+            .fontSize(15)
+            .fontWeight(FontWeight.Bold)
+            .fontColor(LinenColors.onSurface)
+            .width('100%')
+          Text(`将永久移除「${this.confirmDeleteName}」，此操作不可撤销。`)
+            .fontSize(12)
+            .lineHeight(18)
+            .fontColor(LinenColors.onSurfaceVariant)
+            .width('100%')
+          Row({ space: 8 }) {
+            Text('取消')
+              .fontSize(13)
+              .fontColor(LinenColors.onSurfaceVariant)
+              .textAlign(TextAlign.Center)
+              .layoutWeight(1)
+              .height(40)
+              .borderRadius(20)
+              .backgroundColor(LinenColors.surfaceLow)
+              .onClick(() => this.closeModal())
+            Text('确认删除')
+              .fontSize(13)
+              .fontWeight(FontWeight.Medium)
+              .fontColor(LinenColors.onPrimary)
+              .textAlign(TextAlign.Center)
+              .layoutWeight(1)
+              .height(40)
+              .borderRadius(20)
+              .backgroundColor(LinenColors.error)
+              .onClick(() => this.handleConfirmDelete())
+          }
+          .width('100%')
         }
       }
       .width('100%')
@@ -919,9 +1000,20 @@ export struct SystemSettingsView {
               .width('100%')
 
               if (this.filterTab === 'rules') {
-                ForEach(this.store.filters, (rule: FilterRuleItem) => {
-                  this.ruleCard(rule)
-                }, (rule: FilterRuleItem): string => rule.id)
+                if (this.store.filters.length === 0) {
+                  Text('暂无自动过滤规则，点击右上角「新建规则」开始自动整理收件箱')
+                    .fontSize(12)
+                    .lineHeight(18)
+                    .fontColor(LinenColors.outline)
+                    .width('100%')
+                    .padding(12)
+                    .borderRadius(12)
+                    .backgroundColor(LinenColors.surfaceLow)
+                } else {
+                  ForEach(this.store.filters, (rule: FilterRuleItem) => {
+                    this.ruleCard(rule)
+                  }, (rule: FilterRuleItem): string => rule.id)
+                }
               } else {
                 Flex({ wrap: FlexWrap.Wrap }) {
                   ForEach(this.store.settings.blocklist, (item: string) => {
@@ -973,12 +1065,23 @@ export struct SystemSettingsView {
             Column({ space: 8 }) {
               this.cardHeading('个人标签', `共 ${this.store.labels.length} 个`, '新建标签', () => this.openNewLabelModal())
               this.cardDescription('统一管理邮件个人标签与颜色。可在邮件详情操作菜单中为邮件贴标签，也可在自动过滤规则中选择使用。')
-              Column() {
-                ForEach(this.store.labels, (label: LabelItem) => {
-                  this.labelRow(label)
-                }, (label: LabelItem): string => label.id)
+              if (this.store.labels.length === 0) {
+                Text('暂无个人标签，点击右上角「新建标签」为重点邮件建立专属色彩分类')
+                  .fontSize(12)
+                  .lineHeight(18)
+                  .fontColor(LinenColors.outline)
+                  .width('100%')
+                  .padding(12)
+                  .borderRadius(12)
+                  .backgroundColor(LinenColors.surfaceLow)
+              } else {
+                Column() {
+                  ForEach(this.store.labels, (label: LabelItem) => {
+                    this.labelRow(label)
+                  }, (label: LabelItem): string => label.id)
+                }
+                .width('100%')
               }
-              .width('100%')
             }
             .width('100%')
             .padding(14)
@@ -1027,9 +1130,20 @@ export struct SystemSettingsView {
 
               Divider().strokeWidth(0.5).color(LinenColors.outlineVariant).opacity(0.6)
 
-              ForEach(this.store.llmProfiles, (profile: LlmProfileItem) => {
-                this.modelRow(profile)
-              }, (profile: LlmProfileItem): string => profile.id)
+              if (this.store.llmProfiles.length === 0) {
+                Text('尚未配置 AI 大模型，点击右上角「添加自定义模型」或通过加密备份导入桌面端配置')
+                  .fontSize(12)
+                  .lineHeight(18)
+                  .fontColor(LinenColors.outline)
+                  .width('100%')
+                  .padding(12)
+                  .borderRadius(12)
+                  .backgroundColor(LinenColors.surfaceLow)
+              } else {
+                ForEach(this.store.llmProfiles, (profile: LlmProfileItem) => {
+                  this.modelRow(profile)
+                }, (profile: LlmProfileItem): string => profile.id)
+              }
             }
             .width('100%')
             .padding(14)
@@ -1209,7 +1323,7 @@ export struct SystemSettingsView {
                   .fontColor(LinenColors.onSurfaceVariant)
                 Row({ space: 8 }) {
                   TextInput({
-                    text: this.mirrorUrl,
+                    text: this.displayedMirrorUrl,
                     placeholder: '留空直连 GitHub 官方源；如 https://ghfast.top'
                   })
                     .fontSize(11.5)
@@ -1219,6 +1333,7 @@ export struct SystemSettingsView {
                     .layoutWeight(1)
                     .onChange((value: string) => {
                       this.mirrorUrl = value;
+                      this.mirrorUrlEdited = true;
                     })
                   Text('保存镜像')
                     .fontSize(11.5)
@@ -1227,9 +1342,12 @@ export struct SystemSettingsView {
                     .borderRadius(11)
                     .backgroundColor(LinenColors.surfaceLow)
                     .onClick(() => {
-                      this.store.settings.updateMirrorUrl = this.mirrorUrl.trim();
+                      const nextMirror: string = this.displayedMirrorUrl.trim();
+                      this.store.settings.updateMirrorUrl = nextMirror;
+                      this.mirrorUrl = nextMirror;
+                      this.mirrorUrlEdited = false;
                       this.store.persistSettings();
-                      this.petShowToast(this.mirrorUrl.trim().length > 0 ? '镜像加速地址已保存' : '已恢复直连 GitHub 官方源');
+                      this.petShowToast(nextMirror.length > 0 ? '镜像加速地址已保存' : '已恢复直连 GitHub 官方源');
                     })
                 }
                 .width('100%')

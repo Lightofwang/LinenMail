@@ -47,6 +47,15 @@ export function mapDotClassToHex(dotClass: string): string {
     const candidate: string = trimmed.substring(hexStart, hexStart + 7);
     return candidate;
   }
+  if (trimmed === 'bg-light-secondary') {
+    return '#2E6A4E';
+  }
+  if (trimmed === 'bg-light-primary') {
+    return '#903F00';
+  }
+  if (trimmed === 'bg-light-tertiary') {
+    return '#395C87';
+  }
   if (trimmed.indexOf('emerald') >= 0 || trimmed.indexOf('green') >= 0) {
     return '#346941';
   }
@@ -155,7 +164,7 @@ export function mapAccountFromDto(dto: ConnectedAccountDto): AccountItem {
 }
 
 export function mapLabelFromDto(dto: LabelItemDto): LabelItem {
-  return new LabelItem(dto.id, dto.name, dto.count, mapDotClassToHex(dto.dotClass));
+  return new LabelItem(dto.id, dto.name, dto.count, mapDotClassToHex(dto.dotClass), dto.dotClass);
 }
 
 export function mapFilterFromDto(dto: FilterRuleItemDto): FilterRuleItem {

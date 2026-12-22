@@ -270,17 +270,20 @@ export class AccountItem {
   }
 }
 
+@ObservedV2
 export class LabelItem {
   id: string = '';
-  labelName: string = '';
-  count: number = 0;
-  color: string = '#903F00';
+  @Trace labelName: string = '';
+  @Trace count: number = 0;
+  @Trace color: string = '#903F00';
+  @Trace dotClass: string = 'bg-light-primary';
 
-  constructor(id: string, labelName: string, count: number, color: string) {
+  constructor(id: string, labelName: string, count: number, color: string, dotClass?: string) {
     this.id = id;
     this.labelName = labelName;
     this.count = count;
     this.color = color;
+    this.dotClass = dotClass ?? 'bg-light-primary';
   }
 }
 

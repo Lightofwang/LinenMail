@@ -27,17 +27,6 @@ async function copyTextToClipboard(text: string): Promise<boolean> {
   }
 }
 
-async function readTextFromClipboard(): Promise<string> {
-  try {
-    const systemPasteboard: pasteboard.SystemPasteboard = pasteboard.getSystemPasteboard();
-    const data: pasteboard.PasteData = await systemPasteboard.getData();
-    const text: string = data.getPrimaryText();
-    return text !== undefined && text !== null ? text : '';
-  } catch (_err) {
-    return '';
-  }
-}
-
 @ComponentV2
 export struct AccountView {
   private store: LinenStore = LinenStore.shared();
@@ -52,9 +41,11 @@ export struct AccountView {
   @Local activeNav: string = 'accounts';
   @Local sectionOffsets: number[] = [0, 0, 0, 0];
 
-  // Modal sheet state: '', 'exportBackup', 'pasteBackup', 'importBackup', 'carddav', 'profile'
+  // Modal sheet state: '', 'exportBackup', 'pasteBackup', 'importBackup', 'carddav', 'profile', 'confirmDeleteAccount'
   @Local modalMode: string = '';
   @Local modalBusy: boolean = false;
+  @Local pendingDeleteAccountId: string = '';
+  @Local pendingDeleteAccountEmail: string = '';
   @Local backupPassphrase: string = '';
   @Local backupPassphraseConfirm: string = '';
   @Local lastExportedCiphertext: string = '';
@@ -100,6 +91,8 @@ export struct AccountView {
   closeModal(): void {
     this.modalMode = '';
     this.modalBusy = false;
+    this.pendingDeleteAccountId = '';
+    this.pendingDeleteAccountEmail = '';
     this.backupPassphrase = '';
     this.backupPassphraseConfirm = '';
     this.lastExportedCiphertext = '';
@@ -111,10 +104,23 @@ export struct AccountView {
     this.cardDavPassword = '';
   }
 
-  deleteAccount(accountId: string): void {
-    this.store.deleteAccountNative(accountId).then(() => {
+  openConfirmDeleteAccount(account: AccountItem): void {
+    this.pendingDeleteAccountId = account.id;
+    this.pendingDeleteAccountEmail = account.emailAddress;
+    this.modalMode = 'confirmDeleteAccount';
+  }
+
+  handleConfirmDeleteAccount(): void {
+    if (this.modalBusy || this.pendingDeleteAccountId.length === 0) {
+      return;
+    }
+    const targetId: string = this.pendingDeleteAccountId;
+    this.modalBusy = true;
+    this.store.deleteAccountNative(targetId).then(() => {
+      this.closeModal();
       this.petShowToast('已移除该邮箱账户');
     }).catch((err: Object) => {
+      this.modalBusy = false;
       this.petShowToast(extractErrorMessage(err, '移除邮箱账户失败'));
     });
   }
@@ -206,18 +212,6 @@ export struct AccountView {
     }
     this.pastedBackupText = '';
     this.modalMode = 'pasteBackup';
-  }
-
-  handlePasteFromClipboard(): void {
-    readTextFromClipboard().then((text: string) => {
-      const trimmed: string = text.trim();
-      if (trimmed.length === 0) {
-        this.petShowToast('请长按上方输入框选择「粘贴」，或先复制加密备份文本');
-        return;
-      }
-      this.pastedBackupText = trimmed;
-      this.petShowToast('已从剪贴板粘贴加密文本');
-    });
   }
 
   handleInspectPastedBackup(): void {
@@ -524,7 +518,7 @@ export struct AccountView {
           .height(32)
           .borderRadius(16)
           .backgroundColor(LinenColors.surfaceLowest)
-          .onClick(() => this.deleteAccount(account.id))
+          .onClick(() => this.openConfirmDeleteAccount(account))
         }
       }
       .width('100%')
@@ -651,12 +645,12 @@ export struct AccountView {
             .fontWeight(FontWeight.Bold)
             .fontColor(LinenColors.onSurface)
             .width('100%')
-          Text('支持直接粘贴桌面端或鸿蒙端导出的 .linenbackup 加密 JSON 文本，无需经过文件管理器即可跨设备恢复。')
+          Text('长按下方输入框选择「粘贴」，填入桌面端或鸿蒙端导出的 .linenbackup 加密 JSON 文本即可跨设备恢复，无需额外剪贴板权限。')
             .fontSize(11.5)
             .lineHeight(17)
             .fontColor(LinenColors.onSurfaceVariant)
             .width('100%')
-          TextArea({ text: this.pastedBackupText, placeholder: '在此粘贴 .linenbackup 加密 JSON 文本...' })
+          TextArea({ text: this.pastedBackupText, placeholder: '长按此处粘贴 .linenbackup 加密 JSON 文本...' })
             .fontSize(12)
             .height(110)
             .borderRadius(12)
@@ -667,15 +661,17 @@ export struct AccountView {
               this.pastedBackupText = v;
             })
           Row({ space: 8 }) {
-            Text('从剪贴板粘贴')
+            Text('清空内容')
               .fontSize(12.5)
-              .fontColor(LinenColors.primary)
+              .fontColor(LinenColors.onSurfaceVariant)
               .textAlign(TextAlign.Center)
               .layoutWeight(1)
               .height(40)
               .borderRadius(20)
               .backgroundColor(LinenColors.surfaceLow)
-              .onClick(() => this.handlePasteFromClipboard())
+              .onClick(() => {
+                this.pastedBackupText = '';
+              })
             Text(this.modalBusy ? '解析中...' : '下一步：输入口令')
               .fontSize(12.5)
               .fontWeight(FontWeight.Medium)
@@ -855,6 +851,39 @@ export struct AccountView {
               .borderRadius(20)
               .backgroundColor(LinenColors.primary)
               .onClick(() => this.handleSaveProfileModal())
+          }
+          .width('100%')
+        } else if (this.modalMode === 'confirmDeleteAccount') {
+          Text('确认移除邮箱账户？')
+            .fontSize(15)
+            .fontWeight(FontWeight.Bold)
+            .fontColor(LinenColors.onSurface)
+            .width('100%')
+          Text(`将从本机移除 ${this.pendingDeleteAccountEmail} 及其本地缓存凭证，不会删除远程邮箱服务器上的邮件。`)
+            .fontSize(12)
+            .lineHeight(18)
+            .fontColor(LinenColors.onSurfaceVariant)
+            .width('100%')
+          Row({ space: 8 }) {
+            Text('取消')
+              .fontSize(13)
+              .fontColor(LinenColors.onSurfaceVariant)
+              .textAlign(TextAlign.Center)
+              .layoutWeight(1)
+              .height(40)
+              .borderRadius(20)
+              .backgroundColor(LinenColors.surfaceLow)
+              .onClick(() => this.closeModal())
+            Text(this.modalBusy ? '正在移除...' : '确认移除')
+              .fontSize(13)
+              .fontWeight(FontWeight.Medium)
+              .fontColor(LinenColors.onPrimary)
+              .textAlign(TextAlign.Center)
+              .layoutWeight(1)
+              .height(40)
+              .borderRadius(20)
+              .backgroundColor(LinenColors.error)
+              .onClick(() => this.handleConfirmDeleteAccount())
           }
           .width('100%')
         }

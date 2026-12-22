@@ -686,12 +686,7 @@ export class LinenStore {
           hilog.error(LOG_DOMAIN, LOG_TAG, 'trash persist failed: %{public}s', String(err));
         });
       } else {
-        const persistTask: Promise<void> = (prevArchived && folder === 'inbox')
-          ? LinenNativeBridge.updateEmailFlags(emailId, null, null, false, null).then(() =>
-            LinenNativeBridge.moveEmailToFolder(emailId, folder)
-          )
-          : LinenNativeBridge.moveEmailToFolder(emailId, folder);
-        persistTask.catch((err: Object) => {
+        LinenNativeBridge.moveEmailToFolder(emailId, folder).catch((err: Object) => {
           item.folder = prevFolder;
           item.archived = prevArchived;
           hilog.error(LOG_DOMAIN, LOG_TAG, 'moveEmail persist failed: %{public}s', String(err));
@@ -1268,7 +1263,11 @@ export class LinenStore {
         rule.action,
         0,
         rule.enabled,
-        rule.notifyEnabled !== false
+        rule.logic ?? 'AND',
+        rule.actionTag ?? '',
+        rule.notifyEnabled !== false,
+        rule.notifyColor ?? '',
+        rule.notifyStyle ?? ''
       );
       this.filters = [localRule].concat(this.filters.filter((f: FilterRuleItem): boolean => f.id !== localRule.id));
       return 0;
@@ -1296,8 +1295,9 @@ export class LinenStore {
       if (existing !== undefined) {
         existing.labelName = name;
         existing.color = colorHex;
+        existing.dotClass = dotClass;
       } else {
-        this.labels = this.labels.concat([new LabelItem(cleanId, name, colorHex, 0)]);
+        this.labels = this.labels.concat([new LabelItem(cleanId, name, 0, colorHex, dotClass)]);
       }
       return;
     }
@@ -1318,15 +1318,18 @@ export class LinenStore {
 
   async saveLlmProfileNative(profile: LlmProfileDto): Promise<void> {
     if (!this.nativeReady) {
-      const localItem = new LlmProfileItem(
-        profile.id.length > 0 ? profile.id : `llm-${Date.now()}`,
-        profile.name,
-        profile.baseUrl,
-        profile.model,
-        profile.active,
-        profile.apiFormat ?? 'openai',
-        profile.apiKey.length > 0 || profile.hasApiKey
-      );
+      const localItem = new LlmProfileItem({
+        id: profile.id.length > 0 ? profile.id : `llm-${Date.now()}`,
+        profileName: profile.name,
+        baseUrl: profile.baseUrl,
+        model: profile.model,
+        apiFormat: profile.apiFormat ?? 'openai',
+        active: profile.active,
+        enableTranslate: profile.enableTranslate !== false,
+        enablePolish: profile.enablePolish !== false,
+        hasApiKey: profile.apiKey.length > 0 || profile.hasApiKey,
+        temperature: profile.temperature
+      });
       if (localItem.active) {
         for (const p of this.llmProfiles) {
           p.active = false;
