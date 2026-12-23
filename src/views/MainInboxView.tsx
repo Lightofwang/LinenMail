@@ -3703,6 +3703,61 @@ export const MainInboxView: React.FC<MainInboxViewProps> = ({
                 </div>
               )}
 
+              {/* Top-Pinned Attachments Strip (Immediate access above long email body) */}
+              {(() => {
+                const mailAttachments =
+                  activeMail.attachments && activeMail.attachments.length > 0
+                    ? activeMail.attachments
+                    : activeMail.attachment
+                    ? [activeMail.attachment]
+                    : [];
+                if (mailAttachments.length === 0) return null;
+                return (
+                  <div className="flex flex-col gap-2 pb-3 border-b border-light-outline-variant/20">
+                    <div className="flex items-center gap-1.5 font-label text-label-sm text-light-on-surface-variant tabular-nums">
+                      <span className="material-symbols-outlined text-[15px] text-light-primary" aria-hidden="true">
+                        attach_file
+                      </span>
+                      <span>附件</span>
+                      <span aria-hidden="true">·</span>
+                      <span>{mailAttachments.length} 个</span>
+                    </div>
+                    <div className="flex flex-wrap items-center gap-gutter-sm">
+                      {mailAttachments.map((att, attIdx) => (
+                        <button
+                          key={att.id || `${att.name}-${attIdx}`}
+                          type="button"
+                          onClick={async () => {
+                            const msg = await onDownloadAttachment(activeMail, att);
+                            showNotice(msg);
+                          }}
+                          className="linen-touch-compact inline-flex items-center gap-2 px-3 py-1.5 rounded-lg bg-light-surface-container-low/85 hover:bg-light-surface-container border border-light-outline-variant/25 transition-colors duration-state-change text-light-on-surface cursor-pointer text-left max-w-full"
+                        >
+                          <span
+                            className="material-symbols-outlined text-[17px] text-light-primary shrink-0"
+                            aria-hidden="true"
+                          >
+                            description
+                          </span>
+                          <span className="font-label text-label-md text-light-on-surface truncate max-w-[200px] sm:max-w-[260px]">
+                            <HighlightText text={att.name} terms={searchTerms} />
+                          </span>
+                          <span className="font-mono text-mono-sm text-light-on-surface-variant tabular-nums shrink-0">
+                            {att.size}
+                          </span>
+                          <span
+                            className="material-symbols-outlined text-[16px] text-light-primary shrink-0"
+                            aria-hidden="true"
+                          >
+                            download
+                          </span>
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+                );
+              })()}
+
               {/* Email Body (Original Rich HTML / Smart Plain Text / Whole-Email Translation) */}
               <EmailBodyRenderer
                 emailId={
@@ -3720,60 +3775,6 @@ export const MainInboxView: React.FC<MainInboxViewProps> = ({
                 signoff={showTranslation && translation ? '' : activeMail.signoff}
                 highlightTerms={searchTerms}
               />
-
-            {/* Attachments Section (Real Tauri Save As / Browser Download) */}
-            {(() => {
-              const mailAttachments =
-                activeMail.attachments && activeMail.attachments.length > 0
-                  ? activeMail.attachments
-                  : activeMail.attachment
-                  ? [activeMail.attachment]
-                  : [];
-              if (mailAttachments.length === 0) return null;
-              return (
-                <div className="pt-5 border-t border-light-outline-variant/25 flex flex-col gap-2.5">
-                  <div className="flex items-center gap-2 font-label text-label-sm text-light-on-surface-variant tabular-nums">
-                    <span>附件</span>
-                    <span aria-hidden="true">·</span>
-                    <span>{mailAttachments.length} 个</span>
-                  </div>
-                  <div className="flex flex-wrap items-center gap-gutter-sm">
-                    {mailAttachments.map((att, attIdx) => (
-                      <button
-                        key={att.id || `${att.name}-${attIdx}`}
-                        type="button"
-                        onClick={async () => {
-                          const msg = await onDownloadAttachment(activeMail, att);
-                          showNotice(msg);
-                        }}
-                        className="inline-flex items-center gap-gutter-sm px-gutter-md py-gutter-sm rounded-md bg-light-surface-container-low/80 hover:bg-light-surface-container border border-light-outline-variant/25 transition-colors duration-state-change text-light-on-surface cursor-pointer text-left"
-                      >
-                        <span
-                          className="material-symbols-outlined text-title-lg text-light-primary shrink-0"
-                          aria-hidden="true"
-                        >
-                          description
-                        </span>
-                        <div className="flex flex-col min-w-0">
-                          <span className="font-label text-label-md text-light-on-surface truncate max-w-[260px]">
-                            <HighlightText text={att.name} terms={searchTerms} />
-                          </span>
-                          <span className="font-mono text-mono-sm text-light-on-surface-variant tabular-nums">
-                            {att.size}
-                          </span>
-                        </div>
-                        <span
-                          className="material-symbols-outlined text-title-md text-light-on-surface-variant ml-gutter-sm shrink-0"
-                          aria-hidden="true"
-                        >
-                          download
-                        </span>
-                      </button>
-                    ))}
-                  </div>
-                </div>
-              );
-            })()}
                 </>
               )}
               </div>

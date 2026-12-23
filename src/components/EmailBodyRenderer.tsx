@@ -331,12 +331,6 @@ export const EmailBodyRenderer: React.FC<EmailBodyRendererProps> = ({
   signoff,
   highlightTerms,
 }) => {
-  const [preferPlain, setPreferPlain] = useState(false);
-
-  useEffect(() => {
-    setPreferPlain(false);
-  }, [emailId]);
-
   const hasRichHtml = Boolean(!isTranslated && bodyHtml && bodyHtml.trim().length > 0);
 
   const cleanedParagraphs = useMemo(
@@ -367,22 +361,9 @@ export const EmailBodyRenderer: React.FC<EmailBodyRendererProps> = ({
     return signoffLines;
   }, [parsed.primarySignature, signoffLines]);
 
-  if (hasRichHtml && !preferPlain) {
+  if (hasRichHtml) {
     return (
       <div className="w-full flex flex-col gap-3">
-        <div className="flex items-center justify-end">
-          <button
-            type="button"
-            onClick={() => setPreferPlain(true)}
-            className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md text-light-on-surface-variant hover:bg-light-surface-container-low hover:text-light-on-surface font-label text-label-sm transition-colors cursor-pointer"
-          >
-            <span className="material-symbols-outlined text-[15px]" aria-hidden="true">
-              subject
-            </span>
-            <span>切换纯文本视图</span>
-          </button>
-        </div>
-
         <SafeEmailHtml html={bodyHtml!} highlightTerms={highlightTerms} />
 
         {signoffLines.length > 0 && (
@@ -396,34 +377,17 @@ export const EmailBodyRenderer: React.FC<EmailBodyRendererProps> = ({
 
   return (
     <div className="w-full flex flex-col gap-5">
-      {(hasRichHtml || loadingHtml) && (
+      {loadingHtml && (
         <div className="w-full flex items-center justify-between gap-2">
-          {loadingHtml && !hasRichHtml ? (
-            <span className="inline-flex items-center gap-1.5 font-label text-label-sm text-light-on-surface-variant">
-              <span
-                className="material-symbols-outlined text-[15px] animate-spin text-light-primary"
-                aria-hidden="true"
-              >
-                progress_activity
-              </span>
-              <span>正在加载原邮件图片与排版…</span>
-            </span>
-          ) : (
-            <span />
-          )}
-
-          {hasRichHtml && preferPlain && (
-            <button
-              type="button"
-              onClick={() => setPreferPlain(false)}
-              className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md text-light-primary hover:bg-light-surface-container-low font-label text-label-sm transition-colors cursor-pointer"
+          <span className="inline-flex items-center gap-1.5 font-label text-label-sm text-light-on-surface-variant">
+            <span
+              className="material-symbols-outlined text-[15px] animate-spin text-light-primary"
+              aria-hidden="true"
             >
-              <span className="material-symbols-outlined text-[15px]" aria-hidden="true">
-                wysiwyg
-              </span>
-              <span>恢复原邮件排版与图片</span>
-            </button>
-          )}
+              progress_activity
+            </span>
+            <span>正在加载原邮件图片与排版…</span>
+          </span>
         </div>
       )}
 

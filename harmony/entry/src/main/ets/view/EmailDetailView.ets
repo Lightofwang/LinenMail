@@ -1,4 +1,6 @@
+import { Want } from '@kit.AbilityKit';
 import { webview } from '@kit.ArkWeb';
+import { pasteboard } from '@kit.BasicServicesKit';
 import { LinenColors } from '../theme/LinenTheme';
 import { LinenIcon } from '../common/LinenIcon';
 import { showLinenToast } from '../common/LinenToast';
@@ -15,20 +17,55 @@ function stripScriptTags(rawHtml: string): string {
     .replace(/<iframe[\s\S]*?>[\s\S]*?<\/iframe>/gi, '')
     .replace(/<object[\s\S]*?>[\s\S]*?<\/object>/gi, '')
     .replace(/<embed[^>]*>/gi, '')
+    .replace(/<base[^>]*>/gi, '')
     .replace(/<meta[^>]*http-equiv\s*=\s*["']?refresh["']?[^>]*>/gi, '')
     .replace(/\son[a-z]+\s*=\s*(?:"[^"]*"|'[^']*'|[^\s>]+)/gi, '')
-    .replace(/\s(href|src|action|xlink:href)\s*=\s*(?:"\s*javascript:[^"]*"|'\s*javascript:[^']*'|javascript:[^\s>]+)/gi, ' $1="#"');
+    .replace(/\s(href|src|action|xlink:href)\s*=\s*(?:"\s*(?:javascript|vbscript|data:text\/html):?[^"]*"|'\s*(?:javascript|vbscript|data:text\/html):?[^']*'|(?:javascript|vbscript):[^\s>]+)/gi, ' $1="#"');
+}
+
+function isInvisibleTrackingImgTag(tag: string): boolean {
+  // Never remove embedded inline data images
+  if (/\ssrc\s*=\s*["']?\s*data:image\//i.test(tag)) {
+    return false;
+  }
+  const widthAttrMatch = tag.match(/\bwidth\s*=\s*["']?\s*([01])(?:px)?\s*["']?(?=[\s/>])/i);
+  const heightAttrMatch = tag.match(/\bheight\s*=\s*["']?\s*([01])(?:px)?\s*["']?(?=[\s/>])/i);
+  if (widthAttrMatch !== null && heightAttrMatch !== null) {
+    return true;
+  }
+  const styleMatch = tag.match(/\bstyle\s*=\s*(?:"([^"]*)"|'([^']*)')/i);
+  if (styleMatch !== null) {
+    const styleVal: string = (styleMatch[1] ?? styleMatch[2] ?? '').toLowerCase();
+    if (/display\s*:\s*none/.test(styleVal)
+      || /visibility\s*:\s*hidden/.test(styleVal)
+      || /opacity\s*:\s*0(?:\.0+)?(?:\s*[;]|$)/.test(styleVal)) {
+      return true;
+    }
+    const tinyW: boolean = /(?:^|;)\s*(?:max-)?width\s*:\s*[01]px\b/.test(styleVal);
+    const tinyH: boolean = /(?:^|;)\s*(?:max-)?height\s*:\s*[01]px\b/.test(styleVal);
+    if (tinyW && tinyH) {
+      return true;
+    }
+  }
+  return false;
+}
+
+function stripTrackingPixels(html: string): string {
+  return html.replace(/<img\b[^>]*>/gi, (imgTag: string): string => {
+    return isInvisibleTrackingImgTag(imgTag) ? '' : imgTag;
+  });
 }
 
 function buildSandboxedEmailDocument(rawHtml: string): string {
-  const safeBody: string = stripScriptTags(rawHtml);
+  const safeBody: string = stripTrackingPixels(stripScriptTags(rawHtml));
   return '<!doctype html><html><head><meta charset="utf-8" />'
     + '<meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=2.0" />'
     + '<style>'
-    + 'html,body{margin:0;padding:6px 2px;background:#FFF8F6;color:#231914;'
-    + 'font-family:-apple-system,HarmonyOS Sans,sans-serif;font-size:15px;line-height:1.72;word-break:break-word;}'
+    + 'html,body{margin:0;padding:4px 2px;background:#FFF8F6;color:#231914;'
+    + 'font-family:-apple-system,HarmonyOS Sans,sans-serif;font-size:15px;line-height:1.72;word-break:break-word;overflow-wrap:anywhere;}'
     + 'img{max-width:100% !important;height:auto !important;border-radius:8px;}'
-    + 'table{max-width:100% !important;border-collapse:collapse;}'
+    + 'table{max-width:100% !important;border-collapse:collapse;box-sizing:border-box;}'
+    + 'pre,code{white-space:pre-wrap;word-break:break-word;}'
     + 'a{color:#903F00;text-decoration:underline;}'
     + 'blockquote{margin:10px 0;padding:4px 12px;border-left:2px solid #D5C3B5;color:#5A4336;}'
     + '</style></head><body>'
@@ -36,12 +73,33 @@ function buildSandboxedEmailDocument(rawHtml: string): string {
     + '</body></html>';
 }
 
-function isRemoteResourceUrl(rawUrl: string): boolean {
-  const normalized: string = rawUrl.trim().toLowerCase();
-  return normalized.indexOf('http://') === 0
-    || normalized.indexOf('https://') === 0
-    || normalized.indexOf('//') === 0;
+function isSafeHttpUrl(rawUrl: string): boolean {
+  const trimmed: string = rawUrl.trim().toLowerCase();
+  return trimmed.indexOf('https://') === 0 || trimmed.indexOf('http://') === 0;
 }
+
+async function copyTextToClipboard(text: string): Promise<boolean> {
+  try {
+    const data: pasteboard.PasteData = pasteboard.createData(pasteboard.MIMETYPE_TEXT_PLAIN, text);
+    const systemPasteboard: pasteboard.SystemPasteboard = pasteboard.getSystemPasteboard();
+    await systemPasteboard.setData(data);
+    return true;
+  } catch (_err) {
+    return false;
+  }
+}
+
+interface LangOption {
+  code: string;
+  label: string;
+}
+
+const TRANSLATION_LANGS: LangOption[] = [
+  { code: 'auto', label: '自动' },
+  { code: 'zh', label: '中文' },
+  { code: 'en', label: 'EN' },
+  { code: 'ja', label: '日语' }
+];
 
 @ComponentV2
 export struct EmailDetailView {
@@ -51,21 +109,29 @@ export struct EmailDetailView {
   @Local requestEpoch: number = 0;
   @Local expandedHeaders: boolean = false;
   @Local replyText: string = '';
+  @Local quickReplyExpanded: boolean = false;
   @Local sendingReply: boolean = false;
-  @Local translationShown: boolean = false;
+
+  // AI states
+  @Local aiTab: string = 'summary';
   @Local translating: boolean = false;
   @Local translatedText: string = '';
-  @Local summaryShown: boolean = false;
   @Local summarizing: boolean = false;
   @Local summaryText: string = '';
-  @Local richHtmlMode: boolean = true;
-  @Local allowRemoteImages: boolean = false;
-  @Local blockedRemoteCount: number = 0;
+
+  // ArkWeb single-track smart rendering & race-free state machine
   @Local webAttached: boolean = false;
+  @Local webRenderFailed: boolean = false;
+  @Local webInitialPageEnded: boolean = false;
+  @Local loadedHtmlSignature: string = '';
+
+  // Attachments & bottom sheet: '' | 'attachments' | 'ai' | 'more'
   @Local downloadingAttId: string = '';
+  @Local sheetMode: string = '';
+
   @Event onClose: () => void = () => {
   };
-  @Event onReply: (emailId: string) => void = () => {
+  @Event onReply: (emailId: string, draftBody: string) => void = () => {
   };
   @Event onForward: (emailId: string) => void = () => {
   };
@@ -73,9 +139,7 @@ export struct EmailDetailView {
   @Monitor('detailEmailId')
   onDetailEmailIdChanged(): void {
     this.resetDetailState();
-    if (this.webAttached && this.richHtmlMode && this.emailData.bodyHtml.trim().length > 0) {
-      this.loadSandboxedHtml(this.emailData.bodyHtml);
-    }
+    this.ensureHtmlLoaded(this.emailData.bodyHtml);
     this.fetchHtmlForCurrentEmail();
   }
 
@@ -88,17 +152,18 @@ export struct EmailDetailView {
     this.requestEpoch += 1;
     this.expandedHeaders = false;
     this.replyText = '';
+    this.quickReplyExpanded = false;
     this.sendingReply = false;
-    this.translationShown = false;
+    this.aiTab = 'summary';
     this.translating = false;
     this.translatedText = '';
-    this.summaryShown = false;
     this.summarizing = false;
     this.summaryText = '';
-    this.richHtmlMode = true;
-    this.allowRemoteImages = false;
-    this.blockedRemoteCount = 0;
+    this.webRenderFailed = false;
+    this.webInitialPageEnded = false;
+    this.loadedHtmlSignature = '';
     this.downloadingAttId = '';
+    this.sheetMode = '';
   }
 
   fetchHtmlForCurrentEmail(): void {
@@ -109,8 +174,8 @@ export struct EmailDetailView {
         if (this.detailEmailId !== targetId || this.requestEpoch !== epoch) {
           return;
         }
-        if (html.length > 0 && this.webAttached && this.richHtmlMode) {
-          this.loadSandboxedHtml(html);
+        if (html.trim().length > 0) {
+          this.ensureHtmlLoaded(html);
         }
       }).catch(() => {
         // Plain-text paragraphs remain visible as fallback
@@ -130,6 +195,10 @@ export struct EmailDetailView {
     return this.emailData.bodyHtml.trim().length > 0;
   }
 
+  get hasAiResult(): boolean {
+    return this.summaryText.length > 0 || this.translatedText.length > 0;
+  }
+
   get paletteIndex(): number {
     const item = this.emailData;
     if (item.initials.length === 0) {
@@ -142,24 +211,63 @@ export struct EmailDetailView {
     showLinenToast(this.getUIContext(), message, 1800);
   }
 
-  loadSandboxedHtml(rawHtml: string): void {
-    if (!this.webAttached || !this.richHtmlMode || rawHtml.trim().length === 0) {
+  computeHtmlSignature(rawHtml: string): string {
+    const len: number = rawHtml.length;
+    const head: string = rawHtml.substring(0, 48);
+    const tail: string = len > 32 ? rawHtml.substring(len - 32) : rawHtml;
+    return `${this.detailEmailId}:${len}:${head}:${tail}`;
+  }
+
+  ensureHtmlLoaded(rawHtml: string): void {
+    if (!this.webAttached || this.webRenderFailed || rawHtml.trim().length === 0) {
+      return;
+    }
+    const sig: string = this.computeHtmlSignature(rawHtml);
+    if (this.loadedHtmlSignature === sig) {
       return;
     }
     try {
       const doc: string = buildSandboxedEmailDocument(rawHtml);
+      this.loadedHtmlSignature = sig;
       this.webController.loadData(doc, 'text/html', 'UTF-8', 'about:blank', 'about:blank');
     } catch (_err) {
+      this.webRenderFailed = true;
       this.webAttached = false;
-      this.richHtmlMode = false;
     }
+  }
+
+  openExternalUrl(rawUrl: string): void {
+    if (!isSafeHttpUrl(rawUrl)) {
+      return;
+    }
+    const ctx = this.store.getAbilityContext();
+    if (ctx === null) {
+      this.petShowToast('当前环境不支持调起系统浏览器');
+      return;
+    }
+    const want: Want = {
+      action: 'ohos.want.action.viewData',
+      entities: ['entity.system.browsable'],
+      uri: rawUrl.trim()
+    };
+    ctx.startAbility(want).catch((err: Object) => {
+      this.petShowToast(extractErrorMessage(err, '无法打开外部链接'));
+    });
+  }
+
+  openFullReply(): void {
+    const draft: string = this.replyText;
+    this.replyText = '';
+    this.quickReplyExpanded = false;
+    this.onReply(this.detailEmailId, draft);
   }
 
   sendQuickReply(item: EmailItem): void {
     if (this.sendingReply) {
       return;
     }
-    if (this.replyText.trim().length === 0) {
+    const cleanReply: string = this.replyText.trim();
+    if (cleanReply.length === 0) {
       this.petShowToast('请先输入回复内容');
       return;
     }
@@ -175,7 +283,7 @@ export struct EmailDetailView {
       [item.emailAddress],
       '',
       item.subject.indexOf('回复：') === 0 ? item.subject : `回复：${item.subject}`,
-      this.replyText,
+      cleanReply,
       null,
       replyRef,
       refs
@@ -183,6 +291,7 @@ export struct EmailDetailView {
       if (this.detailEmailId === targetId && this.requestEpoch === epoch) {
         this.sendingReply = false;
         this.replyText = '';
+        this.quickReplyExpanded = false;
       }
       this.petShowToast(msg);
     }).catch((err: Object) => {
@@ -193,24 +302,43 @@ export struct EmailDetailView {
     });
   }
 
-  toggleTranslation(item: EmailItem): void {
-    if (this.translationShown) {
-      this.translationShown = false;
+  runSummary(item: EmailItem, forceRefresh: boolean): void {
+    if (this.summarizing) {
       return;
     }
+    const targetId: string = this.detailEmailId;
+    const epoch: number = this.requestEpoch;
+    this.aiTab = 'summary';
+    this.summarizing = true;
+    this.store.summarizeEmailNative(item, forceRefresh).then((text: string) => {
+      if (this.detailEmailId !== targetId || this.requestEpoch !== epoch) {
+        return;
+      }
+      this.summarizing = false;
+      this.summaryText = text;
+    }).catch((err: Object) => {
+      if (this.detailEmailId !== targetId || this.requestEpoch !== epoch) {
+        return;
+      }
+      this.summarizing = false;
+      this.petShowToast(extractErrorMessage(err, '生成 AI 摘要失败'));
+    });
+  }
+
+  runTranslation(item: EmailItem, forceRefresh: boolean): void {
     if (this.translating) {
       return;
     }
     const targetId: string = this.detailEmailId;
     const epoch: number = this.requestEpoch;
+    this.aiTab = 'translate';
     this.translating = true;
-    this.store.translateEmailNative(item).then((text: string) => {
+    this.store.translateEmailNative(item, forceRefresh).then((text: string) => {
       if (this.detailEmailId !== targetId || this.requestEpoch !== epoch) {
         return;
       }
       this.translating = false;
       this.translatedText = text;
-      this.translationShown = true;
     }).catch((err: Object) => {
       if (this.detailEmailId !== targetId || this.requestEpoch !== epoch) {
         return;
@@ -220,30 +348,17 @@ export struct EmailDetailView {
     });
   }
 
-  toggleSummary(item: EmailItem): void {
-    if (this.summaryShown) {
-      this.summaryShown = false;
+  openAiSheet(defaultTab: string): void {
+    this.aiTab = defaultTab;
+    this.sheetMode = 'ai';
+  }
+
+  handleCopyAiResult(text: string): void {
+    if (text.trim().length === 0) {
       return;
     }
-    if (this.summarizing) {
-      return;
-    }
-    const targetId: string = this.detailEmailId;
-    const epoch: number = this.requestEpoch;
-    this.summarizing = true;
-    this.store.summarizeEmailNative(item).then((text: string) => {
-      if (this.detailEmailId !== targetId || this.requestEpoch !== epoch) {
-        return;
-      }
-      this.summarizing = false;
-      this.summaryText = text;
-      this.summaryShown = true;
-    }).catch((err: Object) => {
-      if (this.detailEmailId !== targetId || this.requestEpoch !== epoch) {
-        return;
-      }
-      this.summarizing = false;
-      this.petShowToast(extractErrorMessage(err, '生成 AI 摘要失败'));
+    copyTextToClipboard(text).then((ok: boolean) => {
+      this.petShowToast(ok ? '已复制结果到剪贴板' : '复制失败，请重试');
     });
   }
 
@@ -307,12 +422,12 @@ export struct EmailDetailView {
           iconColor: LinenColors.primary
         })
       }
-      .width(40)
-      .height(40)
-      .borderRadius(12)
+      .width(38)
+      .height(38)
+      .borderRadius(11)
       .backgroundColor(LinenColors.surfaceLow)
 
-      Column({ space: 3 }) {
+      Column({ space: 2 }) {
         Text(attachment.name)
           .fontSize(13)
           .fontWeight(FontWeight.Medium)
@@ -334,7 +449,7 @@ export struct EmailDetailView {
           .fontSize(12)
           .fontColor(LinenColors.primary)
       }
-      .padding({ left: 8, right: 8, top: 5, bottom: 5 })
+      .padding({ left: 9, right: 9, top: 5, bottom: 5 })
       .borderRadius(10)
       .backgroundColor(LinenColors.surfaceLow)
       .onClick(() => this.handleSaveAttachment(attachment))
@@ -342,46 +457,139 @@ export struct EmailDetailView {
     .width('100%')
     .padding(10)
     .borderRadius(14)
-    .backgroundColor(LinenColors.surfaceLowest)
+    .backgroundColor(LinenColors.surfaceLow)
+  }
+
+  @Builder
+  topAttachmentStrip(item: EmailItem) {
+    Scroll() {
+      Row({ space: 8 }) {
+        ForEach(item.allAttachments, (att: MailAttachment) => {
+          Row({ space: 5 }) {
+            LinenIcon({
+              iconName: att.isImage ? 'image' : 'file',
+              iconSize: 14,
+              iconColor: LinenColors.primary
+            })
+            Text(att.name)
+              .fontSize(12)
+              .fontWeight(FontWeight.Medium)
+              .fontColor(LinenColors.onSurface)
+              .maxLines(1)
+              .textOverflow({ overflow: TextOverflow.Ellipsis })
+              .constraintSize({ maxWidth: 132 })
+            Text(`· ${att.sizeText}`)
+              .fontSize(11)
+              .fontColor(LinenColors.onSurfaceVariant)
+              .maxLines(1)
+            if (this.downloadingAttId === att.id && att.id.length > 0) {
+              Text('拉取中')
+                .fontSize(11)
+                .fontColor(LinenColors.primary)
+            } else {
+              LinenIcon({ iconName: 'download', iconSize: 13, iconColor: LinenColors.primary })
+            }
+          }
+          .height(32)
+          .padding({ left: 10, right: 10 })
+          .borderRadius(16)
+          .backgroundColor(LinenColors.surfaceLow)
+          .onClick(() => this.handleSaveAttachment(att))
+        }, (att: MailAttachment, idx: number): string => `strip-${att.id}-${att.name}-${idx}`)
+
+        if (item.allAttachments.length > 2) {
+          Text(`全部 (${item.allAttachments.length})`)
+            .fontSize(12)
+            .fontWeight(FontWeight.Medium)
+            .fontColor(LinenColors.primary)
+            .height(32)
+            .padding({ left: 10, right: 10 })
+            .borderRadius(16)
+            .backgroundColor(LinenColors.surfaceContainer)
+            .onClick(() => {
+              this.sheetMode = 'attachments';
+            })
+        }
+      }
+      .alignItems(VerticalAlign.Center)
+    }
+    .scrollable(ScrollDirection.Horizontal)
+    .scrollBar(BarState.Off)
+    .width('100%')
+    .height(36)
   }
 
   @Builder
   headerBar(item: EmailItem) {
-    Row({ space: 4 }) {
+    Row({ space: 2 }) {
       LinenIconButton({
         buttonIcon: 'back',
         buttonSize: 36,
         buttonIconSize: 20,
         onButtonTap: () => this.onClose()
       })
+
       Text('邮件详情')
-        .fontSize(15)
+        .fontSize(16.5)
         .fontWeight(FontWeight.Bold)
         .fontColor(LinenColors.onSurface)
         .layoutWeight(1)
         .maxLines(1)
         .textOverflow({ overflow: TextOverflow.Ellipsis })
-        .textAlign(TextAlign.Center)
+        .margin({ left: 2 })
+
+      if (item.allAttachments.length > 0) {
+        Stack({ alignContent: Alignment.TopEnd }) {
+          LinenIconButton({
+            buttonIcon: 'paperclip',
+            buttonSize: 36,
+            buttonIconSize: 19,
+            buttonColor: LinenColors.onSurfaceVariant,
+            onButtonTap: () => {
+              this.sheetMode = 'attachments';
+            }
+          })
+          Text(`${item.allAttachments.length}`)
+            .fontSize(9)
+            .fontWeight(FontWeight.Bold)
+            .fontColor(LinenColors.onPrimary)
+            .textAlign(TextAlign.Center)
+            .constraintSize({ minWidth: 14 })
+            .height(14)
+            .padding({ left: 3, right: 3 })
+            .borderRadius(7)
+            .backgroundColor(LinenColors.primary)
+            .margin({ top: 3, right: 2 })
+        }
+        .width(36)
+        .height(36)
+      }
+
+      LinenIconButton({
+        buttonIcon: 'sparkle',
+        buttonSize: 36,
+        buttonIconSize: 19,
+        buttonColor: (this.translating || this.summarizing || this.hasAiResult)
+          ? LinenColors.primary
+          : LinenColors.onSurfaceVariant,
+        buttonBackground: (this.translating || this.summarizing || this.hasAiResult)
+          ? LinenColors.surfaceLow
+          : Color.Transparent,
+        onButtonTap: () => {
+          this.openAiSheet(this.translatedText.length > 0 && this.summaryText.length === 0 ? 'translate' : 'summary');
+        }
+      })
 
       LinenIconButton({
         buttonIcon: item.starred ? 'starFilled' : 'star',
         buttonSize: 36,
-        buttonIconSize: 20,
+        buttonIconSize: 19,
         buttonColor: item.starred ? LinenColors.primary : LinenColors.onSurfaceVariant,
         onButtonTap: () => {
           this.store.toggleStar(item.id);
         }
       })
-      LinenIconButton({
-        buttonIcon: 'archive',
-        buttonSize: 36,
-        buttonIconSize: 19,
-        onButtonTap: () => {
-          this.store.archiveEmail(item.id);
-          this.petShowToast('已归档');
-          this.onClose();
-        }
-      })
+
       LinenIconButton({
         buttonIcon: 'trash',
         buttonSize: 36,
@@ -392,10 +600,20 @@ export struct EmailDetailView {
           this.onClose();
         }
       })
+
+      LinenIconButton({
+        buttonIcon: 'more',
+        buttonSize: 36,
+        buttonIconSize: 19,
+        onButtonTap: () => {
+          this.sheetMode = 'more';
+        }
+      })
     }
     .width('100%')
-    .height(52)
-    .padding({ left: 4, right: 6 })
+    .height(44)
+    .padding({ left: 6, right: 6 })
+    .margin({ top: 4 })
     .backgroundColor(LinenColors.background)
   }
 
@@ -438,7 +656,7 @@ export struct EmailDetailView {
       })
     }
     .width('100%')
-    .padding({ top: 4 })
+    .padding({ top: 2 })
   }
 
   @Builder
@@ -486,315 +704,635 @@ export struct EmailDetailView {
     .padding(10)
     .borderRadius(12)
     .backgroundColor(LinenColors.surfaceLow)
-    .margin({ top: 8 })
   }
 
   @Builder
-  htmlSandboxBlock(item: EmailItem) {
-    Column({ space: 8 }) {
-      Row({ space: 8 }) {
-        Row({ space: 4 }) {
-          LinenIcon({ iconName: 'shield', iconSize: 13, iconColor: LinenColors.secondary })
-          Text(this.allowRemoteImages
-            ? '已允许加载远程图片'
-            : (this.blockedRemoteCount > 0 ? `已拦截 ${this.blockedRemoteCount} 个远程追踪资源` : '已开启追踪像素防护'))
-            .fontSize(11)
-            .fontColor(LinenColors.onSurfaceVariant)
-            .layoutWeight(1)
-        }
-        .layoutWeight(1)
-
-        if (!this.allowRemoteImages && this.richHtmlMode) {
-          Text('显示远程图')
-            .fontSize(11)
-            .fontColor(LinenColors.primary)
-            .onClick(() => {
-              this.allowRemoteImages = true;
-              this.blockedRemoteCount = 0;
-              if (this.webAttached) {
-                this.loadSandboxedHtml(item.bodyHtml);
-              }
-            })
-        }
-
-        Text(this.richHtmlMode ? '纯文本' : '富文本')
-          .fontSize(11)
-          .fontColor(LinenColors.primary)
-          .onClick(() => {
-            if (this.richHtmlMode) {
-              this.webAttached = false;
-              this.richHtmlMode = false;
-            } else {
-              this.webAttached = false;
-              this.richHtmlMode = true;
-            }
-          })
-      }
+  htmlSandboxBlock() {
+    Web({ src: 'about:blank', controller: this.webController })
       .width('100%')
-      .padding({ left: 10, right: 10, top: 7, bottom: 7 })
-      .borderRadius(10)
-      .backgroundColor(LinenColors.surfaceLow)
+      .layoutMode(WebLayoutMode.FIT_CONTENT)
+      .backgroundColor(LinenColors.background)
+      .javaScriptAccess(false)
+      .domStorageAccess(false)
+      .fileAccess(false)
+      .geolocationAccess(false)
+      .mixedMode(MixedMode.None)
+      .onControllerAttached(() => {
+        this.webAttached = true;
+        this.ensureHtmlLoaded(this.emailData.bodyHtml);
+      })
+      .onPageEnd(() => {
+        this.webInitialPageEnded = true;
+        this.ensureHtmlLoaded(this.emailData.bodyHtml);
+      })
+      .onDisAppear(() => {
+        this.webAttached = false;
+      })
+      .onLoadIntercept((event) => {
+        if (event === undefined || event === null || event.data === undefined || event.data === null) {
+          return false;
+        }
+        const url: string = event.data.getRequestUrl();
+        const lower: string = url.trim().toLowerCase();
+        if (lower === 'about:blank' || lower.indexOf('data:') === 0) {
+          return false;
+        }
+        if (isSafeHttpUrl(url)) {
+          this.openExternalUrl(url);
+        }
+        return true;
+      })
+  }
 
-      if (this.richHtmlMode) {
-        Web({ src: 'about:blank', controller: this.webController })
-          .width('100%')
-          .layoutMode(WebLayoutMode.FIT_CONTENT)
-          .backgroundColor(LinenColors.background)
-          .javaScriptAccess(false)
-          .domStorageAccess(false)
-          .fileAccess(false)
-          .geolocationAccess(false)
-          .mixedMode(MixedMode.None)
-          .onControllerAttached(() => {
-            this.webAttached = true;
-            this.loadSandboxedHtml(this.emailData.bodyHtml);
+  @Builder
+  pinnedReplyBar(item: EmailItem) {
+    Column({ space: 8 }) {
+      if (!this.quickReplyExpanded) {
+        Row({ space: 8 }) {
+          Row({ space: 6 }) {
+            LinenIcon({ iconName: 'pencil', iconSize: 15, iconColor: LinenColors.onSurfaceVariant })
+            Text(this.replyText.trim().length > 0
+              ? `[草稿] ${this.replyText.trim()}`
+              : `快速回复 ${item.sender}…`)
+              .fontSize(13)
+              .fontColor(this.replyText.trim().length > 0 ? LinenColors.primary : LinenColors.onSurfaceVariant)
+              .maxLines(1)
+              .textOverflow({ overflow: TextOverflow.Ellipsis })
+              .layoutWeight(1)
+          }
+          .layoutWeight(1)
+          .height(40)
+          .padding({ left: 12, right: 12 })
+          .borderRadius(20)
+          .backgroundColor(LinenColors.surfaceLow)
+          .onClick(() => {
+            this.quickReplyExpanded = true;
           })
-          .onDisAppear(() => {
-            this.webAttached = false;
+
+          Row({ space: 4 }) {
+            LinenIcon({ iconName: 'reply', iconSize: 15, iconColor: LinenColors.onPrimary })
+            Text('回复')
+              .fontSize(13)
+              .fontWeight(FontWeight.Medium)
+              .fontColor(LinenColors.onPrimary)
+          }
+          .height(40)
+          .padding({ left: 14, right: 15 })
+          .borderRadius(20)
+          .backgroundColor(LinenColors.primary)
+          .onClick(() => this.openFullReply())
+
+          LinenIconButton({
+            buttonIcon: 'forward',
+            buttonSize: 40,
+            buttonIconSize: 18,
+            buttonColor: LinenColors.primary,
+            buttonBackground: LinenColors.surfaceLow,
+            onButtonTap: () => this.onForward(this.detailEmailId)
           })
-          .onInterceptRequest((event) => {
-            if (event === undefined || event === null || event.request === undefined || event.request === null) {
-              return null;
+        }
+        .width('100%')
+        .alignItems(VerticalAlign.Center)
+      } else {
+        Row({ space: 6 }) {
+          Text(`回复 ${item.sender}`)
+            .fontSize(12)
+            .fontWeight(FontWeight.Medium)
+            .fontColor(LinenColors.onSurfaceVariant)
+            .maxLines(1)
+            .textOverflow({ overflow: TextOverflow.Ellipsis })
+            .layoutWeight(1)
+
+          Row({ space: 4 }) {
+            LinenIcon({ iconName: 'compose', iconSize: 14, iconColor: LinenColors.primary })
+            Text('展开完整写信页')
+              .fontSize(11.5)
+              .fontWeight(FontWeight.Medium)
+              .fontColor(LinenColors.primary)
+          }
+          .height(26)
+          .padding({ left: 9, right: 9 })
+          .borderRadius(13)
+          .backgroundColor(LinenColors.surfaceLow)
+          .onClick(() => this.openFullReply())
+
+          LinenIconButton({
+            buttonIcon: 'chevronDown',
+            buttonSize: 28,
+            buttonIconSize: 17,
+            buttonColor: LinenColors.onSurfaceVariant,
+            onButtonTap: () => {
+              this.quickReplyExpanded = false;
             }
-            const url: string = event.request.getRequestUrl();
-            if (isRemoteResourceUrl(url) && !this.allowRemoteImages) {
-              this.blockedRemoteCount += 1;
-              const blocked: WebResourceResponse = new WebResourceResponse();
-              blocked.setResponseData('');
-              blocked.setResponseEncoding('utf-8');
-              blocked.setResponseMimeType('text/plain');
-              blocked.setResponseCode(204);
-              blocked.setReasonMessage('Tracker Blocked');
-              return blocked;
-            }
-            return null;
           })
+        }
+        .width('100%')
+        .height(28)
+        .alignItems(VerticalAlign.Center)
+
+        Row({ space: 8 }) {
+          TextArea({ text: this.replyText, placeholder: '写一句简短回复...' })
+            .fontSize(13.5)
+            .fontColor(LinenColors.onSurface)
+            .placeholderColor(LinenColors.outline)
+            .backgroundColor(LinenColors.surfaceLow)
+            .borderRadius(16)
+            .height(78)
+            .padding({ left: 12, right: 12, top: 8, bottom: 8 })
+            .layoutWeight(1)
+            .onChange((value: string) => {
+              this.replyText = value;
+            })
+
+          Stack() {
+            LinenIcon({ iconName: 'send', iconSize: 18, iconColor: LinenColors.onPrimary })
+          }
+          .width(42)
+          .height(42)
+          .borderRadius(21)
+          .backgroundColor(this.sendingReply || this.replyText.trim().length === 0
+            ? LinenColors.outline
+            : LinenColors.primary)
+          .onClick(() => this.sendQuickReply(item))
+        }
+        .width('100%')
+        .alignItems(VerticalAlign.Bottom)
       }
     }
     .width('100%')
+    .padding({ left: 12, right: 12, top: 8, bottom: 10 })
+    .backgroundColor(LinenColors.surfaceLowest)
+    .border({
+      width: { top: 0.5 },
+      color: '#8CDDC1B3'
+    })
+  }
+
+  @Builder
+  attachmentsSheetContent(item: EmailItem) {
+    Column({ space: 10 }) {
+      Row() {
+        Text(`邮件附件（${item.allAttachments.length}）`)
+          .fontSize(15.5)
+          .fontWeight(FontWeight.Bold)
+          .fontColor(LinenColors.onSurface)
+          .layoutWeight(1)
+        Text('关闭')
+          .fontSize(13)
+          .fontColor(LinenColors.onSurfaceVariant)
+          .onClick(() => {
+            this.sheetMode = '';
+          })
+      }
+      .width('100%')
+
+      Scroll() {
+        Column({ space: 8 }) {
+          ForEach(item.allAttachments, (att: MailAttachment) => {
+            this.attachmentCard(att)
+          }, (att: MailAttachment, idx: number): string => `sheet-${att.id}-${att.name}-${idx}`)
+        }
+        .width('100%')
+      }
+      .scrollBar(BarState.Off)
+      .constraintSize({ maxHeight: 340 })
+      .width('100%')
+    }
+    .width('100%')
+    .padding({ left: 16, right: 16, top: 8, bottom: 26 })
+  }
+
+  @Builder
+  aiSheetContent(item: EmailItem) {
+    Column({ space: 10 }) {
+      Row({ space: 6 }) {
+        LinenIcon({ iconName: 'sparkle', iconSize: 18, iconColor: LinenColors.primary })
+        Text('AI 邮件助手')
+          .fontSize(15.5)
+          .fontWeight(FontWeight.Bold)
+          .fontColor(LinenColors.onSurface)
+          .layoutWeight(1)
+        Text('收起')
+          .fontSize(13)
+          .fontColor(LinenColors.onSurfaceVariant)
+          .onClick(() => {
+            this.sheetMode = '';
+          })
+      }
+      .width('100%')
+
+      Row({ space: 8 }) {
+        Row({ space: 5 }) {
+          LinenIcon({
+            iconName: 'sparkle',
+            iconSize: 14,
+            iconColor: this.aiTab === 'summary' ? LinenColors.onPrimary : LinenColors.onSurfaceVariant
+          })
+          Text('3 行要点提炼')
+            .fontSize(12.5)
+            .fontWeight(FontWeight.Medium)
+            .fontColor(this.aiTab === 'summary' ? LinenColors.onPrimary : LinenColors.onSurfaceVariant)
+        }
+        .layoutWeight(1)
+        .height(36)
+        .justifyContent(FlexAlign.Center)
+        .borderRadius(18)
+        .backgroundColor(this.aiTab === 'summary' ? LinenColors.primary : LinenColors.surfaceLow)
+        .onClick(() => {
+          this.aiTab = 'summary';
+          if (this.summaryText.length === 0 && !this.summarizing) {
+            this.runSummary(item, false);
+          }
+        })
+
+        Row({ space: 5 }) {
+          LinenIcon({
+            iconName: 'translate',
+            iconSize: 14,
+            iconColor: this.aiTab === 'translate' ? LinenColors.onPrimary : LinenColors.onSurfaceVariant
+          })
+          Text('翻译整封邮件')
+            .fontSize(12.5)
+            .fontWeight(FontWeight.Medium)
+            .fontColor(this.aiTab === 'translate' ? LinenColors.onPrimary : LinenColors.onSurfaceVariant)
+        }
+        .layoutWeight(1)
+        .height(36)
+        .justifyContent(FlexAlign.Center)
+        .borderRadius(18)
+        .backgroundColor(this.aiTab === 'translate' ? LinenColors.primary : LinenColors.surfaceLow)
+        .onClick(() => {
+          this.aiTab = 'translate';
+          if (this.translatedText.length === 0 && !this.translating) {
+            this.runTranslation(item, false);
+          }
+        })
+      }
+      .width('100%')
+
+      if (this.aiTab === 'translate') {
+        Row({ space: 6 }) {
+          Text('目标语言')
+            .fontSize(11.5)
+            .fontColor(LinenColors.onSurfaceVariant)
+          ForEach(TRANSLATION_LANGS, (opt: LangOption) => {
+            Text(opt.label)
+              .fontSize(11.5)
+              .fontWeight(this.store.settings.translationTargetLang === opt.code ? FontWeight.Bold : FontWeight.Normal)
+              .fontColor(this.store.settings.translationTargetLang === opt.code
+                ? LinenColors.primary
+                : LinenColors.onSurfaceVariant)
+              .padding({ left: 10, right: 10, top: 4, bottom: 4 })
+              .borderRadius(12)
+              .backgroundColor(this.store.settings.translationTargetLang === opt.code
+                ? LinenColors.surfaceContainer
+                : LinenColors.surfaceLow)
+              .onClick(() => {
+                if (this.store.settings.translationTargetLang !== opt.code) {
+                  this.store.settings.translationTargetLang = opt.code;
+                  this.store.persistSettings();
+                  this.translatedText = '';
+                  this.runTranslation(item, false);
+                }
+              })
+          }, (opt: LangOption): string => opt.code)
+        }
+        .width('100%')
+      }
+
+      Scroll() {
+        Column({ space: 10 }) {
+          if (this.aiTab === 'summary') {
+            if (this.summarizing) {
+              Text('正在提炼结论、待办与截止时间...')
+                .fontSize(13)
+                .fontColor(LinenColors.onSurfaceVariant)
+                .width('100%')
+                .padding(14)
+                .borderRadius(12)
+                .backgroundColor(LinenColors.surfaceLow)
+            } else if (this.summaryText.length > 0) {
+              Text(this.summaryText)
+                .fontSize(13.5)
+                .lineHeight(22)
+                .fontColor(LinenColors.onSurface)
+                .width('100%')
+                .padding(14)
+                .borderRadius(12)
+                .backgroundColor(LinenColors.surfaceLow)
+            } else {
+              Column({ space: 8 }) {
+                Text('一键提炼长邮件的核心结论、待办事项与截止时间')
+                  .fontSize(12.5)
+                  .fontColor(LinenColors.onSurfaceVariant)
+                  .textAlign(TextAlign.Center)
+                Text('立即提炼 3 行要点')
+                  .fontSize(13)
+                  .fontWeight(FontWeight.Medium)
+                  .fontColor(LinenColors.onPrimary)
+                  .padding({ left: 18, right: 18, top: 9, bottom: 9 })
+                  .borderRadius(18)
+                  .backgroundColor(LinenColors.primary)
+                  .onClick(() => this.runSummary(item, false))
+              }
+              .width('100%')
+              .padding({ top: 18, bottom: 18 })
+              .alignItems(HorizontalAlign.Center)
+            }
+          } else {
+            if (this.translating) {
+              Text('正在通过已启用的 AI 模型翻译整封邮件...')
+                .fontSize(13)
+                .fontColor(LinenColors.onSurfaceVariant)
+                .width('100%')
+                .padding(14)
+                .borderRadius(12)
+                .backgroundColor(LinenColors.surfaceLow)
+            } else if (this.translatedText.length > 0) {
+              Text(this.translatedText)
+                .fontSize(13.5)
+                .lineHeight(22)
+                .fontColor(LinenColors.onSurface)
+                .width('100%')
+                .padding(14)
+                .borderRadius(12)
+                .backgroundColor(LinenColors.surfaceLow)
+            } else {
+              Column({ space: 8 }) {
+                Text('将当前邮件主题与正文忠实翻译为目标语言')
+                  .fontSize(12.5)
+                  .fontColor(LinenColors.onSurfaceVariant)
+                  .textAlign(TextAlign.Center)
+                Text('开始翻译整封邮件')
+                  .fontSize(13)
+                  .fontWeight(FontWeight.Medium)
+                  .fontColor(LinenColors.onPrimary)
+                  .padding({ left: 18, right: 18, top: 9, bottom: 9 })
+                  .borderRadius(18)
+                  .backgroundColor(LinenColors.primary)
+                  .onClick(() => this.runTranslation(item, false))
+              }
+              .width('100%')
+              .padding({ top: 18, bottom: 18 })
+              .alignItems(HorizontalAlign.Center)
+            }
+          }
+        }
+        .width('100%')
+      }
+      .scrollBar(BarState.Off)
+      .constraintSize({ maxHeight: 280 })
+      .width('100%')
+
+      if ((this.aiTab === 'summary' && this.summaryText.length > 0 && !this.summarizing)
+        || (this.aiTab === 'translate' && this.translatedText.length > 0 && !this.translating)) {
+        Row({ space: 8 }) {
+          Text('重新生成')
+            .fontSize(12.5)
+            .fontColor(LinenColors.onSurface)
+            .textAlign(TextAlign.Center)
+            .layoutWeight(1)
+            .height(38)
+            .borderRadius(19)
+            .backgroundColor(LinenColors.surfaceLow)
+            .onClick(() => {
+              if (this.aiTab === 'summary') {
+                this.runSummary(item, true);
+              } else {
+                this.runTranslation(item, true);
+              }
+            })
+
+          Text('复制结果')
+            .fontSize(12.5)
+            .fontWeight(FontWeight.Medium)
+            .fontColor(LinenColors.onPrimary)
+            .textAlign(TextAlign.Center)
+            .layoutWeight(1)
+            .height(38)
+            .borderRadius(19)
+            .backgroundColor(LinenColors.primary)
+            .onClick(() => {
+              this.handleCopyAiResult(this.aiTab === 'summary' ? this.summaryText : this.translatedText);
+            })
+        }
+        .width('100%')
+      }
+    }
+    .width('100%')
+    .padding({ left: 16, right: 16, top: 8, bottom: 26 })
+  }
+
+  @Builder
+  moreSheetContent(item: EmailItem) {
+    Column({ space: 2 }) {
+      Text('更多操作')
+        .fontSize(15)
+        .fontWeight(FontWeight.Bold)
+        .fontColor(LinenColors.onSurface)
+        .width('100%')
+        .padding({ bottom: 6 })
+
+      Row({ space: 10 }) {
+        LinenIcon({ iconName: 'archive', iconSize: 19, iconColor: LinenColors.onSurfaceVariant })
+        Text('归档邮件')
+          .fontSize(14)
+          .fontColor(LinenColors.onSurface)
+          .layoutWeight(1)
+      }
+      .width('100%')
+      .height(46)
+      .onClick(() => {
+        this.sheetMode = '';
+        this.store.archiveEmail(item.id);
+        this.petShowToast('已归档');
+        this.onClose();
+      })
+
+      Row({ space: 10 }) {
+        LinenIcon({ iconName: 'mailFilled', iconSize: 19, iconColor: LinenColors.onSurfaceVariant })
+        Text('设为未读')
+          .fontSize(14)
+          .fontColor(LinenColors.onSurface)
+          .layoutWeight(1)
+      }
+      .width('100%')
+      .height(46)
+      .onClick(() => {
+        this.sheetMode = '';
+        this.store.setUnread(item.id, true);
+        this.petShowToast('已标为未读');
+        this.onClose();
+      })
+
+      Row({ space: 10 }) {
+        LinenIcon({ iconName: 'tag', iconSize: 19, iconColor: LinenColors.onSurfaceVariant })
+        Text(item.tag.length > 0 ? `移除标签「${item.tag}」` : '添加个人标签')
+          .fontSize(14)
+          .fontColor(LinenColors.onSurface)
+          .layoutWeight(1)
+      }
+      .width('100%')
+      .height(46)
+      .onClick(() => {
+        this.sheetMode = '';
+        const defaultTag: string = this.store.labels.length > 0 ? this.store.labels[0].labelName : '重要邮件';
+        this.store.applyTag(item.id, item.tag.length > 0 ? '' : defaultTag);
+        this.petShowToast('标签已更新');
+      })
+    }
+    .width('100%')
+    .padding({ left: 16, right: 16, top: 8, bottom: 26 })
   }
 
   @Builder
   detailBody(item: EmailItem) {
-    Column() {
-      this.headerBar(item)
+    Stack({ alignContent: Alignment.BottomEnd }) {
+      Column() {
+        this.headerBar(item)
 
-      Scroll() {
-        Column({ space: 12 }) {
-          Column({ space: 8 }) {
-            Row({ space: 6 }) {
-              LinenIcon({
-                iconName: this.store.folderIcon(item.folder),
-                iconSize: 13,
-                iconColor: LinenColors.primary
-              })
-              Text(this.store.folderTitle(item.folder))
-                .fontSize(11)
-                .fontColor(LinenColors.primary)
-              if (item.allAttachments.length > 0) {
-                Text(`· 含 ${item.allAttachments.length} 个附件`)
+        Scroll() {
+          Column({ space: 10 }) {
+            Column({ space: 6 }) {
+              Row({ space: 6 }) {
+                LinenIcon({
+                  iconName: this.store.folderIcon(item.folder),
+                  iconSize: 13,
+                  iconColor: LinenColors.primary
+                })
+                Text(this.store.folderTitle(item.folder))
                   .fontSize(11)
-                  .fontColor(LinenColors.outline)
-              }
-            }
-
-            Text(item.subject)
-              .fontSize(22)
-              .fontWeight(FontWeight.Bold)
-              .fontColor(LinenColors.onSurface)
-              .lineHeight(30)
-              .width('100%')
-          }
-          .alignItems(HorizontalAlign.Start)
-          .width('100%')
-
-          this.senderRow(item)
-
-          if (this.expandedHeaders) {
-            this.headerDetails(item)
-          }
-
-          Divider()
-            .strokeWidth(0.5)
-            .color(LinenColors.outlineVariant)
-            .opacity(0.7)
-
-          if (this.hasHtmlBody) {
-            this.htmlSandboxBlock(item)
-          }
-
-          if (!this.hasHtmlBody || !this.richHtmlMode) {
-            Column({ space: 14 }) {
-              ForEach(item.paragraphs, (paragraph: string) => {
-                Text(paragraph)
-                  .fontSize(15)
-                  .lineHeight(26)
-                  .fontColor(LinenColors.onSurface)
-                  .width('100%')
-              }, (paragraph: string, index: number): string => `${index}-${paragraph.substring(0, 10)}`)
-
-              if (item.signoff.length > 0) {
-                Text(item.signoff)
-                  .fontSize(14.5)
-                  .lineHeight(24)
-                  .fontColor(LinenColors.onSurfaceVariant)
-                  .width('100%')
-              }
-            }
-            .width('100%')
-            .margin({ top: 4 })
-          }
-
-          if (item.allAttachments.length > 0) {
-            Column({ space: 8 }) {
-              Row({ space: 5 }) {
-                LinenIcon({ iconName: 'paperclip', iconSize: 14, iconColor: LinenColors.onSurfaceVariant })
-                Text(`附件 · ${item.allAttachments.length}`)
-                  .fontSize(12)
-                  .fontWeight(FontWeight.Bold)
-                  .fontColor(LinenColors.onSurfaceVariant)
+                  .fontColor(LinenColors.primary)
+                if (item.allAttachments.length > 0) {
+                  Text(`· 含 ${item.allAttachments.length} 个附件`)
+                    .fontSize(11)
+                    .fontColor(LinenColors.outline)
+                }
               }
 
-              ForEach(item.allAttachments, (att: MailAttachment) => {
-                this.attachmentCard(att)
-              }, (att: MailAttachment, idx: number): string => `${att.id}-${att.name}-${idx}`)
+              Text(item.subject)
+                .fontSize(21)
+                .fontWeight(FontWeight.Bold)
+                .fontColor(LinenColors.onSurface)
+                .lineHeight(29)
+                .width('100%')
             }
             .alignItems(HorizontalAlign.Start)
             .width('100%')
-          }
 
-          Row({ space: 8 }) {
-            Row({ space: 4 }) {
-              LinenIcon({ iconName: 'sparkle', iconSize: 14, iconColor: LinenColors.primary })
-              Text(this.translating ? '翻译中...' : (this.translationShown ? '收起译文' : 'AI 翻译'))
-                .fontSize(12)
-                .fontColor(LinenColors.primary)
+            this.senderRow(item)
+
+            if (this.expandedHeaders) {
+              this.headerDetails(item)
             }
-            .padding({ left: 10, right: 10, top: 6, bottom: 6 })
-            .borderRadius(12)
-            .backgroundColor(LinenColors.surfaceLow)
-            .onClick(() => this.toggleTranslation(item))
 
-            Row({ space: 4 }) {
-              LinenIcon({ iconName: 'sparkle', iconSize: 14, iconColor: LinenColors.secondary })
-              Text(this.summarizing ? '提炼中...' : (this.summaryShown ? '收起摘要' : '生成摘要'))
-                .fontSize(12)
-                .fontColor(LinenColors.secondary)
+            if (item.allAttachments.length > 0) {
+              this.topAttachmentStrip(item)
             }
-            .padding({ left: 10, right: 10, top: 6, bottom: 6 })
-            .borderRadius(12)
-            .backgroundColor(LinenColors.secondaryContainer)
-            .onClick(() => this.toggleSummary(item))
-          }
-          .width('100%')
 
-          if (this.summaryShown) {
-            Text(this.summaryText)
-              .fontSize(13.5)
-              .lineHeight(22)
-              .fontColor(LinenColors.onSurface)
-              .width('100%')
-              .padding(12)
-              .borderRadius(14)
-              .backgroundColor(LinenColors.secondaryContainer)
-          }
-
-          if (this.translationShown) {
-            Text(this.translatedText)
-              .fontSize(13.5)
-              .lineHeight(22)
-              .fontColor(LinenColors.onSurfaceVariant)
-              .width('100%')
-              .padding(12)
-              .borderRadius(14)
-              .backgroundColor(LinenColors.surfaceLow)
-          }
-
-          Column({ space: 8 }) {
-            Row({ space: 5 }) {
-              LinenIcon({ iconName: 'reply', iconSize: 14, iconColor: LinenColors.onSurfaceVariant })
-              Text('快捷回复')
-                .fontSize(12)
-                .fontWeight(FontWeight.Bold)
-                .fontColor(LinenColors.onSurfaceVariant)
-              Blank()
-              Text(`发送至 ${item.sender}`)
-                .fontSize(10.5)
-                .fontColor(LinenColors.outline)
-            }
-            .width('100%')
-
-            Row({ space: 8 }) {
-              TextInput({ text: this.replyText, placeholder: '写一句简短回复...' })
-                .fontSize(13.5)
-                .fontColor(LinenColors.onSurface)
-                .placeholderColor(LinenColors.outline)
-                .backgroundColor(LinenColors.surfaceLowest)
-                .borderRadius(18)
-                .height(40)
-                .padding({ left: 14, right: 14 })
-                .layoutWeight(1)
-                .onChange((value: string) => {
-                  this.replyText = value;
-                })
-
-              Stack() {
-                LinenIcon({ iconName: 'send', iconSize: 18, iconColor: LinenColors.onPrimary })
+            if (this.hasAiResult) {
+              Row({ space: 6 }) {
+                LinenIcon({ iconName: 'sparkle', iconSize: 14, iconColor: LinenColors.primary })
+                Text(this.summaryText.length > 0 && this.translatedText.length > 0
+                  ? '已生成 AI 摘要与译文 · 点击查看'
+                  : (this.summaryText.length > 0 ? '已生成 AI 3 行要点提炼 · 点击查看' : '已生成整封邮件译文 · 点击查看'))
+                  .fontSize(12)
+                  .fontColor(LinenColors.primary)
+                  .layoutWeight(1)
+                  .maxLines(1)
+                  .textOverflow({ overflow: TextOverflow.Ellipsis })
+                LinenIcon({ iconName: 'chevronRight', iconSize: 14, iconColor: LinenColors.primary })
               }
-              .width(40)
-              .height(40)
-              .borderRadius(20)
-              .backgroundColor(this.sendingReply ? LinenColors.outline : LinenColors.primary)
-              .onClick(() => this.sendQuickReply(item))
+              .width('100%')
+              .padding({ left: 10, right: 10, top: 7, bottom: 7 })
+              .borderRadius(10)
+              .backgroundColor(LinenColors.surfaceLow)
+              .onClick(() => {
+                this.openAiSheet(this.summaryText.length > 0 ? 'summary' : 'translate');
+              })
             }
-            .width('100%')
+
+            Divider()
+              .strokeWidth(0.5)
+              .color(LinenColors.outlineVariant)
+              .opacity(0.6)
+
+            if (this.hasHtmlBody && !this.webRenderFailed) {
+              this.htmlSandboxBlock()
+            } else {
+              Column({ space: 14 }) {
+                ForEach(item.paragraphs, (paragraph: string) => {
+                  Text(paragraph)
+                    .fontSize(15)
+                    .lineHeight(26)
+                    .fontColor(LinenColors.onSurface)
+                    .width('100%')
+                }, (paragraph: string, index: number): string => `${index}-${paragraph.substring(0, 10)}`)
+
+                if (item.signoff.length > 0) {
+                  Text(item.signoff)
+                    .fontSize(14.5)
+                    .lineHeight(24)
+                    .fontColor(LinenColors.onSurfaceVariant)
+                    .width('100%')
+                }
+              }
+              .width('100%')
+              .margin({ top: 4 })
+            }
+
+            Blank().height(20)
           }
           .width('100%')
-          .padding({ top: 6 })
-
-          Blank().height(12)
-        }
-        .width('100%')
-        .padding({ left: 16, right: 16, top: 6, bottom: 12 })
-        .alignItems(HorizontalAlign.Start)
-      }
-      .layoutWeight(1)
-      .scrollBar(BarState.Off)
-      .edgeEffect(EdgeEffect.Spring)
-      .align(Alignment.Top)
-
-      Row({ space: 8 }) {
-        Row({ space: 5 }) {
-          LinenIcon({ iconName: 'reply', iconSize: 16, iconColor: LinenColors.onPrimary })
-          Text('回复')
-            .fontSize(13.5)
-            .fontWeight(FontWeight.Medium)
-            .fontColor(LinenColors.onPrimary)
+          .padding({ left: 16, right: 16, top: 4, bottom: 16 })
+          .alignItems(HorizontalAlign.Start)
         }
         .layoutWeight(1)
-        .height(40)
-        .justifyContent(FlexAlign.Center)
-        .borderRadius(20)
-        .backgroundColor(LinenColors.primary)
-        .onClick(() => this.onReply(this.detailEmailId))
+        .scrollBar(BarState.Off)
+        .edgeEffect(EdgeEffect.Spring)
+        .align(Alignment.Top)
 
-        Row({ space: 5 }) {
-          LinenIcon({ iconName: 'forward', iconSize: 16, iconColor: LinenColors.primary })
-          Text('转发')
-            .fontSize(13.5)
-            .fontWeight(FontWeight.Medium)
-            .fontColor(LinenColors.primary)
-        }
-        .layoutWeight(1)
-        .height(40)
-        .justifyContent(FlexAlign.Center)
-        .borderRadius(20)
-        .backgroundColor(LinenColors.surfaceLow)
-        .onClick(() => this.onForward(this.detailEmailId))
+        this.pinnedReplyBar(item)
       }
       .width('100%')
-      .padding({ left: 16, right: 16, top: 8, bottom: 12 })
-      .backgroundColor(LinenColors.background)
+      .height('100%')
+
+      if (this.sheetMode.length > 0) {
+        Column() {
+          Blank()
+            .width('100%')
+            .layoutWeight(1)
+            .backgroundColor('rgba(35,25,20,0.38)')
+            .onClick(() => {
+              this.sheetMode = '';
+            })
+
+          Column() {
+            Row() {
+              Rect({ width: 36, height: 4 })
+                .radius(2)
+                .fill(LinenColors.outlineVariant)
+            }
+            .width('100%')
+            .justifyContent(FlexAlign.Center)
+            .padding({ top: 8, bottom: 4 })
+
+            if (this.sheetMode === 'attachments') {
+              this.attachmentsSheetContent(item)
+            } else if (this.sheetMode === 'ai') {
+              this.aiSheetContent(item)
+            } else {
+              this.moreSheetContent(item)
+            }
+          }
+          .width('100%')
+          .backgroundColor(LinenColors.surfaceLowest)
+          .borderRadius({ topLeft: 24, topRight: 24 })
+          .padding({ bottom: 8 })
+        }
+        .width('100%')
+        .height('100%')
+      }
     }
     .width('100%')
     .height('100%')

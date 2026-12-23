@@ -804,7 +804,7 @@ export class LinenStore {
     }
   }
 
-  prepareReply(email: EmailItem): void {
+  prepareReply(email: EmailItem, draftBody?: string): void {
     this.composePrefill.reset();
     this.composePrefill.accountId = email.accountId;
     this.composePrefill.recipients = [email.emailAddress];
@@ -823,7 +823,9 @@ export class LinenStore {
     this.composePrefill.references = refs;
     const subject = email.subject;
     this.composePrefill.subject = subject.indexOf('回复：') === 0 ? subject : `回复：${subject}`;
-    this.composePrefill.body = `\n\n—— 原邮件 ——\n${email.sender} 写道：\n${email.paragraphs.join('\n')}`;
+    const lead: string = draftBody !== undefined && draftBody.trim().length > 0 ? draftBody.trim() : '';
+    const quote: string = `\n\n—— 原邮件 ——\n${email.sender} 写道：\n${email.paragraphs.join('\n')}`;
+    this.composePrefill.body = lead.length > 0 ? `${lead}${quote}` : quote;
   }
 
   prepareForward(email: EmailItem): void {
@@ -1086,18 +1088,20 @@ export class LinenStore {
     return this.llmProfiles.length > 0 ? this.llmProfiles[0] : null;
   }
 
-  async translateEmailNative(email: EmailItem): Promise<string> {
+  async translateEmailNative(email: EmailItem, forceRefresh: boolean = false): Promise<string> {
     if (!this.nativeReady) {
       return `【AI 译文 · 预览模式】\n${email.paragraphs.join('\n')}`;
     }
     const targetLang: string = this.settings.translationTargetLang;
-    const cached: EmailTranslationRecordDto | null = await LinenNativeBridge.getEmailTranslation(
-      email.id,
-      targetLang,
-      'ai'
-    );
-    if (cached !== null && cached.paragraphs.length > 0) {
-      return `【${cached.providerLabel} · 已缓存】\n${cached.subject}\n\n${cached.paragraphs.join('\n\n')}`;
+    if (!forceRefresh) {
+      const cached: EmailTranslationRecordDto | null = await LinenNativeBridge.getEmailTranslation(
+        email.id,
+        targetLang,
+        'ai'
+      );
+      if (cached !== null && cached.paragraphs.length > 0) {
+        return `【${cached.providerLabel} · 已缓存】\n${cached.subject}\n\n${cached.paragraphs.join('\n\n')}`;
+      }
     }
 
     const activeProfile: LlmProfileItem | null = this.activeLlmProfile();
@@ -1142,15 +1146,17 @@ export class LinenStore {
     return `【${activeProfile.profileName}】\n${reply}`;
   }
 
-  async summarizeEmailNative(email: EmailItem): Promise<string> {
+  async summarizeEmailNative(email: EmailItem, forceRefresh: boolean = false): Promise<string> {
     if (!this.nativeReady) {
       return `核心结论：${email.subject}\n发件人：${email.sender}（预览模式）`;
     }
     const cacheKey: string = `single:${email.id}`;
     const expectedHash: string = computeContentHash(`${email.subject}\n${email.bodyText}`);
-    const cached: EmailSummaryRecordDto | null = await LinenNativeBridge.getEmailSummary(cacheKey);
-    if (cached !== null && cached.conclusion.length > 0 && cached.contentHash === expectedHash) {
-      return formatSummaryDisplay(cached.providerLabel, cached.conclusion, cached.actionItems, cached.deadline);
+    if (!forceRefresh) {
+      const cached: EmailSummaryRecordDto | null = await LinenNativeBridge.getEmailSummary(cacheKey);
+      if (cached !== null && cached.conclusion.length > 0 && cached.contentHash === expectedHash) {
+        return formatSummaryDisplay(cached.providerLabel, cached.conclusion, cached.actionItems, cached.deadline);
+      }
     }
 
     const activeProfile: LlmProfileItem | null = this.activeLlmProfile();

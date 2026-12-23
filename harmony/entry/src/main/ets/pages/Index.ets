@@ -50,10 +50,10 @@ struct Index {
     this.navStack.pushPathByName('compose', '');
   }
 
-  openReply(emailId: string): void {
+  openReply(emailId: string, draftBody: string = ''): void {
     const email = this.store.getEmailById(emailId);
     if (email !== null) {
-      this.store.prepareReply(email);
+      this.store.prepareReply(email, draftBody);
       this.navStack.pushPathByName('compose', '');
     }
   }
@@ -115,7 +115,7 @@ struct Index {
         onClose: () => {
           this.navStack.pop();
         },
-        onReply: (emailId: string) => this.openReply(emailId),
+        onReply: (emailId: string, draftBody: string) => this.openReply(emailId, draftBody),
         onForward: (emailId: string) => this.openForward(emailId)
       })
     } else if (name === 'compose') {

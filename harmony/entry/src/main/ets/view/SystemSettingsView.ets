@@ -31,10 +31,6 @@ export struct SystemSettingsView {
   @Local activeNav: string = 'filters';
   @Local filterTab: string = 'rules';
   @Local blockInput: string = '';
-  @Local mirrorUrl: string = '';
-  @Local mirrorUrlEdited: boolean = false;
-  @Local checking: boolean = false;
-  @Local checkedOnce: boolean = false;
   @Local sectionOffsets: number[] = [0, 0, 0, 0, 0];
 
   // Native editor bottom-sheet modal: '', 'filter', 'label', 'llm', 'confirmDelete'
@@ -66,15 +62,6 @@ export struct SystemSettingsView {
   @Local llmApiKeyDraft: string = '';
   @Local llmApiFormat: string = 'openai';
   @Local llmSetActive: boolean = true;
-
-  aboutToAppear(): void {
-    this.mirrorUrl = this.store.settings.updateMirrorUrl;
-    this.mirrorUrlEdited = false;
-  }
-
-  get displayedMirrorUrl(): string {
-    return this.mirrorUrlEdited ? this.mirrorUrl : this.store.settings.updateMirrorUrl;
-  }
 
   petShowToast(message: string): void {
     showLinenToast(this.getUIContext(), message, 1800);
@@ -978,7 +965,7 @@ export struct SystemSettingsView {
               this.navRow(1, 'labels', 'tag', '个人标签', `${this.store.labels.length}`)
               this.navRow(2, 'llm', 'sparkle', 'AI 大模型配置', '')
               this.navRow(3, 'prefs', 'sliders', '偏好、通知与同步', '')
-              this.navRow(4, 'about', 'cloud', '软件更新与关于', '')
+              this.navRow(4, 'about', 'info', '关于素笺', '')
             }
             .width('100%')
             .padding(8)
@@ -1276,99 +1263,59 @@ export struct SystemSettingsView {
 
             Column({ space: 10 }) {
               Row({ space: 6 }) {
-                Text('软件更新与关于')
+                Text('关于素笺')
                   .fontSize(16)
                   .fontWeight(FontWeight.Bold)
                   .fontColor(LinenColors.onSurface)
                   .layoutWeight(1)
                 Text(`v${this.store.settings.appVersion}`)
                   .fontSize(10.5)
-                  .fontColor(LinenColors.onSurface)
-                  .padding({ left: 6, right: 6, top: 2, bottom: 2 })
-                  .borderRadius(6)
-                  .backgroundColor(LinenColors.surfaceHigh)
-              }
-              .width('100%')
-
-              this.cardDescription('素笺 LinenMail · HarmonyOS NEXT 原生鸿蒙版。共享纯 Rust 加密与 IMAP/SMTP 内核，支持通过系统文件选择器或剪贴板导出与恢复跨端互通的 .linenbackup 加密配置备份。')
-
-              Text(this.checking ? '正在检查...' : '检查当前内核状态')
-                .fontSize(12)
-                .fontColor(LinenColors.onPrimary)
-                .textAlign(TextAlign.Center)
-                .width('100%')
-                .padding({ top: 8, bottom: 8 })
-                .borderRadius(12)
-                .backgroundColor(LinenColors.primary)
-                .onClick(() => {
-                  this.checkedOnce = true;
-                  this.petShowToast(this.store.nativeReady
-                    ? `Rust 原生引擎 v${this.store.engineVersion} 运行正常`
-                    : '当前为示例预览模式');
-                })
-
-              this.toggleRow('自动静默检查更新',
-                '启动后定期检查新版本发布状态',
-                this.store.settings.autoCheckUpdates, (next: boolean) => {
-                  this.store.settings.autoCheckUpdates = next;
-                  this.store.persistSettings();
-                })
-
-              Column({ space: 6 }) {
-                Text('国内镜像加速地址（可选）')
-                  .fontSize(13.5)
                   .fontWeight(FontWeight.Medium)
                   .fontColor(LinenColors.onSurface)
-                Text('支持自建镜像目录、GitHub 反向代理前缀或含 {url} 占位符的代理模板；保存后同步持久化到本地配置中。')
-                  .fontSize(11)
-                  .lineHeight(16)
-                  .fontColor(LinenColors.onSurfaceVariant)
-                Row({ space: 8 }) {
-                  TextInput({
-                    text: this.displayedMirrorUrl,
-                    placeholder: '留空直连 GitHub 官方源；如 https://ghfast.top'
-                  })
-                    .fontSize(11.5)
-                    .height(36)
-                    .borderRadius(10)
-                    .backgroundColor(LinenColors.surfaceLow)
-                    .layoutWeight(1)
-                    .onChange((value: string) => {
-                      this.mirrorUrl = value;
-                      this.mirrorUrlEdited = true;
-                    })
-                  Text('保存镜像')
-                    .fontSize(11.5)
-                    .fontColor(LinenColors.onSurface)
-                    .padding({ left: 10, right: 10, top: 6, bottom: 6 })
-                    .borderRadius(11)
-                    .backgroundColor(LinenColors.surfaceLow)
-                    .onClick(() => {
-                      const nextMirror: string = this.displayedMirrorUrl.trim();
-                      this.store.settings.updateMirrorUrl = nextMirror;
-                      this.mirrorUrl = nextMirror;
-                      this.mirrorUrlEdited = false;
-                      this.store.persistSettings();
-                      this.petShowToast(nextMirror.length > 0 ? '镜像加速地址已保存' : '已恢复直连 GitHub 官方源');
-                    })
-                }
-                .width('100%')
+                  .padding({ left: 7, right: 7, top: 2, bottom: 2 })
+                  .borderRadius(6)
+                  .backgroundColor(LinenColors.surfaceHigh)
+                Text('HarmonyOS NEXT 原生版')
+                  .fontSize(10.5)
+                  .fontColor(LinenColors.primary)
+                  .padding({ left: 7, right: 7, top: 2, bottom: 2 })
+                  .borderRadius(6)
+                  .backgroundColor(LinenColors.surfaceLow)
               }
-              .alignItems(HorizontalAlign.Start)
               .width('100%')
 
-              if (this.checkedOnce) {
-                Row({ space: 6 }) {
-                  LinenIcon({ iconName: 'check', iconSize: 15, iconColor: LinenColors.secondary })
-                  Text(`当前已是最新版本（v${this.store.settings.appVersion}）`)
-                    .fontSize(11.5)
-                    .fontColor(LinenColors.onSurface)
-                }
-                .width('100%')
-                .padding(10)
-                .borderRadius(11)
-                .backgroundColor(LinenColors.surfaceLow)
+              this.cardDescription('共享纯 Rust 加密与 IMAP/SMTP 原生内核，支持通过系统文件选择器或剪贴板导出与恢复跨端互通的 .linenbackup 加密配置备份。')
+
+              Row({ space: 8 }) {
+                LinenIcon({
+                  iconName: 'check',
+                  iconSize: 15,
+                  iconColor: this.store.nativeReady ? LinenColors.secondary : LinenColors.outline
+                })
+                Text(this.store.nativeReady
+                  ? `Rust 核心引擎 v${this.store.engineVersion} · 运行正常`
+                  : '当前为示例预览模式')
+                  .fontSize(12)
+                  .fontColor(LinenColors.onSurface)
+                  .layoutWeight(1)
               }
+              .width('100%')
+              .padding({ left: 10, right: 10, top: 9, bottom: 9 })
+              .borderRadius(11)
+              .backgroundColor(LinenColors.surfaceLow)
+
+              Row({ space: 8 }) {
+                LinenIcon({ iconName: 'shield', iconSize: 15, iconColor: LinenColors.primary })
+                Text('版本更新将通过华为应用市场（AppGallery）统一推送与管理')
+                  .fontSize(11.5)
+                  .lineHeight(17)
+                  .fontColor(LinenColors.onSurfaceVariant)
+                  .layoutWeight(1)
+              }
+              .width('100%')
+              .padding({ left: 10, right: 10, top: 9, bottom: 9 })
+              .borderRadius(11)
+              .backgroundColor(LinenColors.surfaceLow)
             }
             .width('100%')
             .padding(14)
