@@ -11,7 +11,8 @@
 - [ ] **P0 - 安全边界加固**：确认 `aiClient.ts` 的 API 请求走 Rust 后端转发，确保解密后的 API Key 彻底不出 Rust 内存
 - [ ] **P0 - Android / 鸿蒙卓易通端加密备份文件选择与导出修复**：移除移动端 `<input type="file">` 对自定义扩展名 `.linenbackup` 的 `accept` 过滤（解决 Tauri/wry `MimeTypeMap` 丢弃未知后缀导致文件置灰不可选），在 `MainActivity.kt` 新增原生 Android SAF（`ACTION_OPEN_DOCUMENT` / `ACTION_CREATE_DOCUMENT` + `ACTION_SEND`）JS Bridge `LinenAndroidBackup` 彻底兼容鸿蒙卓易通与各类安卓 ROM，并加固 `isMobileUserAgent` 鸿蒙 UA 识别防止误走桌面空命令
 - [x] **P1 - Monorepo 合并与统一 Rust 后端（`crates/linenmail-core` + `crates/linenmail-ohos` + `harmony/`）**：保住根目录 React + Tauri 结构零破坏，将鸿蒙原生 ArkUI 工程脱敏迁入 `harmony/`，抽离零 Tauri 依赖的纯 Rust 共享引擎 `crates/linenmail-core`，通过独立入口 `path` 依赖保持既有 Win/macOS/Android CI 路径不变，鸿蒙端经 `napi-ohos`（`ohrs`）编译 `liblinenmail_ohos.so` 对接原生前端
-- [ ] **P0 - 鸿蒙端品牌图标补齐与 Android 移动端极简双层 UI 视觉对齐**：替换 `harmony/` 残留的 DevEco 默认蓝色四方块桌面图标与启动页为素笺赤陶火漆信封品牌图标、加固 `LinenIcon.ets` 真机 SVG 着色与实心选中态图标，并将鸿蒙收件箱「4–5 层叠罗汉顶栏（~260vp）」按 `docs/screenshots/mobile-inbox.png` 与既有 `f248147`/`7eef165` 规格压缩为「44vp 极简主顶栏 + 34vp 紧凑筛选条 + 右下角悬浮写信 FAB + 统一账户/文件夹底部抽屉」，实现四 Tab 顶栏基线与列表纸张流样式 100% 对齐最新 Android 版
+- [x] **P0 - 鸿蒙端品牌图标补齐与 Android 移动端极简双层 UI 视觉对齐**：替换 `harmony/` 残留的 DevEco 默认蓝色四方块桌面图标与启动页为素笺赤陶火漆信封品牌图标、加固 `LinenIcon.ets` 真机 SVG 着色与实心选中态图标，并将鸿蒙收件箱「4–5 层叠罗汉顶栏（~260vp）」按 `docs/screenshots/mobile-inbox.png` 与既有 `f248147`/`7eef165` 规格压缩为「44vp 极简主顶栏 + 34vp 紧凑筛选条 + 右下角悬浮写信 FAB + 统一账户/文件夹底部抽屉」，实现四 Tab 顶栏基线与列表纸张流样式 100% 对齐最新 Android 版
+- [ ] **P0 - 邮件正文无感智能渲染、长邮件零翻页交互与鸿蒙设置页合规精简**：双端移除「纯文本 / 富文本」手动切换改为自动单轨安全渲染；修复鸿蒙 `ArkWeb` 首次加载竞态白屏并改为默认直出图文 + 后台静默清洗 1×1 追踪像素（移除打扰式「显示远程图」横幅）；重构鸿蒙详情页（并同步主仓附件置顶直达）实现附件、AI 翻译/摘要吸顶/置顶触达 + 吸底一体化折叠快回条；移除鸿蒙设置页中的 GitHub 更新源与镜像配置，对齐华为应用市场（AppGallery）分发合规要求
 - [ ] **P0 - IMAP 多文件夹与状态机完善**：支持 Sent / Trash / Spam 双向同步，增加 `UIDVALIDITY` 变更检测与服务端彻底删除（Expunge）本地清理
 - [x] **P1 - 跨平台自动更新引擎与发布清单**：基于 Rust 原生 `updater.rs` + 多平台 `latest.json`（含 SHA-256 校验），适配 Windows NSIS / Windows 便携版 / macOS Ad-Hoc DMG / Android APK
 - [x] **P1 - Windows 默认新邮件弹窗与过滤器差异化样式体系**：支持全局默认新邮件右下角提醒样式（可独立配置与测试），并与过滤规则的「跟随默认 / 专属覆盖 / 静默免打扰」三态模型联动
@@ -2720,3 +2721,130 @@ LinenMail/                                # 唯一 Git 仓库
 
 ### 6. 给施工 AI 的可直接复制指令
 > 请严格参照本规格书第 1–5 节及仓库根目录 `GEMINI.md` 施工，完整 Prompt 见本次架构师对话输出《AI Studio 施工专用 Prompt》。
+
+---
+
+## 功能规格书：邮件正文无感智能渲染、长邮件零翻页交互与鸿蒙设置页合规精简 (Reader UX & HarmonyOS Polish Spec)
+
+> **制定日期**：2026-12-23
+> **架构基线**：`bd124c3`（`harmony/` 已完成 AGC `bundleName: com.denee.linenmail` 对齐）
+> **涉及平台**：鸿蒙原生端（`harmony/`，主力重构）+ 主仓桌面/Android 端（`src/`，同步正文无切换与长邮件附件置顶直达；零 Rust / SQLite 变更）
+
+---
+
+### 1. 真机痛点与源码根因定位
+
+1. **「纯文本 / 富文本」手动切换属于多余的技术心智负担**
+   - 现状：`harmony/entry/src/main/ets/view/EmailDetailView.ets:520-531` 与 `src/components/EmailBodyRenderer.tsx:373-384, 415-426` 均在正文上方暴露了「纯文本 / 富文本」或「切换纯文本视图」手动开关。
+   - 产品结论（对齐 Apple Mail / Gmail / Outlook 行业标准）：**一般邮件正文绝不应让用户手动切换纯文本与富文本**——凡携带 HTML 正文（`bodyHtml` 非空）直接自动以安全沙盒富文本渲染，纯文本邮件或沙盒异常时自动无缝回退原生暖纸张纯文本排版，实现“打开即最佳阅读形态”。
+2. **鸿蒙端“默认开启追踪像素防护，必须点一下「显示远程图」才看得到邮件正文”的 2 重根因**
+   - **根因 1（`ArkWeb` 首次加载竞态白屏 Bug）**：`EmailDetailView.ets:539-571` 中 `Web({ src: 'about:blank' })` 在 `onControllerAttached()` 内立即调用 `loadData(...)`，与 `Web` 组件初始 `about:blank` 导航产生竞态；叠加 `onInterceptRequest` 在非 UI 线程直接写入 `@Local blockedRemoteCount += 1` 触发组件重绘，极易导致首次打开时 `WebLayoutMode.FIT_CONTENT` 高度塌陷或被 `about:blank` 覆盖成空白；直到用户点击「显示远程图」二次调用 `loadSandboxedHtml()`，正文才突然渲染出来。
+   - **根因 2（一刀切阻断所有远程资源 + 常驻提示横幅）**：`allowRemoteImages` 默认 `false` 且拦截全部 `http://` / `https://` 资源（把正常插图、品牌图、外部样式一并拦掉），还在每封 HTML 邮件顶部挂着一条「已开启追踪像素防护 / 显示远程图」横幅，打断正常读信。
+3. **长邮件操作翻页灾难：附件、AI 翻译/摘要、快捷回复全埋在 `Scroll()` 最底部**
+   - 源码实证：`EmailDetailView.ets:622-755` 把正文（动辄 3–10 屏）放最前，紧接着才依次堆叠「附件（L648）」→「AI 翻译 / 生成摘要按钮（L666）」→「快捷回复输入框（L713）」，同时最底端（L766）又固定了一条独立的「回复 / 转发」栏，导致：
+     - 想给长邮件点「生成摘要」或「AI 翻译」，必须先把长邮件翻到底（与摘要省时间的初衷背道而驰）；
+     - 想下载附件也要翻完长正文；
+     - 快捷回复既要翻很久才能找到，又和吸底的「回复」按钮重复割裂。
+   - 主仓 `src/views/MainInboxView.tsx:3725-3776` 同样仅在正文最下方渲染附件区，长邮件下载附件也需要先滑到底部。
+4. **鸿蒙设置页仍残留 GitHub 更新源与镜像配置（无用且有 AGC 审核风险）**
+   - 源码实证：`harmony/entry/src/main/ets/view/SystemSettingsView.ets:981, 1277-1372` 仍展示「软件更新与关于」、空壳「自动静默检查更新」开关、「国内镜像加速地址（留空直连 GitHub 官方源；如 `https://ghfast.top`）」输入框与「保存镜像」按钮。
+   - 鸿蒙原生版通过华为应用市场（AppGallery / AGC）统一分发与更新，残留 GitHub 镜像/第三方下载源不仅无实际意义，还容易触发华为应用市场“禁止旁路自更新”审核风险。
+
+---
+
+### 2. 详细产品与架构改造方案（零 Rust / SQLite 变更）
+
+#### 模块一：双端正文无感单轨智能渲染（取消手动切换）
+1. **鸿蒙端 (`harmony/entry/src/main/ets/view/EmailDetailView.ets`)**：
+   - 删除「纯文本 / 富文本」切换按钮及相关 `richHtmlMode` 手动切态入口（保留内部异常降级标志 `webRenderFailed: boolean`，仅当 `ArkWeb` 抛异常时静默回退纯文本段落）。
+   - 渲染规则：`this.hasHtmlBody && !this.webRenderFailed` → 自动以 `ArkWeb` 安全沙盒渲染；否则自动以原生暖纸张纯文本段落渲染。
+2. **主仓桌面/Android 端 (`src/components/EmailBodyRenderer.tsx`)**：
+   - 删除 `preferPlain` 状态以及「切换纯文本视图」（L373-384）和「恢复原邮件排版与图片」（L415-426）手动切换按钮；
+   - 渲染规则保持为：`!isTranslated && hasRichHtml` → 自动渲染 `<SafeEmailHtml />`（保留超宽邮件自适应缩放条）；纯文本邮件或翻译态自动渲染结构化纯文本 + 签名块 + 引用折叠卡片。
+
+#### 模块二：鸿蒙端正文默认直出图文 + 静默 1×1 追踪像素清洗 + `ArkWeb` 首帧白屏根治
+1. **默认直出图文，彻底取消正文顶部的「已开启追踪像素防护 / 显示远程图」横幅**：
+   - 移除 `EmailDetailView.ets:495-536` 的整条盾牌状态栏以及 `allowRemoteImages` / `blockedRemoteCount` / `onInterceptRequest` 拦截逻辑。
+2. **HTML 预处理层静默精准过滤隐形追踪像素（零打扰隐私防护）**：
+   - 在 `buildSandboxedEmailDocument(rawHtml)` 中新增 `stripTrackingPixels(html: string): string`：
+     - 仅精准剔除同时满足**极小尺寸或不可见样式**的远程 `<img>` 信标，例如：
+       - `width` 与 `height` 属性均明确为 `0` 或 `1`（如 `width="1" height="1"`、`width="0" height="0"`）；
+       - 行内 `style` 明确含 `display\s*:\s*none`、`visibility\s*:\s*hidden`、`opacity\s*:\s*0(?:\D|$)`，或同时含 `width\s*:\s*[01]px` 且 `height\s*:\s*[01]px` 的 `<img>`。
+     - **严禁误杀**正常内容图片、大尺寸 Banner、内嵌 `data:image/` 图片与外部排版样式。
+   - **安全沙盒底线不降级**：继续严格保留 `stripScriptTags`（剔除 `<script>`、`<iframe>`、`<object>`、`<embed>`、`<meta http-equiv="refresh">`、所有 `on*=` 事件与 `javascript:` 协议）以及 `ArkWeb` 的 `.javaScriptAccess(false)`、`.domStorageAccess(false)`、`.fileAccess(false)`、`.geolocationAccess(false)`、`.mixedMode(MixedMode.None)`。
+   - **宽表格/长代码块移动端防裁切**：在 `buildSandboxedEmailDocument` 注入 `pre,code{white-space:pre-wrap;word-break:break-word;}` 与 `table{max-width:100% !important;box-sizing:border-box;}`，并确保 `img{max-width:100% !important;height:auto !important;}`，防止超宽账单/营销邮件裁切右边内容。
+3. **根治 `ArkWeb` 首次加载白屏与 `FIT_CONTENT` 高度塌陷**：
+   - 新增状态机字段 `@Local loadedHtmlSignature: string = ''` 与 `@Local webInitialPageEnded: boolean = false`（切换 `detailEmailId` 时重置为空 / `false`）；
+   - `Web({ src: 'about:blank', controller: this.webController })` 在 `onControllerAttached()` 标记 `this.webAttached = true` 并尝试 `ensureHtmlLoaded()`；在 `onPageEnd()` 当初始 `about:blank` 完成且尚未成功加载当前邮件正文签名时，再次幂等调用 `ensureHtmlLoaded()`（若 `loadedHtmlSignature === currentSignature` 则直接跳过，绝不死循环加载！）；
+   - 当 `fetchEmailHtmlNative()` 异步返回完整 `bodyHtml` 后，同样通过 `ensureHtmlLoaded(html)` 渲染（严格校对 `detailEmailId` 与 `requestEpoch` 防快速切换竞态）；
+   - **外链点击安全接管（关键边缘补漏）**：通过 `.onLoadIntercept((event) => ...)` 拦截用户在邮件正文内点击的 `http://` / `https://` 导航（放行 `about:blank` 与 `data:`），阻止小 Web 容器原地跳转把邮件冲掉，改用 `UIAbilityContext.startAbility({ action: 'ohos.want.action.viewData', entities: ['entity.system.browsable'], uri: url })` 拉起系统浏览器安全打开！
+
+#### 模块三：长邮件零翻页交互重构（附件置顶 + AI 吸顶就地弹窗 + 吸底折叠快回条）
+1. **鸿蒙端 `EmailDetailView.ets` 顶部吸顶栏（`44vp` 统一基线，永不滚走）**：
+   - 左侧：`← 返回`（`36×36vp`）+ 精简标题（`layoutWeight(1)`）；
+   - 右侧紧凑高频按钮组（不拥挤、任意滚动深度随时触达）：
+     - **`📎` 附件图标 + 数量角标**（仅当 `item.allAttachments.length > 0` 时显示）：滑到第 10 屏也能一键弹出「附件底部抽屉」直接点击另存，并复用同一 `downloadingAttId` 锁防重复拉取；
+     - **`✨` AI 助手图标**（支持加载中高亮态）：一键弹出轻量「AI 助手底部抽屉」，内置 **「3 行要点提炼」** 与 **「翻译整封邮件」** 两个清晰入口，结果**直接在抽屉内实时展示**（支持一键切换语言/重新生成/复制结果/收起），无论用户在第 1 屏还是第 10 屏点 `✨`，都能就地秒看摘要或译文、滑下关闭继续读原位，零滚动迷失！
+     - **`⭐` 标星图标**；
+     - **`🗑️` 删除图标**；
+     - **`⋯` 更多图标**：弹出轻量「更多操作底部抽屉」，收敛「归档」「设为未读」「贴标签」等次高频操作，让顶栏干净克制。
+2. **鸿蒙端 & 主仓端：附件置顶直达条（打开邮件第 1 屏即点即下载）**：
+   - **鸿蒙端 (`EmailDetailView.ets`)**：
+     - 将附件从正文最下方（L648-664）**彻底移除**，改为紧贴**发件人信息栏下方、分割线与正文正上方**的紧凑单行横向滚动胶囊条（`Scroll` 横向，总高 `~38vp`）：每枚芯片显示 `[图标] 文件名(截断) · 大小 · ↓`（拉取中显示 `拉取中`），单点即触发 `handleSaveAttachment(att)` 直接呼起系统保存器；超过 2 个附件时末尾附「全部 (N)」胶囊一键展开附件底部抽屉。
+   - **主仓桌面/Android 端 (`src/views/MainInboxView.tsx`)**：
+     - 在单封邮件阅读区正文正上方（`EmailBodyRenderer` 之上）同样渲染紧凑附件直达条（点击直接调用 `onDownloadAttachment`），移除原正文最底部（L3725-3776）的重复附件区，彻底消除 PC 与 Android 长邮件翻到底找附件的痛点。
+3. **鸿蒙端：删除正文内嵌快捷回复，升级为吸底一体化折叠快回条（对齐 Android 最新版）**：
+   - **彻底删除** `EmailDetailView.ets:713-753` 藏在 `Scroll()` 最底端的冗余「快捷回复」区块；
+   - **彻底移除** `EmailDetailView.ets:666-711` 藏在 `Scroll()` 底部的「AI 翻译 / 生成摘要」按钮与结果块（已收归顶栏 `✨ AI` + 顶部已缓存轻量提示胶囊 + AI 底部抽屉）；
+   - 将原本仅有「回复 / 转发」的底部吸底栏（`EmailDetailView.ets:766-797`）升级为与主仓 Android（`MainInboxView.tsx:3786-3898`）对齐的 **吸底常驻折叠快回底栏**（固定在 `Scroll()` 外部最底端，永不随正文滚走）：
+     - **折叠态（默认，高 `~52vp`，不遮挡正文）**：
+       - 左侧（`layoutWeight(1)`）：轻盈圆角输入触发胶囊（图标 `pencil` + `快速回复 ${item.sender}…`，若已有未发送草稿显示 `[草稿] ${this.replyText.trim()}`），点击原地展开快回面板；
+       - 右侧：`回复` 主按钮（直达全屏 `ComposeView` 完整写信页）+ `转发` 图标按钮（`40×40vp`）。
+     - **展开态（吸底原地展开，贴近软键盘）**：
+       - 顶部紧凑行（高 `~28vp`）：`回复 ${item.sender}` + 右侧两枚紧凑图标按钮「展开完整写信页（携带当前已输入文字无缝进入 `ComposeView`）」与「收起（`chevronDown`）」；
+       - 输入行：`TextArea({ text: this.replyText, placeholder: '写一句简短回复...' })`（高 `68–88vp`，支持多行输入）+ 右侧圆形赤陶发送按钮（发送中禁用防连点）；
+       - 发送成功后自动清空 `replyText` 并收起至折叠态；切换 `detailEmailId` 时同步清空 `replyText` 并收起。
+     - **无缝带草稿进完整写信页（`Index.ets` + `LinenStore.ets`）**：
+       - 升级 `EmailDetailView` 的 `@Event onReply: (emailId: string, draftBody: string) => void`、`Index.ets::openReply(emailId: string, draftBody: string)` 与 `LinenStore.prepareReply(email: EmailItem, draftBody?: string)`：若传入非空 `draftBody`，自动置于原邮件引用块最上方，并在跳转后清空底部 `replyText`，杜绝重复发送。
+
+#### 模块四：鸿蒙设置页移除 GitHub 更新源（AppGallery 合规精简）
+- **改造 `harmony/entry/src/main/ets/view/SystemSettingsView.ets`**：
+  1. 导航目录第 5 项（L981）与卡片标题（L1279）：`软件更新与关于` → **`关于素笺`**，图标由 `cloud` 改为 `info`。
+  2. **彻底移除**：
+     - 「自动静默检查更新」开关（L1310-1315）；
+     - 「国内镜像加速地址（可选）」区块（含 `留空直连 GitHub 官方源；如 https://ghfast.top` 输入框与「保存镜像」按钮，L1317-1358）；
+     - 伪「检查当前内核状态 / 当前已是最新版本」误导按钮与结果提示（L1295-1308, L1360-1371），同步清理未使用的 `@Local mirrorUrl` / `mirrorUrlEdited` / `checking` / `checkedOnce` 及 `displayedMirrorUrl`。
+  3. **精炼后的「关于素笺」卡片**：
+     - 标题 `关于素笺` + 版本徽标 `v${this.store.settings.appVersion}` + 标签 `HarmonyOS NEXT 原生版`；
+     - 产品简介（共享纯 Rust 加密与 IMAP/SMTP 内核、支持 `.linenbackup` 跨端互通）；
+     - 内核运行状态行（只读展示：`Rust 核心引擎 v${this.store.engineVersion} · 运行正常` 或预览模式）；
+     - 合规渠道提示行：`版本更新将通过华为应用市场（AppGallery）统一推送与管理`（零 GitHub 字样与外链）。
+  4. **跨端备份字段零丢失保障**：**严禁**从 `LinenModels.ets` / `LinenDtoMapper.ets` / `LinenNativeDtos.ets` / Rust `SystemSettingsState` 中删除 `autoCheckUpdates` 与 `updateMirrorUrl` 字段，继续原样透传持久化，确保桌面端 ↔ 鸿蒙端互相导入导出 `.linenbackup` 时桌面端更新配置 100% 完整保留。
+
+---
+
+### 3. QA 排雷与验收清单
+1. **正文无感渲染与首帧直出**：在鸿蒙真机打开任意带图/带样式 HTML 邮件，**无需点击任何「显示远程图」或「纯文本/富文本」按钮**，首屏直接完整展示正文与正常图片；纯文本邮件自动以暖纸张段落排版；1×1 隐形追踪像素被静默清洗；点击正文链接安全拉起系统浏览器而非在 Web 容器内跳转覆盖邮件。
+2. **长邮件零翻页体验**：
+   - 打开带附件的长邮件，首屏正文上方即可一键点击另存附件；滑到正文最深处，点击顶栏 `📎` 同样可呼出附件抽屉下载；
+   - 滑到任意位置点顶栏 `✨` 均可秒唤 AI 助手抽屉，就地查看 3 行要点提炼或整封译文；
+   - 无论邮件多长，吸底折叠条始终触手可及：点左侧胶囊原地展开快回，点「展开完整写信页」无损带入草稿至 `ComposeView`，点右侧「回复 / 转发」直达完整写信页。
+3. **鸿蒙设置页合规纯净**：`SystemSettingsView.ets` 彻底无 `GitHub`、`ghfast`、镜像加速、假自动更新检查文案；「关于素笺」页面清爽展示版本、内核状态与华为应用市场更新说明；`.linenbackup` 跨端导入导出不破坏原有设置字段。
+4. **双端严格编译验收**：
+   - 鸿蒙端：严禁出现任何 ArkTS 禁止语法（`any` / `unknown` / `Record` / `Object.keys` / `for..in`），DevEco Studio `hvigorw clean && hvigorw assembleHap` 必须 **0 Error、0 Warning**；
+   - 主仓：`npm run lint`（`tsc --noEmit`）与 `npm run build` 退出码 `0`；零改动 `src-tauri/`、`crates/` 与 SQLite Schema。
+
+---
+
+### 4. 改动文件范围（纯前端视图层，零 Rust / SQLite 变更）
+- **鸿蒙端**：
+  - `harmony/entry/src/main/ets/view/EmailDetailView.ets`（核心重构）
+  - `harmony/entry/src/main/ets/view/SystemSettingsView.ets`（移除 GitHub 更新源，精简为「关于素笺」）
+  - `harmony/entry/src/main/ets/pages/Index.ets`（透传 `onReply(emailId, draftBody)`）
+  - `harmony/entry/src/main/ets/store/LinenStore.ets`（`prepareReply` 支持可选 `draftBody` 无损拼接）
+- **主仓 Web / 桌面 / Android 端**：
+  - `src/components/EmailBodyRenderer.tsx`（移除手动「纯文本 / 富文本」切换按钮）
+  - `src/views/MainInboxView.tsx`（将单封邮件附件区置顶至正文正上方直达）
+
+### 5. 给施工 AI 的可直接复制指令
+> 请严格参照本规格书第 1–4 节及仓库根目录 `GEMINI.md` 施工，完整 Prompt 见本次架构师对话输出《AI Studio 施工专用 Prompt》。
