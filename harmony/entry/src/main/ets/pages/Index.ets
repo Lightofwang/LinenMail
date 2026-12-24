@@ -20,8 +20,22 @@ struct Index {
   @Local activeTab: number = 0;
   @Local detailEmailId: string = '';
   @Local detailContactId: string = '';
+  private settingsBackHandler: (() => boolean) | null = null;
+
+  onBackPress(): boolean {
+    if (this.navStack.size() > 0) {
+      return false;
+    }
+    if (this.activeTab === 2 && this.settingsBackHandler !== null) {
+      return this.settingsBackHandler();
+    }
+    return false;
+  }
 
   switchTab(tabIndex: number): void {
+    if (tabIndex !== 2) {
+      this.store.setHideBottomDock(false);
+    }
     this.activeTab = tabIndex;
     this.tabsController.changeIndex(tabIndex);
   }
@@ -288,17 +302,14 @@ struct Index {
               }
 
               TabContent() {
-                Column() {
-                  SystemSettingsView({
-                    onOpenAccountPage: () => {
-                      this.switchTab(3);
-                    }
-                  })
-                }
-                .width('100%')
-                .height('100%')
-                .padding({ top: this.store.topSafeAreaVp, bottom: this.store.bottomSafeAreaVp + 84 })
-                .backgroundColor(LinenColors.background)
+                SystemSettingsView({
+                  onOpenAccountPage: () => {
+                    this.switchTab(3);
+                  },
+                  onRegisterBackHandler: (handler: () => boolean) => {
+                    this.settingsBackHandler = handler;
+                  }
+                })
               }
 
               TabContent() {

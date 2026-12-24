@@ -1,5 +1,9 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { FilterToastCard } from '../components/FilterToastCard';
+import {
+  MobileSettingsSubPage,
+  MobileSystemSettings,
+} from '../components/MobileSystemSettings';
 import { ReleaseNotesMarkdown } from '../components/ReleaseNotesMarkdown';
 import { ResponsiveFormSheet } from '../components/ResponsiveFormSheet';
 import { SwitchToggle } from '../components/SwitchToggle';
@@ -72,6 +76,7 @@ interface SystemSettingsViewProps {
   initialUpdateResult?: UpdateCheckResult | null;
   lastUpdateCheckAt?: number | null;
   onUpdateResultChange?: (res: UpdateCheckResult | null, checkedAt?: number) => void;
+  onMobileSubPageChange?: (inSubPage: boolean) => void;
 }
 
 const LLM_PRESETS = {
@@ -175,6 +180,7 @@ export const SystemSettingsView: React.FC<SystemSettingsViewProps> = ({
   initialUpdateResult = null,
   lastUpdateCheckAt = null,
   onUpdateResultChange,
+  onMobileSubPageChange,
 }) => {
   const effectiveQuietNightMode = profile?.quietNightMode ?? quietNightMode;
   const normalizeSectionId = (section?: string | null): string => {
@@ -184,7 +190,19 @@ export const SystemSettingsView: React.FC<SystemSettingsViewProps> = ({
     }
     return section;
   };
+  const resolveMobileSubPageFromSection = (section?: string | null): MobileSettingsSubPage => {
+    if (section === 'filters-section' || section === 'blocklist-section' || section === 'forwarding-section') {
+      return 'filters';
+    }
+    if (section === 'labels-section') return 'labels';
+    if (section === 'llm-section') return 'llm';
+    if (section === 'about-section') return 'about';
+    return 'overview';
+  };
   const [activeNav, setActiveNav] = useState(normalizeSectionId(initialSection));
+  const [mobileSubPage, setMobileSubPage] = useState<MobileSettingsSubPage>(() =>
+    resolveMobileSubPageFromSection(initialSection)
+  );
   const [filterSubTab, setFilterSubTab] = useState<'rules' | 'blocklist'>(
     initialSection === 'blocklist-section' ? 'blocklist' : 'rules'
   );
@@ -283,6 +301,7 @@ export const SystemSettingsView: React.FC<SystemSettingsViewProps> = ({
       setFilterSubTab('rules');
     }
     setActiveNav(targetSection);
+    setMobileSubPage(resolveMobileSubPageFromSection(initialSection));
     const frame = window.requestAnimationFrame(() => {
       const el = document.getElementById(targetSection);
       if (el) {
@@ -412,6 +431,20 @@ export const SystemSettingsView: React.FC<SystemSettingsViewProps> = ({
     setLlmConnStatus('待验证');
   };
 
+  const mobileInSubPage =
+    mobileSubPage !== 'overview' || ruleModalOpen || labelModalOpen || llmModalOpen;
+
+  useEffect(() => {
+    onMobileSubPageChange?.(mobileInSubPage);
+  }, [mobileInSubPage, onMobileSubPageChange]);
+
+  useEffect(() => {
+    return () => {
+      onMobileSubPageChange?.(false);
+    };
+  }, [onMobileSubPageChange]);
+
+  useMobileBackHandler(mobileSubPage !== 'overview', () => setMobileSubPage('overview'));
   useMobileBackHandler(ruleModalOpen, () => setRuleModalOpen(false));
   useMobileBackHandler(labelModalOpen, () => setLabelModalOpen(false));
   useMobileBackHandler(llmModalOpen, closeLlmModal);
@@ -1260,8 +1293,210 @@ export const SystemSettingsView: React.FC<SystemSettingsViewProps> = ({
   const modelPreview =
     llmModel.trim() || (llmApiFormat === 'anthropic' ? 'claude-sonnet-4-20250514' : 'gpt-4o-mini');
 
+  const mobileLlmPresetOptions = useMemo(
+    () =>
+      (Object.keys(LLM_PRESETS) as (keyof typeof LLM_PRESETS)[]).map((key) => ({
+        key,
+        label: LLM_PRESETS[key].label,
+      })),
+    []
+  );
+
   return (
     <div className="h-full min-h-0 w-full overflow-hidden bg-light-surface flex flex-col">
+      {/* Mobile Native L1 -> L2 -> L3 Settings (< md only) */}
+      <MobileSystemSettings
+        hasTopBanner={hasTopBanner}
+        isMobileNative={isMobileNative}
+        subPage={mobileSubPage}
+        onChangeSubPage={setMobileSubPage}
+        profile={profile}
+        onUpdateProfile={onUpdateProfile}
+        effectiveQuietNightMode={effectiveQuietNightMode}
+        systemSettings={systemSettings}
+        onUpdateSystemSettings={onUpdateSystemSettings}
+        filters={filters}
+        filterSubTab={filterSubTab}
+        onChangeFilterSubTab={setFilterSubTab}
+        blockInput={blockInput}
+        onBlockInputChange={setBlockInput}
+        onAddBlock={handleAddBlock}
+        onRemoveBlock={(item) =>
+          onUpdateSystemSettings({
+            blocklist: systemSettings.blocklist.filter((b) => b !== item),
+          })
+        }
+        ruleToast={ruleToast}
+        runningRuleId={runningRuleId}
+        onToggleFilter={onToggleFilter}
+        onRunRuleNow={(rule) => void handleRunRuleNow(rule)}
+        onDeleteFilter={onDeleteFilter}
+        onOpenNewRule={() => openNewRuleModal()}
+        onOpenEditRule={openEditRuleModal}
+        ruleModalOpen={ruleModalOpen}
+        onCloseRuleModal={() => setRuleModalOpen(false)}
+        editingRuleId={editingRuleId}
+        ruleName={ruleName}
+        onRuleNameChange={setRuleName}
+        logicMode={logicMode}
+        onLogicModeChange={setLogicMode}
+        conditions={conditions}
+        onConditionsChange={setConditions}
+        hasAttachmentCheck={hasAttachmentCheck}
+        onHasAttachmentCheckChange={setHasAttachmentCheck}
+        actionTagCheck={actionTagCheck}
+        onActionTagCheckChange={setActionTagCheck}
+        actionTagValue={actionTagValue}
+        onActionTagValueChange={setActionTagValue}
+        selectableFolders={selectableFolders}
+        hasMultipleAccounts={hasMultipleAccounts}
+        actionFolderCheck={actionFolderCheck}
+        onActionFolderCheckChange={setActionFolderCheck}
+        actionFolderKey={actionFolderKey}
+        onActionFolderKeyChange={setActionFolderKey}
+        actionArchiveCheck={actionArchiveCheck}
+        onActionArchiveCheckChange={setActionArchiveCheck}
+        actionReadCheck={actionReadCheck}
+        onActionReadCheckChange={setActionReadCheck}
+        actionStarCheck={actionStarCheck}
+        onActionStarCheckChange={setActionStarCheck}
+        notifyMuted={notifyMode === 'muted'}
+        onNotifyMutedChange={(muted) => handleSelectDesktopNotifyMode(muted ? 'muted' : 'default')}
+        applyExistingCheck={applyExistingCheck}
+        onApplyExistingCheckChange={setApplyExistingCheck}
+        liveRuleSummary={liveRuleSummary}
+        liveMatchCount={liveMatchCount}
+        ruleFormError={ruleFormError}
+        savingRule={savingRule}
+        onSaveRule={() => void handleSaveRule()}
+        labels={labels}
+        labelColorOptions={LABEL_COLOR_OPTIONS}
+        onOpenNewLabel={() => {
+          setEditingLabelId(null);
+          setLabelNameInput('');
+          setLabelColorInput(LABEL_COLOR_OPTIONS[0].dotClass);
+          setLabelFormError(null);
+          setLabelModalOpen(true);
+        }}
+        onOpenEditLabel={(lbl) => {
+          setEditingLabelId(lbl.id);
+          setLabelNameInput(lbl.name);
+          setLabelColorInput(lbl.dotClass || LABEL_COLOR_OPTIONS[0].dotClass);
+          setLabelFormError(null);
+          setLabelModalOpen(true);
+        }}
+        onDeleteLabel={(id) => void onDeleteLabel(id)}
+        onViewTagInInbox={onViewTagInInbox}
+        labelModalOpen={labelModalOpen}
+        onCloseLabelModal={() => {
+          setLabelFormError(null);
+          setLabelModalOpen(false);
+        }}
+        editingLabelId={editingLabelId}
+        labelNameInput={labelNameInput}
+        onLabelNameInputChange={(val) => {
+          setLabelNameInput(val);
+          if (labelFormError) setLabelFormError(null);
+        }}
+        labelColorInput={labelColorInput}
+        onLabelColorInputChange={setLabelColorInput}
+        labelFormError={labelFormError}
+        savingLabel={savingLabel}
+        onSaveLabel={() => void handleSaveLabel()}
+        llmProfiles={llmProfiles}
+        onActivateLlm={onActivateLlm}
+        onOpenCreateLlm={openCreateLlmModal}
+        onOpenEditLlm={openEditLlmModal}
+        confirmDeleteLlmId={confirmDeleteLlmId}
+        deletingLlmId={deletingLlmId}
+        onRequestDeleteLlm={setConfirmDeleteLlmId}
+        onConfirmDeleteLlm={(id) => void handleConfirmDeleteLlm(id)}
+        llmModalOpen={llmModalOpen}
+        onCloseLlmModal={closeLlmModal}
+        editingLlmId={editingLlmId}
+        editingLlmHasApiKey={Boolean(editingLlmMeta?.hasApiKey)}
+        llmPresets={mobileLlmPresetOptions}
+        activePreset={activePreset}
+        onPresetClick={(key) => handlePresetClick(key as keyof typeof LLM_PRESETS)}
+        llmApiFormat={llmApiFormat}
+        onLlmApiFormatChange={(fmt) => {
+          setLlmApiFormat(fmt);
+          setLlmConnStatus('待验证');
+        }}
+        llmName={llmName}
+        onLlmNameChange={setLlmName}
+        llmUrl={llmUrl}
+        onLlmUrlChange={(nextUrl) => {
+          setLlmUrl(nextUrl);
+          const lower = nextUrl.toLowerCase();
+          if (lower.includes('anthropic') || lower.endsWith('/messages')) {
+            setLlmApiFormat('anthropic');
+          }
+        }}
+        llmKey={llmKey}
+        onLlmKeyChange={setLlmKey}
+        showKey={showKey}
+        onToggleShowKey={() => setShowKey((s) => !s)}
+        llmModel={llmModel}
+        onLlmModelChange={setLlmModel}
+        llmTemp={llmTemp}
+        onLlmTempChange={setLlmTemp}
+        enableTranslate={enableTranslate}
+        onEnableTranslateChange={setEnableTranslate}
+        enablePolish={enablePolish}
+        onEnablePolishChange={setEnablePolish}
+        basePreview={basePreview}
+        endpointSuffixPreview={endpointSuffixPreview}
+        modelPreview={modelPreview}
+        llmConnStatus={llmConnStatus}
+        testingLlm={testingLlm}
+        onTestLlm={() => void handleTestLlm()}
+        onSaveLlmProfile={handleSaveLlmProfile}
+        versionInfo={versionInfo}
+        updateResult={updateResult}
+        formattedLastCheckTime={formattedLastCheckTime}
+        checkingUpdate={checkingUpdate}
+        downloadingUpdate={downloadingUpdate}
+        installingUpdate={installingUpdate}
+        updateProgress={updateProgress}
+        downloadedPackage={downloadedPackage}
+        updateError={updateError}
+        installNotice={installNotice}
+        mirrorUrlInput={mirrorUrlInput}
+        onMirrorUrlInputChange={(val) => {
+          setMirrorUrlInput(val);
+          if (mirrorError) setMirrorError(null);
+        }}
+        mirrorError={mirrorError}
+        mirrorSavedToast={mirrorSavedToast}
+        onSaveMirrorUrl={() => {
+          handleSaveMirrorUrl();
+        }}
+        onResetMirrorUrl={() => {
+          setMirrorUrlInput('');
+          setMirrorError(null);
+          onUpdateSystemSettings({ updateMirrorUrl: '' });
+          showMirrorSavedToast('已恢复直连 GitHub 官方源');
+        }}
+        onCheckForUpdates={() => void handleCheckForUpdates()}
+        onDownloadUpdate={() => void handleDownloadUpdate()}
+        onCancelDownload={() => void handleCancelDownload()}
+        onInstallUpdate={() => void handleInstallUpdate()}
+        onOpenManualRelease={() => void handleOpenManualRelease()}
+        onOpenReleaseNoteLink={handleOpenReleaseNoteLink}
+        formatUpdateBytes={formatUpdateBytes}
+        clearingCache={clearingCache}
+        onClearCacheClick={() => {
+          if (clearingCache) return;
+          setClearingCache(true);
+          void onClearCache().finally(() => {
+            if (isMountedRef.current) setClearingCache(false);
+          });
+        }}
+      />
+
+      {/* Desktop 2-Column Settings Layout & Modals (>= md untouched) */}
+      <div className="hidden md:flex md:flex-col flex-1 min-h-0 w-full overflow-hidden">
       {/* Fixed Contextual Header Banner */}
       <div className="shrink-0 z-20 w-full bg-light-surface">
         <div
@@ -3755,6 +3990,7 @@ export const SystemSettingsView: React.FC<SystemSettingsViewProps> = ({
           />
         </div>
       )}
+      </div>
     </div>
   );
 };

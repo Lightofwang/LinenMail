@@ -208,6 +208,7 @@ export default function App() {
   const [tagFilter, setTagFilter] = useState<string | null>(null);
   const [composePrefill, setComposePrefill] = useState<ComposePrefill | null>(null);
   const [mobileDetailOpen, setMobileDetailOpen] = useState<boolean>(false);
+  const [settingsSubPageOpen, setSettingsSubPageOpen] = useState<boolean>(false);
   const [backExitPromptVisible, setBackExitPromptVisible] = useState<boolean>(false);
   const [readFlagToast, setReadFlagToast] = useState<{
     emailId: string;
@@ -1952,6 +1953,7 @@ export default function App() {
 
   const handleNavigateRoute = (route: AppRoute) => {
     setMobileDetailOpen(false);
+    setSettingsSubPageOpen(false);
     setSearchQuery('');
     setSettingsInitialSection(null);
     setAccountInitialSection(null);
@@ -1960,6 +1962,7 @@ export default function App() {
 
   const handleSelectMailWorkspace = () => {
     setMobileDetailOpen(false);
+    setSettingsSubPageOpen(false);
     setSearchQuery('');
     if (activeRoute !== 'inbox' && activeRoute !== 'drafts') {
       setActiveRoute('inbox');
@@ -2207,12 +2210,13 @@ export default function App() {
           }}
           onUpdateSystemSettings={handleUpdateSystemSettings}
           onClearCache={handleClearCache}
+          onMobileSubPageChange={setSettingsSubPageOpen}
         />
         </div>
         <MobileBottomNav
           activeRoute={activeRoute}
           unreadCount={inboxUnreadCount}
-          mobileDetailOpen={mobileDetailOpen}
+          mobileDetailOpen={mobileDetailOpen || settingsSubPageOpen}
           onSelectMailWorkspace={handleSelectMailWorkspace}
           onNavigate={handleNavigateRoute}
         />
