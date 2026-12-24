@@ -21,6 +21,7 @@ struct Index {
   @Local detailEmailId: string = '';
   @Local detailContactId: string = '';
   private settingsBackHandler: (() => boolean) | null = null;
+  private accountBackHandler: (() => boolean) | null = null;
 
   onBackPress(): boolean {
     if (this.navStack.size() > 0) {
@@ -29,11 +30,14 @@ struct Index {
     if (this.activeTab === 2 && this.settingsBackHandler !== null) {
       return this.settingsBackHandler();
     }
+    if (this.activeTab === 3 && this.accountBackHandler !== null) {
+      return this.accountBackHandler();
+    }
     return false;
   }
 
   switchTab(tabIndex: number): void {
-    if (tabIndex !== 2) {
+    if (tabIndex !== this.activeTab || (tabIndex !== 2 && tabIndex !== 3)) {
       this.store.setHideBottomDock(false);
     }
     this.activeTab = tabIndex;
@@ -313,21 +317,18 @@ struct Index {
               }
 
               TabContent() {
-                Column() {
-                  AccountView({
-                    onOpenOnboarding: () => this.openOnboarding(),
-                    onOpenSystemSettings: () => {
-                      this.switchTab(2);
-                    },
-                    onOpenContacts: () => {
-                      this.switchTab(1);
-                    }
-                  })
-                }
-                .width('100%')
-                .height('100%')
-                .padding({ top: this.store.topSafeAreaVp, bottom: this.store.bottomSafeAreaVp + 84 })
-                .backgroundColor(LinenColors.background)
+                AccountView({
+                  onOpenOnboarding: () => this.openOnboarding(),
+                  onOpenSystemSettings: () => {
+                    this.switchTab(2);
+                  },
+                  onOpenContacts: () => {
+                    this.switchTab(1);
+                  },
+                  onRegisterBackHandler: (handler: () => boolean) => {
+                    this.accountBackHandler = handler;
+                  }
+                })
               }
             }
             .barHeight(0)

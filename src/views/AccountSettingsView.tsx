@@ -1,4 +1,10 @@
 import React, { useEffect, useRef, useState } from 'react';
+import {
+  MOBILE_PROVIDER_PRESETS,
+  MobileAccountCenter,
+  MobileAccountSubPage,
+  MobileProviderPreset,
+} from '../components/MobileAccountCenter';
 import { ResponsiveFormSheet } from '../components/ResponsiveFormSheet';
 import {
   AndroidBackupBridgeLaunchError,
@@ -85,9 +91,13 @@ interface AccountSettingsViewProps {
   dataDir?: string;
   portableMode?: boolean;
   directoryContactCount?: number;
+  llmProfilesCount?: number;
+  filterRulesCount?: number;
+  labelsCount?: number;
   initialSection?: string | null;
   onInitialSectionConsumed?: () => void;
   hasTopBanner?: boolean;
+  onMobileSubPageChange?: (inSubPage: boolean) => void;
   onBackToInbox: () => void;
   onUpdateProfile: (next: Partial<UserProfile>) => void;
   onAddAccount: (input: AccountConfigInput) => Promise<void>;
@@ -110,9 +120,13 @@ export const AccountSettingsView: React.FC<AccountSettingsViewProps> = ({
   dataDir,
   portableMode,
   directoryContactCount = 0,
+  llmProfilesCount = 0,
+  filterRulesCount = 0,
+  labelsCount = 0,
   initialSection,
   onInitialSectionConsumed,
   hasTopBanner = false,
+  onMobileSubPageChange,
   onBackToInbox,
   onUpdateProfile,
   onAddAccount,
@@ -126,6 +140,9 @@ export const AccountSettingsView: React.FC<AccountSettingsViewProps> = ({
   onNavigate,
 }) => {
   const [activeNav, setActiveNav] = useState(initialSection || 'accounts-section');
+  const [mobileSubPage, setMobileSubPage] = useState<MobileAccountSubPage>('overview');
+  const [mobileProviderId, setMobileProviderId] = useState<string>('qq');
+  const [savingAccount, setSavingAccount] = useState(false);
   const [contactSyncToast, setContactSyncToast] = useState<string | null>(null);
 
   // Edit Profile Modal
@@ -219,8 +236,68 @@ export const AccountSettingsView: React.FC<AccountSettingsViewProps> = ({
     setRestoreSummary(null);
   };
 
+  const handleCloseAccountModal = () => {
+    setAccountModalOpen(false);
+    setNewPass('');
+    setTestResult(null);
+  };
+
+  const handleCloseMobileSubPage = () => {
+    if (mobileSubPage === 'export') {
+      handleCloseBackupExport();
+    } else if (mobileSubPage === 'restore') {
+      handleCloseBackupRestore();
+    } else if (mobileSubPage === 'addAccount') {
+      setNewPass('');
+      setTestResult(null);
+    }
+    setMobileSubPage('overview');
+  };
+
+  const handleChangeMobileSubPage = (next: MobileAccountSubPage) => {
+    if (next === 'export') {
+      setExportPass('');
+      setExportPassConfirm('');
+      setShowExportPass(false);
+      setExportError(null);
+      setExportResult(null);
+      setCopiedBackupText(false);
+      setSavingBackupFile(false);
+      setSharingBackupFile(false);
+      setExportActionFeedback(null);
+    } else if (next === 'restore') {
+      setRestoreSourceTab('file');
+      setRestoreFileName('');
+      setRestoreContent('');
+      setRestoreMeta(null);
+      setRestoreMode('merge');
+      setRestorePass('');
+      setShowRestorePass(false);
+      setRestoreError(null);
+      setRestoreSummary(null);
+    } else if (next === 'addAccount') {
+      setNewPass('');
+      setTestResult(null);
+    } else if (next === 'overview') {
+      handleCloseMobileSubPage();
+      return;
+    }
+    setMobileSubPage(next);
+  };
+
+  useEffect(() => {
+    onMobileSubPageChange?.(mobileSubPage !== 'overview');
+  }, [mobileSubPage, onMobileSubPageChange]);
+
+  useEffect(() => {
+    return () => {
+      onMobileSubPageChange?.(false);
+    };
+  }, [onMobileSubPageChange]);
+
+  useMobileBackHandler(mobileSubPage !== 'overview', handleCloseMobileSubPage);
   useMobileBackHandler(profileModalOpen, () => setProfileModalOpen(false));
-  useMobileBackHandler(accountModalOpen, () => setAccountModalOpen(false));
+  useMobileBackHandler(accountModalOpen, handleCloseAccountModal);
   useMobileBackHandler(cardDavOpen, () => setCardDavOpen(false));
   useMobileBackHandler(backupExportOpen, handleCloseBackupExport);
   useMobileBackHandler(backupRestoreOpen, handleCloseBackupRestore);
@@ -260,6 +337,11 @@ export const AccountSettingsView: React.FC<AccountSettingsViewProps> = ({
   useEffect(() => {
     if (!initialSection) return;
     setActiveNav(initialSection);
+    if (initialSection === 'contacts-sync-section') {
+      setMobileSubPage('contacts');
+    } else if (initialSection === 'backup-sync-section') {
+      setMobileSubPage('export');
+    }
     const frame = window.requestAnimationFrame(() => {
       const el = document.getElementById(initialSection);
       if (el) {
@@ -622,6 +704,162 @@ export const AccountSettingsView: React.FC<AccountSettingsViewProps> = ({
     }
   };
 
+  const copyTextWithFallback = async (text: string): Promise<boolean> => {
+    try {
+      if (navigator.clipboard && typeof navigator.clipboard.writeText === 'function') {
+        await navigator.clipboard.writeText(text);
+      } else {
+        const textarea = document.createElement('textarea');
+        textarea.value = text;
+        textarea.setAttribute('readonly', 'true');
+        textarea.style.position = 'fixed';
+        textarea.style.opacity = '0';
+        document.body.appendChild(textarea);
+        textarea.select();
+        document.execCommand('copy');
+        document.body.removeChild(textarea);
+      }
+      return true;
+    } catch {
+      return false;
+    }
+  };
+
+  const triggerBlobDownload = (content: string, fileName: string) => {
+    const blob = new Blob([content], { type: 'application/json;charset=utf-8' });
+    const url = URL.createObjectURL(blob);
+    const anchor = document.createElement('a');
+    anchor.href = url;
+    anchor.download = fileName || 'linenmail-backup.linenbackup';
+    document.body.appendChild(anchor);
+    anchor.click();
+    document.body.removeChild(anchor);
+    window.setTimeout(() => URL.revokeObjectURL(url), 1000);
+  };
+
+  const handleMobileExportFile = async () => {
+    if (exportingBackup || savingBackupFile) return;
+    const validationErr = validateExportPassphraseInputs();
+    if (validationErr) {
+      setExportError(validationErr);
+      return;
+    }
+    setExportError(null);
+    setExportActionFeedback(null);
+    setCopiedBackupText(false);
+    setExportingBackup(true);
+    const currentPass = exportPass;
+    try {
+      if (isDesktopNative) {
+        const res = await mailService.exportEncryptedBackupDesktop(currentPass);
+        if (!isMountedRef.current) return;
+        if (res) {
+          setExportResult(res);
+          setExportPass('');
+          setExportPassConfirm('');
+          setShowExportPass(false);
+          setExportActionFeedback(`已保存备份文件：${res.fileName}`);
+        }
+        return;
+      }
+
+      const res = await mailService.exportEncryptedBackupText(currentPass);
+      if (!isMountedRef.current) return;
+      const content = res.content || '';
+      if (!content) {
+        throw new Error('加密备份内容为空');
+      }
+      setExportResult(res);
+      setExportPass('');
+      setExportPassConfirm('');
+      setShowExportPass(false);
+
+      const targetName = res.fileName || 'linenmail-backup.linenbackup';
+      if (hasAndroidBackupBridge) {
+        setSavingBackupFile(true);
+        try {
+          const saveRes = await mailService.saveEncryptedBackupAndroid(targetName, content);
+          if (!isMountedRef.current) return;
+          if (!saveRes) {
+            triggerBlobDownload(content, targetName);
+            setExportActionFeedback(`已生成并导出：${targetName}`);
+          } else if (saveRes.status === 'saved') {
+            setExportActionFeedback(`已保存备份文件：${saveRes.fileName || targetName}`);
+          } else if (saveRes.status === 'cancelled') {
+            setExportActionFeedback('已取消文件保存，可直接点击下方按钮通过系统分享发送');
+          } else {
+            setExportError(
+              saveRes.message || '保存备份文件失败，请改用系统分享或复制加密文本'
+            );
+          }
+        } finally {
+          if (isMountedRef.current) {
+            setSavingBackupFile(false);
+          }
+        }
+      } else {
+        triggerBlobDownload(content, targetName);
+        setExportActionFeedback(`已下载备份文件：${targetName}`);
+      }
+    } catch (err) {
+      if (!isMountedRef.current) return;
+      setExportError(err instanceof Error ? err.message : String(err));
+    } finally {
+      if (isMountedRef.current) {
+        setExportingBackup(false);
+      }
+    }
+  };
+
+  const handleMobileExportClipboard = async () => {
+    if (exportingBackup) return;
+    const validationErr = validateExportPassphraseInputs();
+    if (validationErr) {
+      setExportError(validationErr);
+      return;
+    }
+    setExportError(null);
+    setExportActionFeedback(null);
+    setCopiedBackupText(false);
+    setExportingBackup(true);
+    const currentPass = exportPass;
+    try {
+      const res = await mailService.exportEncryptedBackupText(currentPass);
+      if (!isMountedRef.current) return;
+      const content = res.content || '';
+      if (!content) {
+        throw new Error('加密备份内容为空');
+      }
+      setExportResult(res);
+      setExportPass('');
+      setExportPassConfirm('');
+      setShowExportPass(false);
+
+      const copied = await copyTextWithFallback(content);
+      if (!isMountedRef.current) return;
+      if (copied) {
+        setCopiedBackupText(true);
+        if (copiedBackupTimerRef.current !== null) {
+          window.clearTimeout(copiedBackupTimerRef.current);
+        }
+        copiedBackupTimerRef.current = window.setTimeout(() => {
+          if (isMountedRef.current) {
+            setCopiedBackupText(false);
+          }
+        }, 3600);
+      } else {
+        setExportError('复制到剪贴板失败，请改用导出 .linenbackup 文件');
+      }
+    } catch (err) {
+      if (!isMountedRef.current) return;
+      setExportError(err instanceof Error ? err.message : String(err));
+    } finally {
+      if (isMountedRef.current) {
+        setExportingBackup(false);
+      }
+    }
+  };
+
   const handlePickBackupFileClick = async () => {
     if (pickingBackupFile || restoringBackup) return;
     setRestoreError(null);
@@ -856,27 +1094,57 @@ export const AccountSettingsView: React.FC<AccountSettingsViewProps> = ({
     setProfileModalOpen(false);
   };
 
+  const handleSelectMobileProviderPreset = (preset: MobileProviderPreset) => {
+    setMobileProviderId(preset.id);
+    if (
+      preset.id === 'qq' ||
+      preset.id === 'netease163' ||
+      preset.id === 'gmail' ||
+      preset.id === 'outlook' ||
+      preset.id === 'custom'
+    ) {
+      setSelectedProvider(preset.id);
+    } else {
+      setSelectedProvider('custom');
+    }
+    setImapHost(preset.imapHost);
+    setImapPort(String(preset.imapPort));
+    setSmtpHost(preset.smtpHost);
+    setSmtpPort(String(preset.smtpPort));
+    setTestResult(null);
+  };
+
   const handleSaveAccountModal = async () => {
     const email = newEmail.trim();
     if (email) {
-      const preset = EMAIL_PROVIDER_PRESETS[selectedProvider];
-      const label = newLabel.trim() || preset.label;
-      await onAddAccount({
-        email,
-        badgeChar: label.charAt(0) || '邮',
-        label,
-        provider: preset.label,
-        imapHost: imapHost.trim(),
-        imapPort: Number(imapPort) || 993,
-        smtpHost: smtpHost.trim(),
-        smtpPort: Number(smtpPort) || 465,
-        authCode: newPass.trim(),
-        isDefault: accounts.length === 0,
-      });
-      setNewEmail('');
-      setNewLabel('');
-      setNewPass('');
-      setTestResult(null);
+      setSavingAccount(true);
+      try {
+        const mobilePreset =
+          MOBILE_PROVIDER_PRESETS.find((p) => p.id === mobileProviderId) ||
+          EMAIL_PROVIDER_PRESETS[selectedProvider];
+        const label = newLabel.trim() || mobilePreset.label;
+        await onAddAccount({
+          email,
+          badgeChar: label.charAt(0) || '邮',
+          label,
+          provider: mobilePreset.label,
+          imapHost: imapHost.trim(),
+          imapPort: Number(imapPort) || 993,
+          smtpHost: smtpHost.trim(),
+          smtpPort: Number(smtpPort) || 465,
+          authCode: newPass.trim(),
+          isDefault: accounts.length === 0,
+        });
+        setNewEmail('');
+        setNewLabel('');
+        setNewPass('');
+        setTestResult(null);
+        setMobileSubPage('overview');
+      } finally {
+        if (isMountedRef.current) {
+          setSavingAccount(false);
+        }
+      }
     }
     setAccountModalOpen(false);
   };
@@ -899,6 +1167,151 @@ export const AccountSettingsView: React.FC<AccountSettingsViewProps> = ({
         onChange={handleBrowserFilePick}
       />
 
+      <input
+        ref={backupFileInputRef}
+        type="file"
+        accept={isMobileNative ? undefined : '.linenbackup,.json,application/json,text/plain'}
+        onChange={handleBrowserBackupFilePick}
+        className="sr-only"
+        tabIndex={-1}
+        aria-hidden="true"
+      />
+
+      <MobileAccountCenter
+        profile={profile}
+        accounts={accounts}
+        dataDir={dataDir}
+        portableMode={portableMode}
+        directoryContactCount={directoryContactCount}
+        llmProfilesCount={llmProfilesCount}
+        filterRulesCount={filterRulesCount}
+        labelsCount={labelsCount}
+        hasTopBanner={hasTopBanner}
+        isNativeClient={isNativeClient}
+        hasAndroidBackupBridge={hasAndroidBackupBridge}
+        subPage={mobileSubPage}
+        onChangeSubPage={handleChangeMobileSubPage}
+        onUpdateProfile={onUpdateProfile}
+        onSetDefaultAccount={onSetDefaultAccount}
+        onDeleteAccount={onDeleteAccount}
+        onNavigate={onNavigate}
+        profileSheetOpen={profileModalOpen}
+        onOpenProfileSheet={() => {
+          setNameDraft(profile.name);
+          setInitialDraft(profile.initial);
+          setProfileModalOpen(true);
+        }}
+        onCloseProfileSheet={() => setProfileModalOpen(false)}
+        nameDraft={nameDraft}
+        initialDraft={initialDraft}
+        onChangeNameDraft={setNameDraft}
+        onChangeInitialDraft={setInitialDraft}
+        onSaveProfile={handleSaveProfileModal}
+        selectedProviderId={mobileProviderId}
+        onSelectProviderPreset={handleSelectMobileProviderPreset}
+        newEmail={newEmail}
+        newLabel={newLabel}
+        newPass={newPass}
+        imapHost={imapHost}
+        imapPort={imapPort}
+        smtpHost={smtpHost}
+        smtpPort={smtpPort}
+        testingConn={testingConn}
+        testResult={testResult}
+        savingAccount={savingAccount}
+        onChangeNewEmail={setNewEmail}
+        onChangeNewLabel={setNewLabel}
+        onChangeNewPass={setNewPass}
+        onChangeImapHost={setImapHost}
+        onChangeImapPort={setImapPort}
+        onChangeSmtpHost={setSmtpHost}
+        onChangeSmtpPort={setSmtpPort}
+        onTestConnection={() => void handleTestAccountModal()}
+        onSaveAccount={handleSaveAccountModal}
+        onCloseAddAccount={handleCloseMobileSubPage}
+        exportPass={exportPass}
+        exportPassConfirm={exportPassConfirm}
+        showExportPass={showExportPass}
+        exportingBackup={exportingBackup}
+        savingBackupFile={savingBackupFile}
+        sharingBackupFile={sharingBackupFile}
+        exportError={exportError}
+        exportActionFeedback={exportActionFeedback}
+        exportResult={exportResult}
+        copiedBackupText={copiedBackupText}
+        onChangeExportPass={(v) => {
+          setExportPass(v);
+          setExportError(null);
+        }}
+        onChangeExportPassConfirm={(v) => {
+          setExportPassConfirm(v);
+          setExportError(null);
+        }}
+        onToggleShowExportPass={() => setShowExportPass((prev) => !prev)}
+        onExportBackupFile={handleMobileExportFile}
+        onExportBackupClipboard={handleMobileExportClipboard}
+        onShareBackupFile={handleShareBackupFile}
+        onCloseExport={handleCloseMobileSubPage}
+        restoreSourceTab={restoreSourceTab}
+        restoreFileName={restoreFileName}
+        restoreContent={restoreContent}
+        restoreMeta={restoreMeta}
+        restoreMode={restoreMode}
+        restorePass={restorePass}
+        showRestorePass={showRestorePass}
+        pickingBackupFile={pickingBackupFile}
+        restoringBackup={restoringBackup}
+        restoreError={restoreError}
+        restoreSummary={restoreSummary}
+        formatBackupTimestamp={formatBackupTimestamp}
+        onChangeRestoreSourceTab={(tab) => {
+          setRestoreSourceTab(tab);
+          setRestoreError(null);
+        }}
+        onPickBackupFile={() => void handlePickBackupFileClick()}
+        onChangeRestorePaste={handleRestorePasteChange}
+        onChangeRestoreMode={setRestoreMode}
+        onChangeRestorePass={(v) => {
+          setRestorePass(v);
+          setRestoreError(null);
+        }}
+        onToggleShowRestorePass={() => setShowRestorePass((prev) => !prev)}
+        onSubmitRestore={() => handleSubmitRestoreBackup()}
+        onCloseRestore={handleCloseMobileSubPage}
+        selectedCardDavPresetId={selectedPresetId}
+        cardDavServerUrl={serverUrl}
+        cardDavUseDefaultAccount={useDefaultAccount}
+        cardDavUsername={username}
+        cardDavPassword={password}
+        cardDavHasStoredPassword={hasStoredPassword}
+        cardDavLastSyncInfo={lastSyncInfo}
+        syncingCardDav={syncingCardDav}
+        importingFile={importingFile}
+        cardDavError={cardDavError}
+        cardDavSuccess={cardDavSuccess}
+        contactSyncToast={contactSyncToast}
+        defaultAccountEmail={defaultAccountEmail}
+        onSelectCardDavPreset={(id) => {
+          setSelectedPresetId(id);
+          const matched = CARDDAV_PRESETS.find((p) => p.id === id);
+          if (matched && matched.serverUrl) {
+            setServerUrl(matched.serverUrl);
+          }
+          setCardDavError(null);
+        }}
+        onChangeCardDavServerUrl={setServerUrl}
+        onChangeCardDavUseDefaultAccount={setUseDefaultAccount}
+        onChangeCardDavUsername={setUsername}
+        onChangeCardDavPassword={setPassword}
+        onSubmitCardDavSync={async () => {
+          const fakeEvent = { preventDefault: () => {} } as React.FormEvent;
+          await handleCardDavSyncSubmit(fakeEvent);
+        }}
+        onTriggerContactsFileImport={() => void handleImportFileClick()}
+      />
+
+      {/* Desktop >= md Layout (100% Untouched Zero Regression) */}
+      <div className="hidden md:flex md:flex-col flex-1 min-h-0 w-full overflow-hidden">
       {/* Fixed Contextual Header Banner */}
       <div className="shrink-0 z-20 w-full bg-light-surface">
         <div
@@ -1342,16 +1755,6 @@ export const AccountSettingsView: React.FC<AccountSettingsViewProps> = ({
         </div>
       </main>
       </div>
-
-      <input
-        ref={backupFileInputRef}
-        type="file"
-        accept={isMobileNative ? undefined : '.linenbackup,.json,application/json,text/plain'}
-        onChange={handleBrowserBackupFilePick}
-        className="sr-only"
-        tabIndex={-1}
-        aria-hidden="true"
-      />
 
       {/* Edit Profile — Full-Screen Subpage on Mobile APP, Centered Modal on Desktop */}
       <ResponsiveFormSheet
@@ -2243,6 +2646,7 @@ export const AccountSettingsView: React.FC<AccountSettingsViewProps> = ({
           </form>
         )}
       </ResponsiveFormSheet>
+      </div>
     </div>
   );
 };

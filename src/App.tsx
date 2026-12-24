@@ -209,6 +209,7 @@ export default function App() {
   const [composePrefill, setComposePrefill] = useState<ComposePrefill | null>(null);
   const [mobileDetailOpen, setMobileDetailOpen] = useState<boolean>(false);
   const [settingsSubPageOpen, setSettingsSubPageOpen] = useState<boolean>(false);
+  const [accountSubPageOpen, setAccountSubPageOpen] = useState<boolean>(false);
   const [backExitPromptVisible, setBackExitPromptVisible] = useState<boolean>(false);
   const [readFlagToast, setReadFlagToast] = useState<{
     emailId: string;
@@ -1954,6 +1955,7 @@ export default function App() {
   const handleNavigateRoute = (route: AppRoute) => {
     setMobileDetailOpen(false);
     setSettingsSubPageOpen(false);
+    setAccountSubPageOpen(false);
     setSearchQuery('');
     setSettingsInitialSection(null);
     setAccountInitialSection(null);
@@ -1963,6 +1965,7 @@ export default function App() {
   const handleSelectMailWorkspace = () => {
     setMobileDetailOpen(false);
     setSettingsSubPageOpen(false);
+    setAccountSubPageOpen(false);
     setSearchQuery('');
     if (activeRoute !== 'inbox' && activeRoute !== 'drafts') {
       setActiveRoute('inbox');
@@ -1993,9 +1996,13 @@ export default function App() {
             dataDir={dataDir}
             portableMode={portableMode}
             directoryContactCount={directoryContacts.length}
+            llmProfilesCount={llmProfiles.length}
+            filterRulesCount={filters.length}
+            labelsCount={computedLabels.length}
             initialSection={accountInitialSection}
             onInitialSectionConsumed={() => setAccountInitialSection(null)}
             hasTopBanner={Boolean(showUpdateBanner && availableUpdate)}
+            onMobileSubPageChange={setAccountSubPageOpen}
             onBackToInbox={() => handleNavigateRoute('inbox')}
             onUpdateProfile={handleUpdateProfile}
             onAddAccount={handleAddAccount}
@@ -2044,7 +2051,7 @@ export default function App() {
         <MobileBottomNav
           activeRoute={activeRoute}
           unreadCount={inboxUnreadCount}
-          mobileDetailOpen={mobileDetailOpen}
+          mobileDetailOpen={mobileDetailOpen || accountSubPageOpen}
           onSelectMailWorkspace={handleSelectMailWorkspace}
           onNavigate={handleNavigateRoute}
         />

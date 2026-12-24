@@ -1,7 +1,6 @@
-import { LinenColors } from '../theme/LinenTheme';
+import { LinenColors, LinenRadii } from '../theme/LinenTheme';
 import { LinenIcon } from '../common/LinenIcon';
 import { showLinenToast } from '../common/LinenToast';
-import { LinenIconButton } from '../common/LinenWidgets';
 import { ProviderPreset } from '../model/LinenModels';
 import { buildProviderPresets } from '../data/LinenSeedData';
 import { LinenStore } from '../store/LinenStore';
@@ -18,6 +17,7 @@ export struct OnboardingView {
   private presets: ProviderPreset[] = buildProviderPresets();
   @Local providerId: string = 'qq';
   @Local emailText: string = '';
+  @Local labelText: string = '';
   @Local authCodeText: string = '';
   @Local imapHost: string = 'imap.qq.com';
   @Local imapPortText: string = '993';
@@ -32,18 +32,34 @@ export struct OnboardingView {
   @Event onClose: () => void = () => {
   };
 
+  aboutToDisappear(): void {
+    this.authCodeText = '';
+    this.testFinished = false;
+    this.testMessage = '';
+  }
+
   get activePreset(): ProviderPreset {
     const found = this.presets.find((item: ProviderPreset): boolean => item.id === this.providerId);
     return found ?? this.presets[0];
   }
 
   petShowToast(message: string): void {
-    showLinenToast(this.getUIContext(), message, 1600);
+    showLinenToast(this.getUIContext(), message, 1800);
+  }
+
+  presetIconName(presetId: string): string {
+    if (presetId === 'custom') {
+      return 'cloud';
+    }
+    return 'mail';
   }
 
   selectProvider(preset: ProviderPreset): void {
     this.providerId = preset.id;
-    if (preset.id !== 'custom') {
+    this.testFinished = false;
+    if (preset.id === 'custom') {
+      this.advancedOpen = true;
+    } else {
       this.imapHost = preset.imapHost;
       this.imapPortText = `${preset.imapPort}`;
       this.smtpHost = preset.smtpHost;
@@ -57,6 +73,11 @@ export struct OnboardingView {
       return fallback;
     }
     return Math.floor(parsed);
+  }
+
+  handleClosePage(): void {
+    this.authCodeText = '';
+    this.onClose();
   }
 
   handleTest(): void {
@@ -110,11 +131,15 @@ export struct OnboardingView {
     }
     this.saving = true;
 
+    const cleanLabel: string = this.labelText.trim().length > 0
+      ? this.labelText.trim()
+      : this.activePreset.providerName;
+
     const input: AccountConfigInputDto = {
       id: null,
       email: cleanEmail,
-      badgeChar: cleanEmail.substring(0, 1).toUpperCase(),
-      label: this.activePreset.providerName,
+      badgeChar: cleanLabel.substring(0, 1).toUpperCase(),
+      label: cleanLabel,
       provider: this.activePreset.providerName,
       imapHost: this.imapHost.trim(),
       imapPort: this.parsePort(this.imapPortText, 993),
@@ -127,6 +152,8 @@ export struct OnboardingView {
     this.store.saveAccountNative(input).then(() => {
       this.saving = false;
       this.authCodeText = '';
+      this.emailText = '';
+      this.labelText = '';
       this.petShowToast(this.store.nativeReady ? '账户已加密保存，正在同步收件箱' : '账户已添加（预览模式）');
       if (this.store.nativeReady) {
         this.store.syncAllNative(false).catch(() => {
@@ -141,179 +168,215 @@ export struct OnboardingView {
   }
 
   @Builder
-  providerChip(preset: ProviderPreset) {
-    Text(preset.providerName)
-      .fontSize(12)
-      .fontWeight(this.providerId === preset.id ? FontWeight.Bold : FontWeight.Normal)
-      .fontColor(this.providerId === preset.id ? LinenColors.onPrimary : LinenColors.onSurfaceVariant)
-      .padding({ left: 12, right: 12, top: 8, bottom: 8 })
-      .borderRadius(14)
-      .backgroundColor(this.providerId === preset.id ? LinenColors.primary : LinenColors.surfaceLowest)
-      .margin({ right: 7, bottom: 7 })
-      .onClick(() => this.selectProvider(preset))
+  providerCard(preset: ProviderPreset) {
+    Column({ space: 6 }) {
+      LinenIcon({
+        iconName: this.presetIconName(preset.id),
+        iconSize: 19,
+        iconColor: this.providerId === preset.id ? LinenColors.primary : LinenColors.onSurfaceVariant
+      })
+      Text(preset.providerName)
+        .fontSize(12)
+        .fontWeight(this.providerId === preset.id ? FontWeight.Bold : FontWeight.Medium)
+        .fontColor(this.providerId === preset.id ? LinenColors.primary : LinenColors.onSurface)
+        .maxLines(1)
+        .textOverflow({ overflow: TextOverflow.Ellipsis })
+    }
+    .layoutWeight(1)
+    .height(64)
+    .justifyContent(FlexAlign.Center)
+    .padding({ left: 6, right: 6 })
+    .borderRadius(LinenRadii.button)
+    .backgroundColor(this.providerId === preset.id ? LinenColors.surfaceLow : LinenColors.surfaceLowest)
+    .border({
+      width: this.providerId === preset.id ? 1.2 : 0.5,
+      color: this.providerId === preset.id ? LinenColors.primary : '#55DDC1B3'
+    })
+    .onClick(() => {
+      this.selectProvider(preset);
+    })
   }
 
   @Builder
-  fieldRow(fieldLabel: string, fieldHint: string, fieldValue: string, fieldKind: string) {
-    Row({ space: 8 }) {
-      Text(fieldLabel)
-        .fontSize(12.5)
-        .fontColor(LinenColors.onSurfaceVariant)
-        .width(62)
-      TextInput({ text: fieldValue, placeholder: fieldHint })
-        .fontSize(13)
-        .fontColor(LinenColors.onSurface)
-        .placeholderColor(LinenColors.outline)
-        .backgroundColor(Color.Transparent)
-        .padding(0)
-        .height(36)
-        .layoutWeight(1)
-        .type(fieldKind === 'auth' ? InputType.Password : InputType.Normal)
-        .onChange((value: string) => this.updateField(fieldKind, value))
-    }
-    .width('100%')
-    .height(42)
-    .padding({ left: 12, right: 12 })
-    .borderRadius(13)
-    .backgroundColor(LinenColors.surfaceLowest)
-  }
-
-  updateField(fieldKind: string, value: string): void {
-    if (fieldKind === 'email') {
-      this.emailText = value;
-    } else if (fieldKind === 'auth') {
-      this.authCodeText = value;
-    } else if (fieldKind === 'imap') {
-      this.imapHost = value;
-    } else if (fieldKind === 'imapPort') {
-      this.imapPortText = value;
-    } else if (fieldKind === 'smtp') {
-      this.smtpHost = value;
-    } else if (fieldKind === 'smtpPort') {
-      this.smtpPortText = value;
-    }
+  hairlineDivider() {
+    Row()
+      .width('100%')
+      .height(0.5)
+      .backgroundColor('#40DDC1B3')
   }
 
   build() {
     NavDestination() {
       Column() {
-        Row({ space: 4 }) {
-          LinenIconButton({
-            buttonIcon: 'back',
-            buttonSize: 36,
-            buttonIconSize: 20,
-            onButtonTap: () => this.onClose()
+        // 44vp Top Bar
+        Row() {
+          Stack() {
+            LinenIcon({ iconName: 'back', iconSize: 20, iconColor: LinenColors.onSurface })
+          }
+          .width(36)
+          .height(36)
+          .borderRadius(LinenRadii.button)
+          .onClick(() => {
+            this.handleClosePage();
           })
+
           Text('添加邮箱账户')
-            .fontSize(16)
+            .fontSize(16.5)
             .fontWeight(FontWeight.Bold)
             .fontColor(LinenColors.onSurface)
+            .textAlign(TextAlign.Center)
             .layoutWeight(1)
-          Text('帮助')
-            .fontSize(12)
-            .fontColor(LinenColors.primary)
-            .padding({ right: 8 })
-            .onClick(() => this.petShowToast('请前往邮箱网页端开启 IMAP/SMTP 并生成授权码'))
+
+          Row().width(36).height(36)
         }
         .width('100%')
-        .height(52)
-        .padding({ left: 4, right: 8 })
+        .height(44)
+        .padding({ left: 10, right: 10 })
+        .margin({ top: this.store.topSafeAreaVp })
+        .alignItems(VerticalAlign.Center)
 
         Scroll() {
-          Column({ space: 12 }) {
-            Column({ space: 8 }) {
-              Row({ space: 8 }) {
-                Stack() {
-                  LinenIcon({ iconName: 'mailFilled', iconSize: 20, iconColor: LinenColors.onPrimary })
-                }
-                .width(38)
-                .height(38)
-                .borderRadius(12)
-                .backgroundColor(LinenColors.primaryContainer)
-
-                Column({ space: 2 }) {
-                  Text('连接你的邮箱')
-                    .fontSize(18)
-                    .fontWeight(FontWeight.Bold)
-                    .fontColor(LinenColors.onSurface)
-                  Text('IMAP 收信 · SMTP 发信 · 全链路 SSL/TLS')
-                    .fontSize(11)
-                    .fontColor(LinenColors.onSurfaceVariant)
-                }
-                .alignItems(HorizontalAlign.Start)
-                .layoutWeight(1)
-              }
-              .width('100%')
-
-              Text(this.store.nativeReady
-                ? '使用 Rust 原生 TLS 协议栈直连邮箱服务器，授权码通过 AES-256-GCM 仅保存在本机沙盒。'
-                : '当前为示例预览模式；加载 liblinenmail_ohos.so 后将自动启用 Rust 原生 TLS 加密收发。')
-                .fontSize(10.5)
-                .lineHeight(16)
-                .fontColor(LinenColors.outline)
-                .width('100%')
-            }
-            .width('100%')
-            .padding(14)
-            .borderRadius(18)
-            .backgroundColor(LinenColors.surfaceLow)
-            .alignItems(HorizontalAlign.Start)
-
+          Column({ space: 14 }) {
+            // 2x3 Provider Preset Grid (12vp Light White Cards, Selected Terracotta Border + Soft Warm Bg)
             Column({ space: 8 }) {
               Text('选择邮箱服务商')
                 .fontSize(12)
-                .fontWeight(FontWeight.Bold)
+                .fontWeight(FontWeight.Medium)
                 .fontColor(LinenColors.onSurfaceVariant)
+                .padding({ left: 4 })
                 .width('100%')
-              Flex({ wrap: FlexWrap.Wrap }) {
-                ForEach(this.presets, (preset: ProviderPreset) => {
-                  this.providerChip(preset)
-                }, (preset: ProviderPreset): string => preset.id)
+
+              if (this.presets.length >= 6) {
+                Column({ space: 8 }) {
+                  Row({ space: 8 }) {
+                    this.providerCard(this.presets[0])
+                    this.providerCard(this.presets[1])
+                    this.providerCard(this.presets[2])
+                  }
+                  .width('100%')
+
+                  Row({ space: 8 }) {
+                    this.providerCard(this.presets[3])
+                    this.providerCard(this.presets[4])
+                    this.providerCard(this.presets[5])
+                  }
+                  .width('100%')
+                }
+                .width('100%')
               }
-              .width('100%')
+
+              Text(this.activePreset.hint)
+                .fontSize(11.5)
+                .lineHeight(17)
+                .fontColor(LinenColors.onSurfaceVariant)
+                .padding({ left: 4, right: 4 })
+                .width('100%')
             }
             .width('100%')
-            .padding(12)
-            .borderRadius(16)
-            .backgroundColor(LinenColors.surfaceLowest)
-            .alignItems(HorizontalAlign.Start)
 
-            Column({ space: 8 }) {
-              this.fieldRow('邮箱地址', 'name@example.com', this.emailText, 'email')
-              this.fieldRow('授权码', '邮箱客户端授权密码', this.authCodeText, 'auth')
-
-              Row({ space: 6 }) {
-                LinenIcon({ iconName: 'info', iconSize: 13, iconColor: LinenColors.primary })
-                Text(this.activePreset.hint)
-                  .fontSize(10)
-                  .lineHeight(15)
-                  .fontColor(LinenColors.onSurfaceVariant)
-                  .layoutWeight(1)
+            // Grouped White Card: Email + Auth Code + Optional Label
+            Column({ space: 12 }) {
+              Column({ space: 6 }) {
+                Text('邮箱地址')
+                  .fontSize(12.5)
+                  .fontWeight(FontWeight.Medium)
+                  .fontColor(LinenColors.onSurface)
+                  .width('100%')
+                TextInput({ text: this.emailText, placeholder: 'name@example.com' })
+                  .type(InputType.Email)
+                  .fontSize(14)
+                  .fontColor(LinenColors.onSurface)
+                  .placeholderColor(LinenColors.outline)
+                  .height(44)
+                  .padding({ left: 12, right: 12 })
+                  .borderRadius(LinenRadii.button)
+                  .backgroundColor(LinenColors.surfaceLow)
+                  .onChange((val: string) => {
+                    this.emailText = val;
+                  })
               }
               .width('100%')
-              .padding({ left: 4 })
-              .alignItems(VerticalAlign.Top)
-            }
-            .width('100%')
-            .padding(10)
-            .borderRadius(16)
-            .backgroundColor(LinenColors.surfaceLow)
-            .alignItems(HorizontalAlign.Start)
 
-            Column({ space: 8 }) {
-              Row({ space: 6 }) {
-                Text('服务器设置')
-                  .fontSize(12)
-                  .fontWeight(FontWeight.Bold)
-                  .fontColor(LinenColors.onSurfaceVariant)
-                  .layoutWeight(1)
-                Text(this.advancedOpen ? '收起' : '展开')
+              this.hairlineDivider()
+
+              Column({ space: 6 }) {
+                Text('授权码 / 应用专用密码')
+                  .fontSize(12.5)
+                  .fontWeight(FontWeight.Medium)
+                  .fontColor(LinenColors.onSurface)
+                  .width('100%')
+                TextInput({ text: this.authCodeText, placeholder: '输入 16 位 IMAP/SMTP 授权码' })
+                  .type(InputType.Password)
+                  .fontSize(14)
+                  .fontColor(LinenColors.onSurface)
+                  .placeholderColor(LinenColors.outline)
+                  .height(44)
+                  .padding({ left: 12, right: 12 })
+                  .borderRadius(LinenRadii.button)
+                  .backgroundColor(LinenColors.surfaceLow)
+                  .onChange((val: string) => {
+                    this.authCodeText = val;
+                  })
+                Text('授权码仅加密保存于本机凭据库，提交或关闭后自动清零，绝不明文回显。')
                   .fontSize(11)
-                  .fontColor(LinenColors.primary)
+                  .lineHeight(16)
+                  .fontColor(LinenColors.onSurfaceVariant)
+                  .width('100%')
+              }
+              .width('100%')
+
+              this.hairlineDivider()
+
+              Column({ space: 6 }) {
+                Text('账户备注名（选填）')
+                  .fontSize(12.5)
+                  .fontWeight(FontWeight.Medium)
+                  .fontColor(LinenColors.onSurface)
+                  .width('100%')
+                TextInput({
+                  text: this.labelText,
+                  placeholder: `默认显示「${this.activePreset.providerName}」`
+                })
+                  .fontSize(14)
+                  .fontColor(LinenColors.onSurface)
+                  .placeholderColor(LinenColors.outline)
+                  .height(44)
+                  .padding({ left: 12, right: 12 })
+                  .borderRadius(LinenRadii.button)
+                  .backgroundColor(LinenColors.surfaceLow)
+                  .onChange((val: string) => {
+                    this.labelText = val;
+                  })
+              }
+              .width('100%')
+            }
+            .width('100%')
+            .padding(14)
+            .borderRadius(LinenRadii.card)
+            .backgroundColor(LinenColors.surfaceLowest)
+            .border({ width: 0.5, color: '#50DDC1B3' })
+
+            // Collapsible IMAP / SMTP Advanced Config Card
+            Column({ space: 10 }) {
+              Row({ space: 8 }) {
+                Column({ space: 2 }) {
+                  Text('IMAP / SMTP 服务器高级配置')
+                    .fontSize(13.5)
+                    .fontWeight(FontWeight.Medium)
+                    .fontColor(LinenColors.onSurface)
+                  Text(`${this.imapHost}:${this.imapPortText} · ${this.smtpHost}:${this.smtpPortText}`)
+                    .fontSize(11.5)
+                    .fontColor(LinenColors.onSurfaceVariant)
+                    .maxLines(1)
+                    .textOverflow({ overflow: TextOverflow.Ellipsis })
+                }
+                .alignItems(HorizontalAlign.Start)
+                .layoutWeight(1)
+
                 LinenIcon({
                   iconName: this.advancedOpen ? 'chevronUp' : 'chevronDown',
-                  iconSize: 13,
-                  iconColor: LinenColors.primary
+                  iconSize: 16,
+                  iconColor: LinenColors.onSurfaceVariant
                 })
               }
               .width('100%')
@@ -322,30 +385,94 @@ export struct OnboardingView {
               })
 
               if (this.advancedOpen) {
-                this.fieldRow('IMAP', 'imap.example.com', this.imapHost, 'imap')
-                this.fieldRow('IMAP 端口', '993', this.imapPortText, 'imapPort')
-                this.fieldRow('SMTP', 'smtp.example.com', this.smtpHost, 'smtp')
-                this.fieldRow('SMTP 端口', '465 / 587', this.smtpPortText, 'smtpPort')
+                this.hairlineDivider()
+
+                Row({ space: 8 }) {
+                  Column({ space: 4 }) {
+                    Text('IMAP 服务器')
+                      .fontSize(11.5)
+                      .fontColor(LinenColors.onSurfaceVariant)
+                    TextInput({ text: this.imapHost, placeholder: 'imap.example.com' })
+                      .fontSize(13)
+                      .fontColor(LinenColors.onSurface)
+                      .height(40)
+                      .padding({ left: 10, right: 10 })
+                      .borderRadius(LinenRadii.button)
+                      .backgroundColor(LinenColors.surfaceLow)
+                      .onChange((val: string) => {
+                        this.imapHost = val;
+                      })
+                  }
+                  .alignItems(HorizontalAlign.Start)
+                  .layoutWeight(2)
+
+                  Column({ space: 4 }) {
+                    Text('SSL 端口')
+                      .fontSize(11.5)
+                      .fontColor(LinenColors.onSurfaceVariant)
+                    TextInput({ text: this.imapPortText, placeholder: '993' })
+                      .type(InputType.Number)
+                      .fontSize(13)
+                      .fontColor(LinenColors.onSurface)
+                      .height(40)
+                      .padding({ left: 10, right: 10 })
+                      .borderRadius(LinenRadii.button)
+                      .backgroundColor(LinenColors.surfaceLow)
+                      .onChange((val: string) => {
+                        this.imapPortText = val;
+                      })
+                  }
+                  .alignItems(HorizontalAlign.Start)
+                  .layoutWeight(1)
+                }
+                .width('100%')
+
+                Row({ space: 8 }) {
+                  Column({ space: 4 }) {
+                    Text('SMTP 服务器')
+                      .fontSize(11.5)
+                      .fontColor(LinenColors.onSurfaceVariant)
+                    TextInput({ text: this.smtpHost, placeholder: 'smtp.example.com' })
+                      .fontSize(13)
+                      .fontColor(LinenColors.onSurface)
+                      .height(40)
+                      .padding({ left: 10, right: 10 })
+                      .borderRadius(LinenRadii.button)
+                      .backgroundColor(LinenColors.surfaceLow)
+                      .onChange((val: string) => {
+                        this.smtpHost = val;
+                      })
+                  }
+                  .alignItems(HorizontalAlign.Start)
+                  .layoutWeight(2)
+
+                  Column({ space: 4 }) {
+                    Text('发信端口')
+                      .fontSize(11.5)
+                      .fontColor(LinenColors.onSurfaceVariant)
+                    TextInput({ text: this.smtpPortText, placeholder: '465' })
+                      .type(InputType.Number)
+                      .fontSize(13)
+                      .fontColor(LinenColors.onSurface)
+                      .height(40)
+                      .padding({ left: 10, right: 10 })
+                      .borderRadius(LinenRadii.button)
+                      .backgroundColor(LinenColors.surfaceLow)
+                      .onChange((val: string) => {
+                        this.smtpPortText = val;
+                      })
+                  }
+                  .alignItems(HorizontalAlign.Start)
+                  .layoutWeight(1)
+                }
+                .width('100%')
               }
             }
             .width('100%')
-            .padding(12)
-            .borderRadius(16)
+            .padding(14)
+            .borderRadius(LinenRadii.card)
             .backgroundColor(LinenColors.surfaceLowest)
-            .alignItems(HorizontalAlign.Start)
-
-            Row({ space: 5 }) {
-              LinenIcon({ iconName: 'sync', iconSize: 15, iconColor: LinenColors.primary })
-              Text(this.testing ? '正在握手测试...' : '测试 IMAP / SMTP 连接')
-                .fontSize(13)
-                .fontColor(LinenColors.primary)
-            }
-            .width('100%')
-            .height(42)
-            .justifyContent(FlexAlign.Center)
-            .borderRadius(21)
-            .backgroundColor(LinenColors.surfaceLow)
-            .onClick(() => this.handleTest())
+            .border({ width: 0.5, color: '#50DDC1B3' })
 
             if (this.testFinished) {
               Row({ space: 8 }) {
@@ -355,54 +482,69 @@ export struct OnboardingView {
                   iconColor: this.testSucceeded ? LinenColors.secondary : LinenColors.error
                 })
                 Text(this.testMessage)
-                  .fontSize(11)
-                  .lineHeight(16)
-                  .fontColor(this.testSucceeded ? LinenColors.secondary : LinenColors.error)
+                  .fontSize(12)
+                  .lineHeight(18)
+                  .fontColor(this.testSucceeded ? LinenColors.onSurface : LinenColors.error)
                   .layoutWeight(1)
               }
               .width('100%')
-              .padding(11)
-              .borderRadius(13)
-              .backgroundColor(this.testSucceeded ? LinenColors.secondaryContainer : LinenColors.surfaceContainer)
+              .padding(12)
+              .borderRadius(LinenRadii.button)
+              .backgroundColor(this.testSucceeded ? '#E4F0EE' : '#FDECEB')
               .alignItems(VerticalAlign.Top)
             }
-
-            Row({ space: 6 }) {
-              LinenIcon({ iconName: 'lock', iconSize: 12, iconColor: LinenColors.outline })
-              Text('授权码通过 AES-256-GCM 本地加密保存，绝不经由任何第三方服务器中转')
-                .fontSize(9.5)
-                .fontColor(LinenColors.outline)
-                .layoutWeight(1)
-            }
-            .width('100%')
-            .padding({ left: 4, top: 2 })
-
-            Row() {
-              Text(this.saving ? '正在加密保存...' : '保存并开始使用')
-                .fontSize(14)
-                .fontWeight(FontWeight.Medium)
-                .fontColor(LinenColors.onPrimary)
-            }
-            .width('100%')
-            .height(46)
-            .justifyContent(FlexAlign.Center)
-            .borderRadius(23)
-            .backgroundColor(LinenColors.primary)
-            .margin({ top: 2, bottom: 24 })
-            .onClick(() => this.handleSave())
           }
           .width('100%')
-          .padding({ left: 14, right: 14 })
+          .padding({ left: 16, right: 16, top: 8, bottom: 24 })
           .alignItems(HorizontalAlign.Start)
         }
         .layoutWeight(1)
         .scrollBar(BarState.Off)
         .edgeEffect(EdgeEffect.Spring)
         .align(Alignment.Top)
+
+        // Bottom Elevated Dual 12vp Buttons (Test Connection + Save & Connect)
+        Row({ space: 10 }) {
+          Row({ space: 6 }) {
+            LinenIcon({ iconName: 'sync', iconSize: 15, iconColor: LinenColors.onSurface })
+            Text(this.testing ? '测试中...' : '测试连接')
+              .fontSize(13.5)
+              .fontWeight(FontWeight.Medium)
+              .fontColor(LinenColors.onSurface)
+          }
+          .layoutWeight(2)
+          .height(48)
+          .justifyContent(FlexAlign.Center)
+          .borderRadius(LinenRadii.button)
+          .backgroundColor(LinenColors.surfaceLowest)
+          .border({ width: 0.8, color: '#99DDC1B3' })
+          .onClick(() => {
+            this.handleTest();
+          })
+
+          Row({ space: 6 }) {
+            LinenIcon({ iconName: 'check', iconSize: 16, iconColor: LinenColors.onPrimary })
+            Text(this.saving ? '正在连接...' : '保存并连接账户')
+              .fontSize(14)
+              .fontWeight(FontWeight.Medium)
+              .fontColor(LinenColors.onPrimary)
+          }
+          .layoutWeight(3)
+          .height(48)
+          .justifyContent(FlexAlign.Center)
+          .borderRadius(LinenRadii.button)
+          .backgroundColor(this.saving ? '#B57B52' : LinenColors.primary)
+          .onClick(() => {
+            this.handleSave();
+          })
+        }
+        .width('100%')
+        .padding({ left: 16, right: 16, top: 12, bottom: this.store.bottomSafeAreaVp + 14 })
+        .backgroundColor('#F5FFF8F6')
+        .border({ width: { top: 0.5 }, color: '#45DDC1B3' })
       }
       .width('100%')
       .height('100%')
-      .padding({ top: this.store.topSafeAreaVp, bottom: this.store.bottomSafeAreaVp })
       .backgroundColor(LinenColors.background)
     }
     .hideTitleBar(true)
