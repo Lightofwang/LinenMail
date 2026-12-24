@@ -10,6 +10,7 @@ interface RecipientAutocompleteInputProps {
   ariaLabel?: string;
   inputValue?: string;
   onInputValueChange?: (val: string) => void;
+  fullWidthDropdown?: boolean;
 }
 
 export const RecipientAutocompleteInput: React.FC<RecipientAutocompleteInputProps> = ({
@@ -20,12 +21,15 @@ export const RecipientAutocompleteInput: React.FC<RecipientAutocompleteInputProp
   ariaLabel = '添加邮箱地址',
   inputValue: controlledInput,
   onInputValueChange,
+  fullWidthDropdown = false,
 }) => {
   const [internalInput, setInternalInput] = useState('');
   const [open, setOpen] = useState(false);
   const [activeIndex, setActiveIndex] = useState(0);
   const inputRef = useRef<HTMLInputElement>(null);
   const containerRef = useRef<HTMLDivElement>(null);
+  const blurTimerRef = useRef<number | null>(null);
+  const selectingRef = useRef(false);
 
   const query = controlledInput !== undefined ? controlledInput : internalInput;
   const setQuery = (val: string) => {
@@ -59,7 +63,12 @@ export const RecipientAutocompleteInput: React.FC<RecipientAutocompleteInputProp
       }
     };
     document.addEventListener('mousedown', handleClickOutside);
-    return () => document.removeEventListener('mousedown', handleClickOutside);
+    return () => {
+      document.removeEventListener('mousedown', handleClickOutside);
+      if (blurTimerRef.current !== null) {
+        window.clearTimeout(blurTimerRef.current);
+      }
+    };
   }, []);
 
   const addEmail = (raw: string) => {
@@ -84,6 +93,10 @@ export const RecipientAutocompleteInput: React.FC<RecipientAutocompleteInputProp
   };
 
   const selectContact = (contact: ContactItem) => {
+    if (blurTimerRef.current !== null) {
+      window.clearTimeout(blurTimerRef.current);
+      blurTimerRef.current = null;
+    }
     addEmail(contact.email);
     setOpen(false);
     inputRef.current?.focus();
@@ -160,18 +173,18 @@ export const RecipientAutocompleteInput: React.FC<RecipientAutocompleteInputProp
   };
 
   return (
-    <div ref={containerRef} className="relative flex-1 min-w-0">
+    <div ref={containerRef} className={`${fullWidthDropdown ? 'sm:relative' : 'relative'} flex-1 min-w-0`}>
       <div
-        className="flex items-center flex-wrap gap-gutter-xs"
+        className="flex items-center flex-wrap gap-1.5 sm:gap-gutter-xs"
         onClick={() => inputRef.current?.focus()}
       >
         {values.map((email) => (
           <span
             key={email}
             title={email}
-            className="inline-flex items-center gap-gutter-xs pl-gutter-md pr-gutter-xs py-gutter-xs rounded-full bg-light-secondary-container text-light-on-secondary-container max-w-full"
+            className="inline-flex items-center gap-1 pl-2.5 pr-1 py-0.5 sm:pl-gutter-md sm:pr-gutter-xs sm:py-gutter-xs rounded-full bg-light-surface-container text-light-on-surface border border-light-outline-variant/30 sm:border-transparent sm:bg-light-secondary-container sm:text-light-on-secondary-container max-w-full"
           >
-            <span className="font-label text-label-md truncate max-w-[190px] sm:max-w-[260px]">
+            <span className="font-label text-[12.5px] sm:text-label-md truncate max-w-[160px] sm:max-w-[260px]">
               {formatChipLabel(email)}
             </span>
             <button
@@ -181,7 +194,7 @@ export const RecipientAutocompleteInput: React.FC<RecipientAutocompleteInputProp
                 ev.stopPropagation();
                 onChange(values.filter((item) => item !== email));
               }}
-              className="linen-touch-compact inline-flex items-center justify-center w-6 h-6 sm:w-5 sm:h-5 rounded-full hover:bg-light-surface-container-lowest transition-colors duration-state-change cursor-pointer shrink-0"
+              className="linen-touch-compact inline-flex items-center justify-center w-5 h-5 rounded-full hover:bg-light-surface-container-lowest transition-colors duration-state-change cursor-pointer shrink-0"
             >
               <span className="material-symbols-outlined text-body-sm" aria-hidden="true">
                 close
@@ -195,6 +208,10 @@ export const RecipientAutocompleteInput: React.FC<RecipientAutocompleteInputProp
           type="text"
           value={query}
           onFocus={() => {
+            if (blurTimerRef.current !== null) {
+              window.clearTimeout(blurTimerRef.current);
+              blurTimerRef.current = null;
+            }
             if (contacts.length > 0) setOpen(true);
           }}
           onChange={(e) => {
@@ -203,15 +220,20 @@ export const RecipientAutocompleteInput: React.FC<RecipientAutocompleteInputProp
           }}
           onKeyDown={handleKeyDown}
           onBlur={() => {
-            // Delay commit slightly so dropdown mousedown fires first
-            setTimeout(() => {
+            // Delay commit slightly so dropdown tap/mousedown completes before blur closes it
+            if (blurTimerRef.current !== null) {
+              window.clearTimeout(blurTimerRef.current);
+            }
+            blurTimerRef.current = window.setTimeout(() => {
+              blurTimerRef.current = null;
+              if (selectingRef.current) return;
               if (!containerRef.current?.contains(document.activeElement)) {
                 setOpen(false);
                 if (query.trim().includes('@')) {
                   addEmail(query);
                 }
               }
-            }, 120);
+            }, 150);
           }}
           aria-label={ariaLabel}
           placeholder={values.length === 0 ? placeholder : '继续添加...'}
@@ -224,11 +246,30 @@ export const RecipientAutocompleteInput: React.FC<RecipientAutocompleteInputProp
         <div
           role="listbox"
           aria-label="联系人联想建议"
-          className="absolute left-0 top-full mt-2 w-full max-w-[440px] max-h-72 overflow-y-auto linen-scroll bg-light-surface-container-lowest rounded-xl p-1.5 shadow-[0_18px_42px_-10px_rgba(35,25,20,0.18)] ring-1 ring-light-outline-variant/45 z-50 flex flex-col gap-0.5"
+          className={
+            fullWidthDropdown
+              ? 'absolute inset-x-0 top-full mt-1.5 w-full sm:inset-x-auto sm:left-0 sm:mt-2 sm:max-w-[440px] max-h-72 overflow-y-auto linen-scroll bg-light-surface-container-lowest rounded-xl p-1.5 shadow-[0_18px_42px_-10px_rgba(35,25,20,0.18)] ring-1 ring-light-outline-variant/45 z-50 flex flex-col gap-0.5'
+              : 'absolute left-0 top-full mt-2 w-full max-w-[440px] max-h-72 overflow-y-auto linen-scroll bg-light-surface-container-lowest rounded-xl p-1.5 shadow-[0_18px_42px_-10px_rgba(35,25,20,0.18)] ring-1 ring-light-outline-variant/45 z-50 flex flex-col gap-0.5'
+          }
         >
-          <div className="px-2.5 py-1 flex items-center justify-between text-label-sm font-label text-light-on-surface-variant">
-            <span>{query.trim() ? '拼音 / 通讯录联想' : '常用联系人'}</span>
-            <span>↑↓ 选择 · Enter 确认</span>
+          <div className="px-2.5 py-1 flex items-center justify-between gap-2 text-label-sm font-label text-light-on-surface-variant">
+            <span className="truncate">{query.trim() ? '联系人联想' : '常用联系人'}</span>
+            <span className="hidden sm:inline shrink-0 whitespace-nowrap">↑↓ 选择 · Enter 确认</span>
+            <button
+              type="button"
+              aria-label="收起联想列表"
+              onMouseDown={(e) => {
+                e.preventDefault();
+                setOpen(false);
+              }}
+              onClick={() => setOpen(false)}
+              className="linen-touch-compact sm:hidden inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded text-[11px] text-light-on-surface-variant hover:bg-light-surface-container-low shrink-0 whitespace-nowrap cursor-pointer"
+            >
+              <span>收起</span>
+              <span className="material-symbols-outlined text-[14px] leading-none" aria-hidden="true">
+                close
+              </span>
+            </button>
           </div>
 
           {suggestions.map((contact, idx) => {
@@ -249,19 +290,28 @@ export const RecipientAutocompleteInput: React.FC<RecipientAutocompleteInputProp
                 onMouseEnter={() => setActiveIndex(idx)}
                 onMouseDown={(e) => {
                   e.preventDefault();
+                  selectingRef.current = true;
                   selectContact(contact);
+                  window.setTimeout(() => {
+                    selectingRef.current = false;
+                  }, 0);
                 }}
-                className={`w-full text-left flex items-center justify-between gap-3 px-2.5 py-2 rounded-lg transition-colors duration-state-change cursor-pointer ${
+                onClick={() => {
+                  if (!selectingRef.current) {
+                    selectContact(contact);
+                  }
+                }}
+                className={`linen-touch-compact w-full text-left flex items-center justify-between gap-3 px-2.5 py-2 rounded-lg transition-colors duration-state-change cursor-pointer ${
                   isHighlighted
                     ? 'bg-light-secondary-container/70 text-light-on-surface'
                     : 'hover:bg-light-surface-container-low text-light-on-surface'
                 }`}
               >
-                <div className="flex items-center gap-2.5 min-w-0">
+                <div className="flex items-center gap-2.5 min-w-0 flex-1">
                   <span className="w-8 h-8 rounded-full bg-light-surface-container-high text-light-primary font-title text-title-sm inline-flex items-center justify-center shrink-0">
                     {contact.initials}
                   </span>
-                  <div className="flex flex-col min-w-0">
+                  <div className="flex flex-col min-w-0 flex-1">
                     <div className="flex items-center gap-1.5 min-w-0">
                       <span className="font-title text-title-sm text-light-on-surface truncate">
                         {contact.name}

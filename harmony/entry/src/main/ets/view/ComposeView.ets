@@ -1,8 +1,8 @@
 import { LinenColors } from '../theme/LinenTheme';
 import { LinenIcon } from '../common/LinenIcon';
 import { showLinenToast } from '../common/LinenToast';
-import { LinenIconButton } from '../common/LinenWidgets';
-import { AccountItem, MailAttachment } from '../model/LinenModels';
+import { LinenIconButton, LinenAvatar } from '../common/LinenWidgets';
+import { AccountItem, ContactItem, MailAttachment } from '../model/LinenModels';
 import { LinenStore } from '../store/LinenStore';
 import { LinenFileService, PickedBinaryFile } from '../service/LinenFileService';
 import { extractErrorMessage } from '../service/LinenNativeBridge';
@@ -28,6 +28,8 @@ export struct ComposeView {
   @Local polishing: boolean = false;
   @Local sending: boolean = false;
   @Local undoRemaining: number = 0;
+  @Local activeSuggestField: string = '';
+  @Local selectedAccountId: string = '';
 
   @Event onClose: () => void = () => {
   };
@@ -42,6 +44,16 @@ export struct ComposeView {
     this.draftId = prefill.draftId;
     this.inReplyToId = prefill.inReplyToId;
     this.replyReferences = prefill.references.slice(0);
+    if (prefill.accountId.trim().length > 0 && prefill.accountId !== 'all') {
+      this.selectedAccountId = prefill.accountId.trim();
+    } else if (this.store.activeAccountId.trim().length > 0 && this.store.activeAccountId !== 'all') {
+      this.selectedAccountId = this.store.activeAccountId.trim();
+    } else {
+      const defaultAcc = this.store.accounts.find((item: AccountItem): boolean => item.isDefault);
+      this.selectedAccountId = defaultAcc !== undefined
+        ? defaultAcc.id
+        : (this.store.accounts.length > 0 ? this.store.accounts[0].id : '');
+    }
     if (prefill.attachment !== null) {
       this.attachmentName = prefill.attachment.name;
       this.attachmentSize = prefill.attachment.sizeText;
@@ -104,32 +116,134 @@ export struct ComposeView {
     showLinenToast(this.getUIContext(), message, 1600);
   }
 
-  get defaultAccountEmail(): string {
-    const account = this.store.accounts.find((item: AccountItem): boolean => item.isDefault);
-    if (account !== undefined) {
-      return account.emailAddress;
-    }
-    return this.store.profile.primaryEmail;
+  get activeSenderEmail(): string {
+    return this.store.resolveComposeSenderEmail(this.selectedAccountId);
   }
 
   get canSend(): boolean {
     return this.recipients.length > 0 || this.recipientInput.trim().length > 0;
   }
 
-  addRecipient(): void {
-    const value = this.recipientInput.trim();
-    if (value.length === 0) {
-      return;
+  hasRecipientEmail(email: string): boolean {
+    const target: string = email.trim().toLowerCase();
+    for (let i = 0; i < this.recipients.length; i++) {
+      if (this.recipients[i].trim().toLowerCase() === target) {
+        return true;
+      }
     }
-    if (this.recipients.indexOf(value) < 0) {
+    return false;
+  }
+
+  addRecipientAddress(raw: string): boolean {
+    const value: string = raw.trim();
+    if (value.length === 0) {
+      return false;
+    }
+    if (!this.hasRecipientEmail(value)) {
       this.recipients = this.recipients.concat([value]);
     }
-    this.recipientInput = '';
+    return true;
+  }
+
+  addRecipient(): void {
+    if (this.addRecipientAddress(this.recipientInput)) {
+      this.recipientInput = '';
+    }
   }
 
   removeRecipient(address: string): void {
     this.cancelUndoOnEdit();
     this.recipients = this.recipients.filter((item: string): boolean => item !== address);
+  }
+
+  findLastSeparatorIndex(text: string): number {
+    let lastIdx: number = -1;
+    for (let i = 0; i < text.length; i++) {
+      const ch: string = text.charAt(i);
+      if (ch === ',' || ch === ';' || ch === '，' || ch === '；') {
+        lastIdx = i;
+      }
+    }
+    return lastIdx;
+  }
+
+  parseEmailTokens(raw: string): string[] {
+    const normalized: string = raw.replace(/；/g, ',').replace(/;/g, ',').replace(/，/g, ',');
+    const parts: string[] = normalized.split(',');
+    const out: string[] = [];
+    for (let i = 0; i < parts.length; i++) {
+      const item: string = parts[i].trim();
+      if (item.length > 0) {
+        out.push(item);
+      }
+    }
+    return out;
+  }
+
+  get currentSuggestQuery(): string {
+    if (this.activeSuggestField === 'to') {
+      return this.recipientInput.trim();
+    }
+    if (this.activeSuggestField === 'cc') {
+      const sepIdx: number = this.findLastSeparatorIndex(this.ccText);
+      return (sepIdx >= 0 ? this.ccText.substring(sepIdx + 1) : this.ccText).trim();
+    }
+    return '';
+  }
+
+  get currentExcludeEmails(): string[] {
+    const excluded: string[] = this.recipients.slice(0);
+    if (this.activeSuggestField === 'cc') {
+      const sepIdx: number = this.findLastSeparatorIndex(this.ccText);
+      if (sepIdx >= 0) {
+        const completedCc: string[] = this.parseEmailTokens(this.ccText.substring(0, sepIdx));
+        for (let i = 0; i < completedCc.length; i++) {
+          excluded.push(completedCc[i]);
+        }
+      }
+    } else {
+      const ccTokens: string[] = this.parseEmailTokens(this.ccText);
+      for (let i = 0; i < ccTokens.length; i++) {
+        excluded.push(ccTokens[i]);
+      }
+    }
+    return excluded;
+  }
+
+  get currentSuggestions(): ContactItem[] {
+    if (this.activeSuggestField.length === 0) {
+      return [];
+    }
+    return this.store.searchRecipientSuggestions(this.currentSuggestQuery, this.currentExcludeEmails, 6);
+  }
+
+  selectSuggestedContact(contact: ContactItem): void {
+    this.cancelUndoOnEdit();
+    if (this.activeSuggestField === 'to') {
+      this.addRecipientAddress(contact.emailAddress);
+      this.recipientInput = '';
+      this.activeSuggestField = '';
+      return;
+    }
+    if (this.activeSuggestField === 'cc') {
+      const sepIdx: number = this.findLastSeparatorIndex(this.ccText);
+      const existingTokens: string[] = sepIdx >= 0
+        ? this.parseEmailTokens(this.ccText.substring(0, sepIdx))
+        : [];
+      const targetLower: string = contact.emailAddress.trim().toLowerCase();
+      let alreadyIncluded: boolean = false;
+      for (let i = 0; i < existingTokens.length; i++) {
+        if (existingTokens[i].trim().toLowerCase() === targetLower) {
+          alreadyIncluded = true;
+          break;
+        }
+      }
+      if (!alreadyIncluded) {
+        existingTokens.push(contact.emailAddress.trim());
+      }
+      this.ccText = `${existingTokens.join(', ')}, `;
+      this.activeSuggestField = '';
+    }
   }
 
   buildCurrentAttachment(): MailAttachment | null {
@@ -187,6 +301,8 @@ export struct ComposeView {
     const replyRef: string | undefined = this.inReplyToId.length > 0 ? this.inReplyToId : undefined;
     const refs: string[] = this.replyReferences.slice(0);
 
+    const overrideAccount: string | undefined = this.selectedAccountId.length > 0 ? this.selectedAccountId : undefined;
+
     this.store.sendEmailNative(
       this.recipients,
       this.ccText,
@@ -194,7 +310,8 @@ export struct ComposeView {
       this.bodyText,
       attachment,
       replyRef,
-      refs
+      refs,
+      overrideAccount
     ).then((msg: string) => {
       this.sending = false;
       if (this.draftId.length > 0) {
@@ -283,7 +400,7 @@ export struct ComposeView {
           .fontSize(15)
           .fontWeight(FontWeight.Bold)
           .fontColor(LinenColors.onSurface)
-        Text(this.defaultAccountEmail)
+        Text(this.activeSenderEmail)
           .fontSize(10.5)
           .fontColor(LinenColors.onSurfaceVariant)
           .maxLines(1)
@@ -311,6 +428,84 @@ export struct ComposeView {
   }
 
   @Builder
+  contactSuggestionCard() {
+    Column({ space: 2 }) {
+      Row() {
+        Text(this.currentSuggestQuery.length > 0 ? '联系人联想' : '常用联系人')
+          .fontSize(11)
+          .fontWeight(FontWeight.Medium)
+          .fontColor(LinenColors.outline)
+        Blank()
+        Row({ space: 2 }) {
+          Text('收起')
+            .fontSize(11)
+            .fontColor(LinenColors.onSurfaceVariant)
+          LinenIcon({ iconName: 'chevronUp', iconSize: 12, iconColor: LinenColors.onSurfaceVariant })
+        }
+        .padding({ left: 8, right: 4, top: 3, bottom: 3 })
+        .onClick(() => {
+          this.activeSuggestField = '';
+        })
+      }
+      .width('100%')
+      .padding({ left: 10, right: 6, top: 6, bottom: 4 })
+
+      Scroll() {
+        Column({ space: 2 }) {
+          ForEach(this.currentSuggestions, (item: ContactItem, idx: number) => {
+            Row({ space: 10 }) {
+              LinenAvatar({
+                avatarLabel: item.initials.length > 0 ? item.initials : item.name,
+                avatarSize: 32,
+                paletteIndex: idx
+              })
+              Column({ space: 2 }) {
+                Row({ space: 4 }) {
+                  Text(item.name)
+                    .fontSize(13)
+                    .fontWeight(FontWeight.Medium)
+                    .fontColor(LinenColors.onSurface)
+                    .maxLines(1)
+                    .textOverflow({ overflow: TextOverflow.Ellipsis })
+                    .constraintSize({ maxWidth: '82%' })
+                  if (item.starred) {
+                    LinenIcon({ iconName: 'starFilled', iconSize: 11, iconColor: LinenColors.primary })
+                  }
+                }
+                .width('100%')
+
+                Text(item.emailAddress)
+                  .fontSize(11.5)
+                  .fontColor(LinenColors.onSurfaceVariant)
+                  .maxLines(1)
+                  .textOverflow({ overflow: TextOverflow.Ellipsis })
+                  .width('100%')
+              }
+              .alignItems(HorizontalAlign.Start)
+              .layoutWeight(1)
+            }
+            .width('100%')
+            .padding({ left: 10, right: 10, top: 7, bottom: 7 })
+            .borderRadius(10)
+            .backgroundColor(LinenColors.surfaceLowest)
+            .onClick(() => this.selectSuggestedContact(item))
+          }, (item: ContactItem): string => item.emailAddress)
+        }
+        .width('100%')
+        .padding({ left: 6, right: 6, bottom: 6 })
+      }
+      .scrollable(ScrollDirection.Vertical)
+      .scrollBar(BarState.Off)
+      .constraintSize({ maxHeight: 200 })
+      .width('100%')
+    }
+    .width('100%')
+    .borderRadius(14)
+    .backgroundColor(LinenColors.surfaceLow)
+    .border({ width: 0.5, color: LinenColors.outlineVariant })
+  }
+
+  @Builder
   recipientBlock() {
     Column({ space: 8 }) {
       Row({ space: 6 }) {
@@ -334,22 +529,42 @@ export struct ComposeView {
             .onClick(() => this.removeRecipient(address))
           }, (address: string): string => address)
 
-          TextInput({ text: this.recipientInput, placeholder: this.recipients.length > 0 ? '添加收件人' : '输入邮箱地址' })
+          TextInput({ text: this.recipientInput, placeholder: this.recipients.length > 0 ? '添加收件人' : '输入姓名、拼音首字母或邮箱' })
             .fontSize(13)
             .fontColor(LinenColors.onSurface)
             .placeholderColor(LinenColors.outline)
             .backgroundColor(Color.Transparent)
             .padding(0)
             .height(28)
-            .width(150)
+            .flexGrow(1)
+            .constraintSize({ minWidth: 110 })
+            .onFocus(() => {
+              this.activeSuggestField = 'to';
+            })
+            .onClick(() => {
+              this.activeSuggestField = 'to';
+            })
             .onChange((value: string) => {
               if (this.recipientInput !== value) {
                 this.cancelUndoOnEdit();
+              }
+              this.activeSuggestField = 'to';
+              if (value.length > 0) {
+                const lastChar: string = value.charAt(value.length - 1);
+                if (lastChar === ',' || lastChar === ';' || lastChar === '，' || lastChar === '；') {
+                  const candidate: string = value.substring(0, value.length - 1).trim();
+                  if (candidate.length > 0 && candidate.indexOf('@') > 0) {
+                    this.addRecipientAddress(candidate);
+                    this.recipientInput = '';
+                    return;
+                  }
+                }
               }
               this.recipientInput = value;
             })
             .onSubmit((_enterKey: EnterKeyType) => {
               this.addRecipient();
+              this.activeSuggestField = '';
             })
         }
         .layoutWeight(1)
@@ -363,7 +578,7 @@ export struct ComposeView {
             .fontSize(12)
             .fontColor(LinenColors.outline)
             .width(38)
-          TextInput({ text: this.ccText, placeholder: '抄送邮箱地址' })
+          TextInput({ text: this.ccText, placeholder: '抄送邮箱或搜索联系人' })
             .fontSize(13)
             .fontColor(LinenColors.onSurface)
             .placeholderColor(LinenColors.outline)
@@ -371,14 +586,25 @@ export struct ComposeView {
             .padding(0)
             .height(28)
             .layoutWeight(1)
+            .onFocus(() => {
+              this.activeSuggestField = 'cc';
+            })
+            .onClick(() => {
+              this.activeSuggestField = 'cc';
+            })
             .onChange((value: string) => {
               if (this.ccText !== value) {
                 this.cancelUndoOnEdit();
               }
               this.ccText = value;
+              this.activeSuggestField = 'cc';
             })
         }
         .width('100%')
+      }
+
+      if (this.activeSuggestField.length > 0 && this.currentSuggestions.length > 0) {
+        this.contactSuggestionCard()
       }
 
       Row({ space: 6 }) {
@@ -395,6 +621,9 @@ export struct ComposeView {
           .padding(0)
           .height(32)
           .layoutWeight(1)
+          .onFocus(() => {
+            this.activeSuggestField = '';
+          })
           .onChange((value: string) => {
             if (this.subjectText !== value) {
               this.cancelUndoOnEdit();
@@ -468,6 +697,9 @@ export struct ComposeView {
             .backgroundColor(Color.Transparent)
             .padding({ left: 12, right: 12, top: 12, bottom: 12 })
             .layoutWeight(1)
+            .onFocus(() => {
+              this.activeSuggestField = '';
+            })
             .onChange((value: string) => {
               if (this.bodyText !== value) {
                 this.cancelUndoOnEdit();

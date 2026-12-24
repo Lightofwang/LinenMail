@@ -1180,7 +1180,7 @@ export const ComposeView: React.FC<ComposeViewProps> = ({
       onDragOver={handleHtmlDragOver}
       onDragLeave={handleHtmlDragLeave}
       onDrop={handleHtmlDrop}
-      className="relative h-full w-full overflow-hidden bg-light-surface flex flex-col px-3 pt-[calc(0.625rem+env(safe-area-inset-top,0px))] pb-[calc(0.625rem+env(safe-area-inset-bottom,0px))] sm:px-6 sm:py-4 gap-2.5 sm:gap-4"
+      className="relative h-full w-full overflow-hidden bg-light-surface-container-lowest sm:bg-light-surface flex flex-col px-0 pt-[env(safe-area-inset-top,0px)] pb-[env(safe-area-inset-bottom,0px)] sm:px-6 sm:py-4 gap-0 sm:gap-4"
     >
       {/* Full-View External File Drag-and-Drop Overlay */}
       {isDraggingFiles && (
@@ -1201,12 +1201,12 @@ export const ComposeView: React.FC<ComposeViewProps> = ({
         </div>
       )}
       {/* Contextual Task Flow Header */}
-      <header className="shrink-0 w-full bg-light-surface-container-lowest rounded-xl px-3 sm:px-6 py-2 sm:py-3 shadow-[0_8px_28px_-6px_rgba(35,25,20,0.06)] flex items-center justify-between gap-2 sm:gap-4 z-20">
+      <header className="shrink-0 w-full h-12 sm:h-auto bg-light-surface-container-lowest rounded-none sm:rounded-xl px-2.5 sm:px-6 py-1.5 sm:py-3 border-b border-light-outline-variant/25 sm:border-b-0 shadow-none sm:shadow-[0_8px_28px_-6px_rgba(35,25,20,0.06)] flex items-center justify-between gap-2 sm:gap-4 z-20">
         <div className="flex items-center gap-2 sm:gap-gutter-md min-w-0">
           <button
             type="button"
             onClick={onBackToInbox}
-            className="inline-flex items-center gap-gutter-xs min-h-[40px] px-3 sm:px-gutter-md py-gutter-xs rounded-full bg-light-surface-container-low text-light-on-surface hover:bg-light-surface-container font-label text-label-md transition-colors duration-state-change focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-light-primary shrink-0 whitespace-nowrap cursor-pointer"
+            className="linen-touch-compact inline-flex items-center gap-gutter-xs min-h-[36px] sm:min-h-[40px] px-2.5 sm:px-gutter-md py-1 sm:py-gutter-xs rounded-full bg-transparent sm:bg-light-surface-container-low text-light-on-surface hover:bg-light-surface-container font-label text-label-md transition-colors duration-state-change focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-light-primary shrink-0 whitespace-nowrap cursor-pointer"
           >
             <span className="material-symbols-outlined text-title-md" aria-hidden="true">
               arrow_back
@@ -1215,11 +1215,11 @@ export const ComposeView: React.FC<ComposeViewProps> = ({
             <span className="sm:hidden">返回</span>
           </button>
 
-          <span className="h-5 w-px bg-light-outline-variant/50 shrink-0" aria-hidden="true" />
+          <span className="h-4 sm:h-5 w-px bg-light-outline-variant/45 shrink-0" aria-hidden="true" />
 
-          <div className="flex items-center gap-gutter-sm min-w-0">
+          <div className="flex items-center gap-1.5 sm:gap-gutter-sm min-w-0">
             <span className="w-2 h-2 rounded-full bg-light-secondary shrink-0" aria-hidden="true" />
-            <span className="font-label text-label-md text-light-on-surface-variant truncate">
+            <span className="font-label text-[12.5px] sm:text-label-md text-light-on-surface-variant truncate">
               {saveStatus}
             </span>
           </div>
@@ -1232,7 +1232,7 @@ export const ComposeView: React.FC<ComposeViewProps> = ({
             onClick={handleDiscard}
             aria-label="丢弃草稿"
             title="丢弃草稿"
-            className="inline-flex items-center justify-center w-9 h-9 rounded-full text-light-on-surface-variant transition-colors duration-state-change hover:bg-light-error-container hover:text-light-on-error-container focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-light-primary cursor-pointer disabled:opacity-50"
+            className="linen-touch-compact inline-flex items-center justify-center w-9 h-9 rounded-full text-light-on-surface-variant transition-colors duration-state-change hover:bg-light-error-container hover:text-light-on-error-container focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-light-primary cursor-pointer disabled:opacity-50"
           >
             <span className="material-symbols-outlined text-title-lg" aria-hidden="true">
               delete_outline
@@ -1242,7 +1242,7 @@ export const ComposeView: React.FC<ComposeViewProps> = ({
       </header>
 
       {/* Focused Single-Column Stationery Sheet */}
-      <main className="w-full max-w-5xl mx-auto flex-1 min-h-0 flex flex-col gap-3 overflow-hidden">
+      <main className="w-full max-w-5xl mx-auto flex-1 min-h-0 flex flex-col gap-0 sm:gap-3 overflow-hidden">
         {/* Error Banner */}
         {sendError && (
           <div className="shrink-0 flex items-center justify-between gap-gutter-md px-gutter-lg py-gutter-md rounded-xl bg-light-error-container text-light-on-error-container">
@@ -1309,12 +1309,14 @@ export const ComposeView: React.FC<ComposeViewProps> = ({
 
         <section
           aria-label="邮件撰写纸面"
-          className="bg-light-surface-container-lowest rounded-xl px-3.5 py-3.5 sm:px-7 sm:py-5 shadow-[0_12px_36px_-8px_rgba(35,25,20,0.07)] flex flex-col gap-2.5 sm:gap-4 flex-1 min-h-0 overflow-hidden"
+          className="bg-light-surface-container-lowest rounded-none sm:rounded-xl px-3.5 py-2.5 sm:px-7 sm:py-5 shadow-none sm:shadow-[0_12px_36px_-8px_rgba(35,25,20,0.07)] flex flex-col gap-2.5 sm:gap-4 flex-1 min-h-0 overflow-hidden"
         >
+          {/* Unified scrollable flow on mobile (< sm) to prevent clipping signature; desktop keeps independent body scroll */}
+          <div className="flex-1 min-h-0 overflow-y-auto sm:overflow-hidden flex flex-col gap-2.5 sm:gap-4 linen-scroll">
           {/* Envelope Metadata: To, Cc/Bcc, From */}
           <div className="shrink-0 flex flex-col gap-1.5 relative z-30">
             {/* To Row */}
-            <div className="flex items-center justify-between gap-2 sm:gap-gutter-md py-0.5 min-h-[36px]">
+            <div className="relative flex items-center justify-between gap-2 sm:gap-gutter-md py-0.5 min-h-[36px]">
               <div className="flex items-center gap-2 sm:gap-gutter-sm flex-1 min-w-0">
                 <span className="font-label text-label-md text-light-on-surface-variant w-11 sm:w-12 shrink-0">
                   收件人
@@ -1330,21 +1332,23 @@ export const ComposeView: React.FC<ComposeViewProps> = ({
                   contacts={contacts}
                   ariaLabel="添加收件人邮箱"
                   placeholder="输入姓名、拼音或邮箱..."
+                  fullWidthDropdown={true}
                 />
               </div>
 
               <button
                 type="button"
                 onClick={() => setShowCc((s) => !s)}
-                className="linen-touch-compact inline-flex items-center min-h-[32px] font-label text-label-md text-light-on-surface-variant hover:text-light-on-surface px-2 sm:px-gutter-sm py-1 rounded-full hover:bg-light-surface-container-low transition-colors duration-state-change shrink-0 whitespace-nowrap cursor-pointer"
+                className="linen-touch-compact inline-flex items-center min-h-[30px] sm:min-h-[32px] font-label text-label-md text-light-on-surface-variant hover:text-light-on-surface px-2 sm:px-gutter-sm py-1 rounded-full hover:bg-light-surface-container-low transition-colors duration-state-change shrink-0 whitespace-nowrap cursor-pointer"
               >
-                抄送 / 密送
+                <span className="sm:hidden">抄送</span>
+                <span className="hidden sm:inline">抄送 / 密送</span>
               </button>
             </div>
 
             {/* Optional Cc Row */}
             {showCc && (
-              <div className="flex items-center gap-2 sm:gap-gutter-sm py-0.5 min-h-[36px]">
+              <div className="relative flex items-center gap-2 sm:gap-gutter-sm py-0.5 min-h-[36px]">
                 <span className="font-label text-label-md text-light-on-surface-variant w-11 sm:w-12 shrink-0">
                   抄送
                 </span>
@@ -1359,6 +1363,7 @@ export const ComposeView: React.FC<ComposeViewProps> = ({
                   contacts={contacts}
                   ariaLabel="抄送邮箱"
                   placeholder="输入姓名、拼音或邮箱..."
+                  fullWidthDropdown={true}
                 />
               </div>
             )}
@@ -1377,7 +1382,7 @@ export const ComposeView: React.FC<ComposeViewProps> = ({
                   aria-label="选择发件邮箱"
                   value={selectedSenderAccountId}
                   onChange={(e) => setSelectedSenderAccountId(e.target.value)}
-                  className="linen-touch-compact min-h-[34px] min-w-0 flex-1 sm:flex-none max-w-full truncate bg-light-surface-container-low hover:bg-light-surface-container rounded-lg px-2.5 py-1 font-body text-body-md text-light-on-surface border-0 focus:ring-1 focus:ring-light-primary focus:outline-none cursor-pointer"
+                  className="linen-touch-compact h-8 sm:h-auto sm:min-h-[34px] min-w-0 flex-1 sm:flex-none max-w-full truncate bg-light-surface-container-low hover:bg-light-surface-container rounded-lg px-2.5 py-0.5 sm:py-1 font-body text-body-md text-light-on-surface border-0 focus:ring-1 focus:ring-light-primary focus:outline-none cursor-pointer"
                 >
                   {accounts.map((acc) => (
                     <option key={acc.id} value={acc.id}>
@@ -1410,22 +1415,185 @@ export const ComposeView: React.FC<ComposeViewProps> = ({
                 setSaveStatus('草稿已自动保存 · 刚刚');
               }}
               placeholder="填写邮件主题..."
-              className="w-full bg-transparent border-0 p-0 font-headline text-title-lg sm:text-headline-lg text-light-on-surface placeholder:text-light-on-surface-variant focus:ring-0 focus:outline-none"
+              className="w-full bg-transparent border-0 p-0 font-title font-semibold sm:font-headline sm:font-normal text-[17px] sm:text-headline-lg text-light-on-surface placeholder:text-light-on-surface-variant focus:ring-0 focus:outline-none"
             />
           </div>
 
           {/* Minimalist Inline Formatting Strip */}
           <div className="shrink-0 flex flex-col gap-2">
-            <div className="flex flex-col sm:flex-row sm:flex-wrap sm:items-center sm:justify-between gap-2 bg-light-surface-container-low rounded-2xl sm:rounded-full px-2.5 py-2 sm:px-3 sm:py-1.5">
-              <div className="flex items-center justify-between sm:justify-start gap-1 sm:gap-gutter-xs min-w-0">
-                <div className="flex items-center gap-0.5 sm:gap-gutter-xs overflow-x-auto linen-scroll-x min-w-0">
+            <input
+              ref={imageInputRef}
+              type="file"
+              accept="image/*"
+              multiple
+              className="hidden"
+              onChange={handleInlineImagePick}
+            />
+            <input
+              ref={fileInputRef}
+              type="file"
+              multiple
+              className="hidden"
+              onChange={handleFilePick}
+            />
+
+            {/* Mobile Single-Row Compact Toolbar (< sm, 40px) */}
+            <div className="flex sm:hidden items-center gap-1 overflow-x-auto linen-scroll-x bg-light-surface-container-low/80 rounded-xl px-2 py-1 min-h-[40px]">
+              <button
+                type="button"
+                onClick={handleAddAttachmentClick}
+                className="linen-touch-compact inline-flex items-center gap-1 h-8 px-2.5 rounded-full bg-light-surface-container-lowest text-light-on-surface ring-1 ring-light-outline-variant/35 font-label text-[12px] cursor-pointer whitespace-nowrap shrink-0"
+              >
+                <span className="material-symbols-outlined text-[16px] text-light-primary" aria-hidden="true">
+                  attach_file
+                </span>
+                <span>附件</span>
+                {attachments.length > 0 && (
+                  <span className="font-mono text-[11px] tabular-nums text-light-primary">
+                    {attachments.length}
+                  </span>
+                )}
+              </button>
+
+              <button
+                type="button"
+                aria-label="插入图片"
+                onMouseDown={(e) => {
+                  e.preventDefault();
+                  captureSelectionIfInsideEditor();
+                }}
+                onClick={() => imageInputRef.current?.click()}
+                className="linen-touch-compact inline-flex items-center gap-1 h-8 px-2.5 rounded-full bg-light-surface-container-lowest text-light-on-surface ring-1 ring-light-outline-variant/35 font-label text-[12px] cursor-pointer whitespace-nowrap shrink-0"
+              >
+                <span className="material-symbols-outlined text-[16px] text-light-on-surface-variant" aria-hidden="true">
+                  image
+                </span>
+                <span>插图</span>
+              </button>
+
+              <button
+                type="button"
+                onClick={handlePolish}
+                disabled={polishing}
+                className="linen-touch-compact inline-flex items-center gap-1 h-8 px-2.5 rounded-full bg-light-secondary-container text-light-on-secondary-container font-label text-[12px] cursor-pointer whitespace-nowrap shrink-0 disabled:opacity-60"
+              >
+                <span className="material-symbols-outlined text-[16px]" aria-hidden="true">
+                  auto_awesome
+                </span>
+                <span>{polishing ? '美化中...' : '美化'}</span>
+              </button>
+
+              {originalDraftBeforePolish !== null && (
+                <button
+                  type="button"
+                  onClick={handleUndoPolish}
+                  className="linen-touch-compact h-8 px-2 rounded-full text-light-on-surface-variant hover:bg-light-surface-container font-label text-[12px] cursor-pointer whitespace-nowrap shrink-0"
+                >
+                  还原
+                </button>
+              )}
+
+              {selectedImageCid && (
+                <button
+                  type="button"
+                  onClick={() => removeInlineImageByCid(selectedImageCid)}
+                  className="linen-touch-compact inline-flex items-center gap-0.5 h-8 px-2 rounded-full bg-light-error-container text-light-on-error-container font-label text-[11.5px] cursor-pointer whitespace-nowrap shrink-0"
+                >
+                  <span className="material-symbols-outlined text-[14px]" aria-hidden="true">
+                    delete_outline
+                  </span>
+                  <span>删图</span>
+                </button>
+              )}
+
+              <span className="h-4 w-px bg-light-outline-variant/50 mx-0.5 shrink-0" aria-hidden="true" />
+
+              <button
+                type="button"
+                aria-label="加粗"
+                onMouseDown={(e) => e.preventDefault()}
+                onClick={() => handleFormat('bold')}
+                className="linen-touch-compact w-8 h-8 rounded-full inline-flex items-center justify-center text-light-on-surface-variant hover:bg-light-surface-container cursor-pointer shrink-0"
+              >
+                <span className="material-symbols-outlined text-[18px]" aria-hidden="true">
+                  format_bold
+                </span>
+              </button>
+              <button
+                type="button"
+                aria-label="斜体"
+                onMouseDown={(e) => e.preventDefault()}
+                onClick={() => handleFormat('italic')}
+                className="linen-touch-compact w-8 h-8 rounded-full inline-flex items-center justify-center text-light-on-surface-variant hover:bg-light-surface-container cursor-pointer shrink-0"
+              >
+                <span className="material-symbols-outlined text-[18px]" aria-hidden="true">
+                  format_italic
+                </span>
+              </button>
+              <button
+                type="button"
+                aria-label="项目列表"
+                onMouseDown={(e) => e.preventDefault()}
+                onClick={() => handleFormat('list')}
+                className="linen-touch-compact w-8 h-8 rounded-full inline-flex items-center justify-center text-light-on-surface-variant hover:bg-light-surface-container cursor-pointer shrink-0"
+              >
+                <span className="material-symbols-outlined text-[18px]" aria-hidden="true">
+                  format_list_bulleted
+                </span>
+              </button>
+              <button
+                type="button"
+                aria-label="引用块"
+                onMouseDown={(e) => e.preventDefault()}
+                onClick={() => handleFormat('quote')}
+                className="linen-touch-compact w-8 h-8 rounded-full inline-flex items-center justify-center text-light-on-surface-variant hover:bg-light-surface-container cursor-pointer shrink-0"
+              >
+                <span className="material-symbols-outlined text-[18px]" aria-hidden="true">
+                  format_quote
+                </span>
+              </button>
+              <button
+                type="button"
+                aria-label="插入链接"
+                onMouseDown={(e) => e.preventDefault()}
+                onClick={() => handleFormat('link')}
+                className={`linen-touch-compact w-8 h-8 rounded-full inline-flex items-center justify-center cursor-pointer shrink-0 ${
+                  linkBarOpen
+                    ? 'bg-light-primary/15 text-light-primary'
+                    : 'text-light-on-surface-variant hover:bg-light-surface-container'
+                }`}
+              >
+                <span className="material-symbols-outlined text-[18px]" aria-hidden="true">
+                  link
+                </span>
+              </button>
+              <button
+                type="button"
+                aria-label="清除格式"
+                onMouseDown={(e) => e.preventDefault()}
+                onClick={() => handleFormat('clear')}
+                className="linen-touch-compact w-8 h-8 rounded-full inline-flex items-center justify-center text-light-on-surface-variant hover:bg-light-surface-container cursor-pointer shrink-0"
+              >
+                <span className="material-symbols-outlined text-[18px]" aria-hidden="true">
+                  format_clear
+                </span>
+              </button>
+              <span className="font-mono text-[11px] text-light-on-surface-variant tabular-nums px-1.5 shrink-0 whitespace-nowrap">
+                {charCount} 字
+              </span>
+            </div>
+
+            {/* Desktop Full Formatting Toolbar (>= sm) */}
+            <div className="hidden sm:flex flex-wrap items-center justify-between gap-2 bg-light-surface-container-low rounded-full px-3 py-1.5">
+              <div className="flex items-center justify-start gap-gutter-xs min-w-0">
+                <div className="flex items-center gap-gutter-xs overflow-x-auto linen-scroll-x min-w-0">
                   <button
                     type="button"
                     aria-label="加粗"
                     title="加粗 (Ctrl+B)"
                     onMouseDown={(e) => e.preventDefault()}
                     onClick={() => handleFormat('bold')}
-                    className="linen-touch-compact w-9 h-9 sm:w-8 sm:h-8 rounded-full inline-flex items-center justify-center text-light-on-surface-variant hover:bg-light-surface-container hover:text-light-on-surface transition-colors duration-state-change cursor-pointer shrink-0"
+                    className="linen-touch-compact w-8 h-8 rounded-full inline-flex items-center justify-center text-light-on-surface-variant hover:bg-light-surface-container hover:text-light-on-surface transition-colors duration-state-change cursor-pointer shrink-0"
                   >
                     <span className="material-symbols-outlined text-title-md" aria-hidden="true">
                       format_bold
@@ -1437,7 +1605,7 @@ export const ComposeView: React.FC<ComposeViewProps> = ({
                     title="斜体 (Ctrl+I)"
                     onMouseDown={(e) => e.preventDefault()}
                     onClick={() => handleFormat('italic')}
-                    className="linen-touch-compact w-9 h-9 sm:w-8 sm:h-8 rounded-full inline-flex items-center justify-center text-light-on-surface-variant hover:bg-light-surface-container hover:text-light-on-surface transition-colors duration-state-change cursor-pointer shrink-0"
+                    className="linen-touch-compact w-8 h-8 rounded-full inline-flex items-center justify-center text-light-on-surface-variant hover:bg-light-surface-container hover:text-light-on-surface transition-colors duration-state-change cursor-pointer shrink-0"
                   >
                     <span className="material-symbols-outlined text-title-md" aria-hidden="true">
                       format_italic
@@ -1449,7 +1617,7 @@ export const ComposeView: React.FC<ComposeViewProps> = ({
                     title="项目列表"
                     onMouseDown={(e) => e.preventDefault()}
                     onClick={() => handleFormat('list')}
-                    className="linen-touch-compact w-9 h-9 sm:w-8 sm:h-8 rounded-full inline-flex items-center justify-center text-light-on-surface-variant hover:bg-light-surface-container hover:text-light-on-surface transition-colors duration-state-change cursor-pointer shrink-0"
+                    className="linen-touch-compact w-8 h-8 rounded-full inline-flex items-center justify-center text-light-on-surface-variant hover:bg-light-surface-container hover:text-light-on-surface transition-colors duration-state-change cursor-pointer shrink-0"
                   >
                     <span className="material-symbols-outlined text-title-md" aria-hidden="true">
                       format_list_bulleted
@@ -1461,20 +1629,20 @@ export const ComposeView: React.FC<ComposeViewProps> = ({
                     title="引用块"
                     onMouseDown={(e) => e.preventDefault()}
                     onClick={() => handleFormat('quote')}
-                    className="linen-touch-compact w-9 h-9 sm:w-8 sm:h-8 rounded-full inline-flex items-center justify-center text-light-on-surface-variant hover:bg-light-surface-container hover:text-light-on-surface transition-colors duration-state-change cursor-pointer shrink-0"
+                    className="linen-touch-compact w-8 h-8 rounded-full inline-flex items-center justify-center text-light-on-surface-variant hover:bg-light-surface-container hover:text-light-on-surface transition-colors duration-state-change cursor-pointer shrink-0"
                   >
                     <span className="material-symbols-outlined text-title-md" aria-hidden="true">
                       format_quote
                     </span>
                   </button>
-                  <span className="h-4 w-px bg-light-outline-variant/50 mx-0.5 sm:mx-gutter-xs shrink-0" aria-hidden="true" />
+                  <span className="h-4 w-px bg-light-outline-variant/50 mx-gutter-xs shrink-0" aria-hidden="true" />
                   <button
                     type="button"
                     aria-label="插入链接"
                     title="插入链接"
                     onMouseDown={(e) => e.preventDefault()}
                     onClick={() => handleFormat('link')}
-                    className={`linen-touch-compact w-9 h-9 sm:w-8 sm:h-8 rounded-full inline-flex items-center justify-center transition-colors duration-state-change cursor-pointer shrink-0 ${
+                    className={`linen-touch-compact w-8 h-8 rounded-full inline-flex items-center justify-center transition-colors duration-state-change cursor-pointer shrink-0 ${
                       linkBarOpen
                         ? 'bg-light-primary/15 text-light-primary'
                         : 'text-light-on-surface-variant hover:bg-light-surface-container hover:text-light-on-surface'
@@ -1493,7 +1661,7 @@ export const ComposeView: React.FC<ComposeViewProps> = ({
                       captureSelectionIfInsideEditor();
                     }}
                     onClick={() => imageInputRef.current?.click()}
-                    className="linen-touch-compact w-9 h-9 sm:w-8 sm:h-8 rounded-full inline-flex items-center justify-center text-light-on-surface-variant hover:bg-light-surface-container hover:text-light-on-surface transition-colors duration-state-change cursor-pointer shrink-0"
+                    className="linen-touch-compact w-8 h-8 rounded-full inline-flex items-center justify-center text-light-on-surface-variant hover:bg-light-surface-container hover:text-light-on-surface transition-colors duration-state-change cursor-pointer shrink-0"
                   >
                     <span className="material-symbols-outlined text-title-md" aria-hidden="true">
                       image
@@ -1505,7 +1673,7 @@ export const ComposeView: React.FC<ComposeViewProps> = ({
                     title="清除格式"
                     onMouseDown={(e) => e.preventDefault()}
                     onClick={() => handleFormat('clear')}
-                    className="linen-touch-compact w-9 h-9 sm:w-8 sm:h-8 rounded-full inline-flex items-center justify-center text-light-on-surface-variant hover:bg-light-surface-container hover:text-light-on-surface transition-colors duration-state-change cursor-pointer shrink-0"
+                    className="linen-touch-compact w-8 h-8 rounded-full inline-flex items-center justify-center text-light-on-surface-variant hover:bg-light-surface-container hover:text-light-on-surface transition-colors duration-state-change cursor-pointer shrink-0"
                   >
                     <span className="material-symbols-outlined text-title-md" aria-hidden="true">
                       format_clear
@@ -1513,29 +1681,10 @@ export const ComposeView: React.FC<ComposeViewProps> = ({
                   </button>
                 </div>
 
-                <span className="sm:hidden font-mono text-mono-sm text-light-on-surface-variant tabular-nums px-1.5 shrink-0 whitespace-nowrap">
-                  {charCount} 字
-                </span>
-
-                <input
-                  ref={imageInputRef}
-                  type="file"
-                  accept="image/*"
-                  multiple
-                  className="hidden"
-                  onChange={handleInlineImagePick}
-                />
-                <input
-                  ref={fileInputRef}
-                  type="file"
-                  multiple
-                  className="hidden"
-                  onChange={handleFilePick}
-                />
                 <button
                   type="button"
                   onClick={handleAddAttachmentClick}
-                  className="hidden sm:inline-flex items-center gap-gutter-xs px-gutter-md py-gutter-xs rounded-full bg-light-surface-container-lowest text-light-on-surface ring-1 ring-light-outline-variant/40 hover:bg-light-surface-container font-label text-label-md transition-colors duration-state-change cursor-pointer whitespace-nowrap shrink-0"
+                  className="inline-flex items-center gap-gutter-xs px-gutter-md py-gutter-xs rounded-full bg-light-surface-container-lowest text-light-on-surface ring-1 ring-light-outline-variant/40 hover:bg-light-surface-container font-label text-label-md transition-colors duration-state-change cursor-pointer whitespace-nowrap shrink-0"
                 >
                   <span className="material-symbols-outlined text-title-md text-light-primary" aria-hidden="true">
                     attach_file
@@ -1549,27 +1698,12 @@ export const ComposeView: React.FC<ComposeViewProps> = ({
                 </button>
               </div>
 
-              <div className="flex flex-wrap items-center gap-2 sm:gap-gutter-sm">
-                <button
-                  type="button"
-                  onClick={handleAddAttachmentClick}
-                  className="linen-touch-compact sm:hidden inline-flex items-center gap-1 min-h-[36px] px-3 py-1.5 rounded-full bg-light-surface-container-lowest text-light-on-surface ring-1 ring-light-outline-variant/40 hover:bg-light-surface-container font-label text-label-md transition-colors duration-state-change cursor-pointer whitespace-nowrap shrink-0"
-                >
-                  <span className="material-symbols-outlined text-title-md text-light-primary" aria-hidden="true">
-                    attach_file
-                  </span>
-                  <span>添加附件</span>
-                  {attachments.length > 0 && (
-                    <span className="font-mono text-mono-sm tabular-nums text-light-primary">
-                      {attachments.length}
-                    </span>
-                  )}
-                </button>
+              <div className="flex flex-wrap items-center gap-gutter-sm">
                 {selectedImageCid && (
                   <button
                     type="button"
                     onClick={() => removeInlineImageByCid(selectedImageCid)}
-                    className="linen-touch-compact inline-flex items-center gap-1 min-h-[34px] sm:min-h-0 px-2.5 py-1 rounded-full bg-light-error-container text-light-on-error-container hover:opacity-90 font-label text-label-sm transition-opacity cursor-pointer whitespace-nowrap shrink-0"
+                    className="linen-touch-compact inline-flex items-center gap-1 px-2.5 py-1 rounded-full bg-light-error-container text-light-on-error-container hover:opacity-90 font-label text-label-sm transition-opacity cursor-pointer whitespace-nowrap shrink-0"
                   >
                     <span className="material-symbols-outlined text-[15px]" aria-hidden="true">
                       delete_outline
@@ -1578,7 +1712,7 @@ export const ComposeView: React.FC<ComposeViewProps> = ({
                   </button>
                 )}
                 {polishModel && (
-                  <span className="font-label text-label-sm text-light-secondary truncate max-w-[140px] sm:max-w-none">
+                  <span className="font-label text-label-sm text-light-secondary">
                     已润色 · {polishModel}
                   </span>
                 )}
@@ -1586,7 +1720,7 @@ export const ComposeView: React.FC<ComposeViewProps> = ({
                   <button
                     type="button"
                     onClick={handleUndoPolish}
-                    className="linen-touch-compact min-h-[34px] px-2.5 sm:px-gutter-sm py-1 sm:py-gutter-xs rounded-full text-light-on-surface-variant hover:bg-light-surface-container font-label text-label-sm transition-colors duration-state-change cursor-pointer whitespace-nowrap shrink-0"
+                    className="linen-touch-compact px-gutter-sm py-gutter-xs rounded-full text-light-on-surface-variant hover:bg-light-surface-container font-label text-label-sm transition-colors duration-state-change cursor-pointer whitespace-nowrap shrink-0"
                   >
                     还原原文
                   </button>
@@ -1595,14 +1729,14 @@ export const ComposeView: React.FC<ComposeViewProps> = ({
                   type="button"
                   onClick={handlePolish}
                   disabled={polishing}
-                  className="linen-touch-compact inline-flex items-center gap-1 sm:gap-gutter-xs min-h-[36px] sm:min-h-0 px-3 sm:px-gutter-md py-1.5 sm:py-gutter-xs rounded-full bg-light-secondary-container text-light-on-secondary-container hover:opacity-90 font-label text-label-md transition-opacity duration-state-change cursor-pointer whitespace-nowrap shrink-0"
+                  className="linen-touch-compact inline-flex items-center gap-gutter-xs px-gutter-md py-gutter-xs rounded-full bg-light-secondary-container text-light-on-secondary-container hover:opacity-90 font-label text-label-md transition-opacity duration-state-change cursor-pointer whitespace-nowrap shrink-0"
                 >
                   <span className="material-symbols-outlined text-title-md" aria-hidden="true">
                     auto_awesome
                   </span>
                   <span>{polishing ? '正在美化...' : 'AI 一键美化'}</span>
                 </button>
-                <span className="hidden sm:inline font-mono text-mono-sm text-light-on-surface-variant tabular-nums px-gutter-sm whitespace-nowrap">
+                <span className="font-mono text-mono-sm text-light-on-surface-variant tabular-nums px-gutter-sm whitespace-nowrap">
                   {charCount} 字
                   {activeInlineCount > 0 ? ` · ${activeInlineCount} 图` : ''}
                 </span>
@@ -1675,15 +1809,15 @@ export const ComposeView: React.FC<ComposeViewProps> = ({
           </div>
 
           {/* Spacious Writing Canvas + Separated Stationery Signature Block */}
-          <div className="flex-1 min-h-0 flex flex-col gap-3 overflow-hidden">
-            <div className="relative flex-1 min-h-[140px] flex flex-col overflow-hidden">
+          <div className="shrink-0 sm:shrink sm:flex-1 sm:min-h-0 flex flex-col gap-3 sm:overflow-hidden">
+            <div className="relative min-h-[150px] sm:flex-1 sm:min-h-[140px] flex flex-col sm:overflow-hidden">
               {isEditorEmpty && (
                 <div
                   aria-hidden="true"
                   className="pointer-events-none select-none absolute inset-x-0 top-0 font-body text-body-lg text-light-on-surface-variant/75 leading-relaxed"
                 >
                   {isMobileNative
-                    ? '从这里开始书写，可点击上方图片图标插入相册照片…'
+                    ? '从这里开始书写，可点击上方插图按钮插入相册照片…'
                     : '从这里开始书写，支持 Ctrl+V 直接粘贴截图…'}
                 </div>
               )}
@@ -1700,31 +1834,31 @@ export const ComposeView: React.FC<ComposeViewProps> = ({
                 onKeyDown={handleEditorKeyDown}
                 onClick={handleEditorClick}
                 onBlur={captureSelectionIfInsideEditor}
-                className="linen-compose-editor w-full min-h-[140px] flex-1 overflow-y-auto linen-scroll pr-2 bg-transparent border-0 p-0 font-body text-body-lg text-light-on-surface focus:outline-none leading-relaxed break-words"
+                className="linen-compose-editor w-full min-h-[150px] sm:min-h-[140px] sm:flex-1 sm:overflow-y-auto linen-scroll pr-2 bg-transparent border-0 p-0 font-body text-body-lg text-light-on-surface focus:outline-none leading-relaxed break-words"
               />
             </div>
 
-            {/* Visually Separated Signature Zone */}
-            <div className="shrink-0 pt-2.5 border-t border-dashed border-light-outline-variant/65">
+            {/* Visually Separated Signature Zone — flows inside mobile scroll so it is never clipped */}
+            <div className="shrink-0 pt-2.5 pb-1 sm:pb-0 border-t border-dashed border-light-outline-variant/65">
               {includeSignature ? (
                 <div className="flex flex-col gap-1.5">
                   <div className="flex items-center justify-between gap-2">
-                    <div className="flex items-center gap-1.5 text-light-on-surface-variant/80 select-none">
+                    <div className="flex items-center gap-1.5 text-light-on-surface-variant/80 select-none min-w-0">
                       <span
-                        className="material-symbols-outlined text-[14px] text-light-primary/75"
+                        className="material-symbols-outlined text-[14px] text-light-primary/75 shrink-0"
                         aria-hidden="true"
                       >
                         draw
                       </span>
-                      <span className="font-label text-[11px] tracking-[0.06em]">
-                        落款签名（发信时将自动与正文分隔）
+                      <span className="font-label text-[11px] tracking-[0.06em] truncate">
+                        落款签名<span className="hidden sm:inline">（发信时将自动与正文分隔）</span>
                       </span>
                     </div>
                     <div className="flex items-center gap-1 shrink-0">
                       <button
                         type="button"
                         onClick={() => setEditingSignature((prev) => !prev)}
-                        className="linen-touch-compact min-h-[30px] px-2.5 py-0.5 rounded-full text-light-on-surface-variant hover:bg-light-surface-container-low hover:text-light-on-surface font-label text-label-sm transition-colors cursor-pointer whitespace-nowrap"
+                        className="linen-touch-compact min-h-[28px] sm:min-h-[30px] px-2.5 py-0.5 rounded-full text-light-on-surface-variant hover:bg-light-surface-container-low hover:text-light-on-surface font-label text-label-sm transition-colors cursor-pointer whitespace-nowrap"
                       >
                         {editingSignature ? '完成' : '编辑'}
                       </button>
@@ -1734,9 +1868,9 @@ export const ComposeView: React.FC<ComposeViewProps> = ({
                           setIncludeSignature(false);
                           setEditingSignature(false);
                         }}
-                        className="linen-touch-compact min-h-[30px] px-2.5 py-0.5 rounded-full text-light-on-surface-variant hover:bg-light-surface-container-low hover:text-light-on-surface font-label text-label-sm transition-colors cursor-pointer whitespace-nowrap"
+                        className="linen-touch-compact min-h-[28px] sm:min-h-[30px] px-2.5 py-0.5 rounded-full text-light-on-surface-variant hover:bg-light-surface-container-low hover:text-light-on-surface font-label text-label-sm transition-colors cursor-pointer whitespace-nowrap"
                       >
-                        本次隐藏
+                        <span className="hidden sm:inline">本次</span>隐藏
                       </button>
                     </div>
                   </div>
@@ -1783,7 +1917,7 @@ export const ComposeView: React.FC<ComposeViewProps> = ({
                       setEditingSignature(true);
                     }
                   }}
-                  className="linen-touch-compact min-h-[34px] inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-light-on-surface-variant/80 hover:text-light-on-surface hover:bg-light-surface-container-low font-label text-label-sm transition-colors cursor-pointer whitespace-nowrap"
+                  className="linen-touch-compact min-h-[32px] inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-light-on-surface-variant/80 hover:text-light-on-surface hover:bg-light-surface-container-low font-label text-label-sm transition-colors cursor-pointer whitespace-nowrap"
                 >
                   <span className="material-symbols-outlined text-[15px]" aria-hidden="true">
                     draw
@@ -1796,7 +1930,7 @@ export const ComposeView: React.FC<ComposeViewProps> = ({
 
           {/* Attached File Strip */}
           {attachments.length > 0 && (
-            <div className="shrink-0 max-h-24 overflow-y-auto linen-scroll flex flex-wrap items-center gap-gutter-sm">
+            <div className="shrink-0 sm:max-h-24 sm:overflow-y-auto linen-scroll flex flex-wrap items-center gap-gutter-sm pb-1 sm:pb-0">
               {attachments.map((att, index) => (
                 <div
                   key={`${att.name}-${index}`}
@@ -1832,11 +1966,10 @@ export const ComposeView: React.FC<ComposeViewProps> = ({
               ))}
             </div>
           )}
+          </div>
 
-          <div className="shrink-0 h-px bg-light-surface-container-high" aria-hidden="true" />
-
-          {/* Bottom Action & Schedule Bar */}
-          <div className="shrink-0 flex flex-wrap items-center justify-between gap-2 sm:gap-gutter-md">
+          {/* Bottom Action & Schedule Bar (always pinned at bottom) */}
+          <div className="shrink-0 border-t border-light-outline-variant/25 sm:border-light-surface-container-high pt-2.5 flex flex-wrap items-center justify-between gap-2 sm:gap-gutter-md">
             <div className="hidden sm:flex items-center gap-gutter-sm min-w-0">
               <button
                 type="button"

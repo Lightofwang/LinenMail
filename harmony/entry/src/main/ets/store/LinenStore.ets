@@ -61,6 +61,7 @@ import {
 } from '../service/LinenDtoMapper';
 import { formatBytesReadable } from '../service/LinenFileService';
 import { LinenNotificationService } from '../service/LinenNotificationService';
+import { searchContactsForCompose } from '../common/ContactSearch';
 
 const LOG_DOMAIN: number = 0x4C4D;
 const LOG_TAG: string = 'LinenStore';
@@ -880,6 +881,28 @@ export class LinenStore {
   // ---------------------------------------------------------------------------
   // Compose, Drafts & SMTP Send
   // ---------------------------------------------------------------------------
+
+  searchRecipientSuggestions(query: string, excludeEmails: string[], limit: number = 6): ContactItem[] {
+    return searchContactsForCompose(this.contacts, this.emails, query, excludeEmails, limit);
+  }
+
+  resolveComposeSenderEmail(accountId: string): string {
+    const trimmed: string = accountId.trim();
+    if (trimmed.length > 0 && trimmed !== 'all') {
+      const matched = this.accounts.find((item: AccountItem): boolean => item.id === trimmed);
+      if (matched !== undefined) {
+        return matched.emailAddress;
+      }
+    }
+    const defaultAccount = this.accounts.find((item: AccountItem): boolean => item.isDefault);
+    if (defaultAccount !== undefined) {
+      return defaultAccount.emailAddress;
+    }
+    if (this.accounts.length > 0) {
+      return this.accounts[0].emailAddress;
+    }
+    return this.profile.primaryEmail;
+  }
 
   prepareNewCompose(): void {
     this.composePrefill.reset();
