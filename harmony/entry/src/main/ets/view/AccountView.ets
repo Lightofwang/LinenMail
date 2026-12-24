@@ -526,8 +526,9 @@ export struct AccountView {
         this.cardDavUrl = cfg.serverUrl;
         this.cardDavUsername = cfg.username;
         this.cardDavUseDefault = cfg.useDefaultAccount;
-        if (cfg.lastSyncAt.length > 0) {
-          this.cardDavLastSync = `上次同步：${cfg.lastSyncAt}（${cfg.lastSyncCount} 位）`;
+        if (cfg.lastSyncAt !== null && cfg.lastSyncAt !== undefined && cfg.lastSyncAt.length > 0) {
+          const syncCount: number = cfg.lastSyncCount ?? 0;
+          this.cardDavLastSync = `上次同步：${cfg.lastSyncAt}（${syncCount} 位）`;
         }
       }
     }).catch(() => {
@@ -817,7 +818,7 @@ export struct AccountView {
                           }
                           .width('100%')
 
-                          Text(`${account.label} · ${account.imapHost}`)
+                          Text(`${account.description.length > 0 ? account.description : account.provider} · ${account.imapHost}`)
                             .fontSize(11.5)
                             .fontColor(LinenColors.onSurfaceVariant)
                             .maxLines(1)
