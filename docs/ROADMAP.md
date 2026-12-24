@@ -13,6 +13,7 @@
 - [x] **P1 - Monorepo 合并与统一 Rust 后端（`crates/linenmail-core` + `crates/linenmail-ohos` + `harmony/`）**：保住根目录 React + Tauri 结构零破坏，将鸿蒙原生 ArkUI 工程脱敏迁入 `harmony/`，抽离零 Tauri 依赖的纯 Rust 共享引擎 `crates/linenmail-core`，通过独立入口 `path` 依赖保持既有 Win/macOS/Android CI 路径不变，鸿蒙端经 `napi-ohos`（`ohrs`）编译 `liblinenmail_ohos.so` 对接原生前端
 - [x] **P0 - 鸿蒙端品牌图标补齐与 Android 移动端极简双层 UI 视觉对齐**：替换 `harmony/` 残留的 DevEco 默认蓝色四方块桌面图标与启动页为素笺赤陶火漆信封品牌图标、加固 `LinenIcon.ets` 真机 SVG 着色与实心选中态图标，并将鸿蒙收件箱「4–5 层叠罗汉顶栏（~260vp）」按 `docs/screenshots/mobile-inbox.png` 与既有 `f248147`/`7eef165` 规格压缩为「44vp 极简主顶栏 + 34vp 紧凑筛选条 + 右下角悬浮写信 FAB + 统一账户/文件夹底部抽屉」，实现四 Tab 顶栏基线与列表纸张流样式 100% 对齐最新 Android 版
 - [x] **P0 - 邮件正文无感智能渲染、长邮件零翻页交互与鸿蒙设置页合规精简**：双端移除「纯文本 / 富文本」手动切换改为自动单轨安全渲染；修复鸿蒙 `ArkWeb` 首次加载竞态白屏并改为默认直出图文 + 后台静默清洗 1×1 追踪像素（移除打扰式「显示远程图」横幅）；重构鸿蒙详情页（并同步主仓附件置顶直达）实现附件、AI 翻译/摘要吸顶/置顶触达 + 吸底一体化折叠快回条；移除鸿蒙设置页中的 GitHub 更新源与镜像配置，对齐华为应用市场（AppGallery）分发合规要求
+- [ ] **P0 - 移动端邮件详情页头部视觉与布局精修**：解决手机端详情页上半屏被吸顶固定且右侧时间列硬挤发件人信息导致 `<邮箱>` 断字换行（如 `.c` / `n>`）与头像右侧堆叠 4–5 行的问题；重构 `EmailHeaderDetailsPanel` 为「2 行全宽紧致头部 + 始终可展开的全宽详情卡片」，手机端 `< md` 释放主题与发件人随正文自然滚动，统一移动端现代标题排版，并同步微调 `ThreadConversationReader` 与鸿蒙 `EmailDetailView.ets` 保持双端审美一致
 - [ ] **P0 - IMAP 多文件夹与状态机完善**：支持 Sent / Trash / Spam 双向同步，增加 `UIDVALIDITY` 变更检测与服务端彻底删除（Expunge）本地清理
 - [x] **P1 - 跨平台自动更新引擎与发布清单**：基于 Rust 原生 `updater.rs` + 多平台 `latest.json`（含 SHA-256 校验），适配 Windows NSIS / Windows 便携版 / macOS Ad-Hoc DMG / Android APK
 - [x] **P1 - Windows 默认新邮件弹窗与过滤器差异化样式体系**：支持全局默认新邮件右下角提醒样式（可独立配置与测试），并与过滤规则的「跟随默认 / 专属覆盖 / 静默免打扰」三态模型联动
@@ -2845,6 +2846,99 @@ LinenMail/                                # 唯一 Git 仓库
 - **主仓 Web / 桌面 / Android 端**：
   - `src/components/EmailBodyRenderer.tsx`（移除手动「纯文本 / 富文本」切换按钮）
   - `src/views/MainInboxView.tsx`（将单封邮件附件区置顶至正文正上方直达）
+
+### 5. 给施工 AI 的可直接复制指令
+> 请严格参照本规格书第 1–4 节及仓库根目录 `GEMINI.md` 施工，完整 Prompt 见本次架构师对话输出《AI Studio 施工专用 Prompt》。
+
+---
+
+## 功能规格书：移动端邮件详情页头部视觉与布局精修 (Mobile Reader Header Polish Spec)
+
+> **制定日期**：2026-12-24
+> **架构基线**：`42a28cf`
+> **涉及平台**：主仓移动端/Android/响应式 Web（`src/`，主力重塑）+ 鸿蒙原生端（`harmony/`，同步 10 行时间对齐微调；零 Rust / SQLite 变更）
+
+---
+
+### 1. 真机截图视觉痛点与源码根因定位
+
+对照用户真机实拍截图与源码，移动端邮件详情页上半部分（红框区）存在 **4 大核心布局与排版缺陷**：
+
+1. **右侧 `<time>` 独占一列硬挤中间文本，导致邮箱断字换行成残废（`<xxx.c` + `n>`）且头像右侧堆满 4–5 行**
+   - 源码实证：`src/views/MainInboxView.tsx:3415-3434` 与 `src/components/ThreadConversationReader.tsx:457-473` 将 `<time>` 放在最外层 flex 右侧作为兄弟列，强行吃掉 ~95px 宽度，把 `<EmailHeaderMetadataLines>` 全部压缩进中间窄列；叠加 `src/components/EmailHeaderDetailsPanel.tsx:45` 使用 `break-all`，导致 `<wanqing.su@monocle-studio.cn>` 被腰斩成 `<wanqing.su@monocle-studio.c` 与孤零零的 `n>`，`发送至 zhou@linenmail.cn · 收件箱` 也被迫折行，右下方留出大片不协调空白。
+2. **手机端（`< md`）将「主题 + 发件人区」永久钉死在 `shrink-0` 吸顶容器中，吞掉近 40% 屏幕阅读高度**
+   - 源码实证：`src/views/MainInboxView.tsx:2919` 的 `Pinned Reader Header` 对移动端同样生效，导致顶部 `48px` 返回栏下方又挂一块 ~200px 的固定头，正文滚动条从红框下方才开始，长邮件可读视口被严重压缩。
+3. **普通单对单邮件缺少「始终可用的展开/收起详情」机制，且展开后的详情卡被锁在头像右侧窄列里**
+   - 源码实证：`EmailHeaderDetailsPanel.tsx:66-92` 仅在有抄送或多人收件时才出现展开按钮；而且展开后的 `<dl>` 渲染在头像右侧的 `flex-1` 内部，在手机端窄屏上依然被头像挤压。
+4. **移动端主题字体割裂、与双层分割线视觉偏重；鸿蒙端长邮箱会截断时间**
+   - 源码实证：`MainInboxView.tsx:3398` 主题采用 `font-headline`（大号衬线宋体），与手机端无衬线发件人/正文/底栏风格割裂，且顶栏 `border-b` + 固定头 `border-b` 视觉重叠加厚；鸿蒙端 `harmony/entry/src/main/ets/view/EmailDetailView.ets:667` 将 `<email> · fullTime` 拼在同一行，邮箱较长时会把时间截断省略。
+
+---
+
+### 2. 详细重构方案（纯前端视图层，零 Rust / SQLite 变更）
+
+#### 模块一：重构 `src/components/EmailHeaderDetailsPanel.tsx`（黄金 2 行紧致头 + 全宽展开详情卡）
+1. **组件接口增强（向后兼容）**：
+   - 支持可选传入 `avatar?: React.ReactNode`（允许把头像与 2 行主区包在同一行内，使下方展开的 `<dl>` 详情卡片彻底脱离头像缩进、**100% 占满内容全宽**）以及 `inlineTime?: boolean`（默认 `true`，将 `fullTimeLabel` 直接内置渲染在第 1 行最右侧，不再由外层另起右列挤压第 2 行！）；
+   - 同时保留可选 `trailingActions?: React.ReactNode` 以便 `ThreadConversationReader` 在第 1 行右侧并排放置「时间 + 单封 AI 提炼图标按钮」。
+2. **默认态严格 2 行全宽布局（绝对零折断、零孤字）**：
+   - 外层容器：`<div className="flex flex-col gap-2 min-w-0 flex-1">`
+   - 主行容器：`<div className="flex items-center gap-3 min-w-0">`（`items-center` 让头像与 2 行文字垂直居中对齐，告别悬空感；左侧渲染 `avatar`）：
+     - **第 1 行**（`<div className="flex items-center justify-between gap-2 min-w-0">`）：
+       - 左侧（`flex items-center gap-1.5 min-w-0`）：
+         - **发件人姓名**：`font-title font-semibold text-[15px] leading-snug text-light-on-surface truncate`；
+         - `我发出` 微标签（仅 `showSelfBadge && header.isSentByMe` 时显示，`shrink-0`）；
+         - **桌面端宽屏才展示发件人邮箱**：`hidden sm:inline font-body text-[12.5px] text-light-on-surface-variant truncate`（使用 `truncate` 绝不用 `break-all`！手机端 `< sm` 默认隐藏 `<email>`，点详情卡即可看全）。
+       - 右侧（`flex items-center gap-1 shrink-0`）：
+         - **时间**：`font-mono text-[12px] text-light-on-surface-variant/90 tabular-nums whitespace-nowrap`（仅与第 1 行同行，绝不挤压第 2 行！）；
+         - `trailingActions`（如有）。
+     - **第 2 行**（`<div className="flex items-center justify-between gap-2 min-w-0 mt-0.5">`）：
+       - 左侧（`flex items-center gap-1.5 min-w-0 flex-1 font-body text-[12.5px] leading-snug text-light-on-surface-variant`）：
+         - 单行紧凑摘要（`truncate` 单行截断，绝不折成多行！）：`至 ${compactToDisplay}`，若有 `header.folderLabel` 则拼接 ` · ${header.folderLabel}`（或放在紧跟其后的 `shrink-0` 浅色微字上，确保 `360px` 窄屏也能单行优雅截断不换行）；
+         - 若 `hasCc`：紧随一枚精致单行胶囊（`px-1.5 py-0.5 rounded-full bg-light-surface-container-low text-[11px] shrink-0`）显示 `抄送 ${header.ccList.length}人`（或单人姓名截断）。
+       - 右侧（`shrink-0`）：**始终展示**轻巧克制的展开/收起触发按钮（`<button type="button" onClick={onToggleExpanded} aria-expanded={expanded}>`）：
+         - 文案/图标：`详情` + `expand_more`（展开后为 `收起` + `expand_less`），采用柔和浅暖色胶囊或轻文本按钮（`inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded-md text-[11.5px] text-light-on-surface-variant hover:bg-light-surface-container-low hover:text-light-on-surface whitespace-nowrap shrink-0 cursor-pointer`），确保**任意单封邮件（无论有无抄送）在手机端都能一键查看完整发件人邮箱与全部收件头信息**。
+3. **展开态全宽详情卡片（`{expanded && <dl ...>}`）**：
+   - 渲染在主行下方，**占满 100% 卡片宽度（不受头像缩进挤压）**；
+   - 视觉样式：`rounded-xl bg-light-surface-container-low/80 border border-light-outline-variant/20 px-3.5 py-2.5 text-[12.5px] flex flex-col gap-1.5 min-w-0`；
+   - 整齐展示两列字段：`发件人`（姓名 + `<完整邮箱>`）、`收件人`（完整 `toDisplay`）、`抄送`（如有 `ccDisplay`）、`时间`、`文件夹 · TLS 已加密`。
+
+#### 模块二：改造 `src/views/MainInboxView.tsx`（手机端释放头部入滚动流 + 现代利落标题排版）
+1. **手机端（`< md`）不再吸顶「主题 + 发件人」，释放 40% 沉浸阅读空间**：
+   - 将现有的 `Pinned Reader Header` 外层容器改为仅桌面端吸顶（`hidden md:block shrink-0 px-8 pt-6 pb-5 border-b border-light-surface-container-high`），桌面端（`>= md`）的工具栏、标题、发件人吸顶体验 **100% 保持原样零回归**（但发件人块同步复用重构后的 `<EmailHeaderMetadataLines avatar={...} />`，移除外层挤压时间的兄弟 `<time>`）；
+   - 手机端顶部的 `Mobile Sticky Back & Quick Action Bar (< md)` 将底边框柔化为极轻分割线（`border-b border-light-outline-variant/20`），保持紧凑 `48px` 高；
+   - 在下方滚动容器 `readerBodyRef` 的内容最顶部，新增仅移动端展示的随滚阅读头部区块（`<div className="md:hidden flex flex-col gap-3 pb-3.5 border-b border-light-outline-variant/25">`）：
+     - **可选轻量标签行**（仅当存在 `转发邮件` 标识或 `activeMail.tag` 或会话串 `共 N 封往来` 时才渲染，避免空占高度）；
+     - **利落现代移动端标题**：`font-title font-bold text-[19px] leading-[1.38] tracking-[-0.01em] text-light-on-surface break-words`（统一无衬线现代黑体，与正文/底栏/鸿蒙端风格高度一致）；
+     - **如果是会话串模式**：紧随标题下方展示紧凑的「提炼整串 / 全部展开」胶囊按钮行；
+     - **如果是单封邮件模式**：紧随标题下方渲染 `<EmailHeaderMetadataLines avatar={<Avatar src={activeMail.avatarImg} initials={activeMail.initials} alt={activeHeader.fromName} size="sm" />} ... />`（使用 `32px` 或 `38px` 精致圆形头像，紧致 2 行 + 全宽可展开详情卡！注意：`Avatar` 组件可新增 `size="compact"` = `w-9 h-9` `36px` 让手机端比例达到黄金平衡）。
+2. **调整手机端正文容器上内边距**：`readerBodyRef` 在移动端改为 `px-4 pt-3.5 pb-5 md:px-8 md:py-7`，让顶部返回栏与主题之间呼吸感自然紧凑。
+
+#### 模块三：同步更新 `src/components/ThreadConversationReader.tsx`
+- 在展开态消息卡片头（L457-473）中，将 `<Avatar>` 传给 `EmailHeaderMetadataLines` 的 `avatar` prop，将原有右侧的 `<time>` 收进第 1 行、其余动作按钮（如单封 AI 提炼按钮）通过 `trailingActions` 传入（记得保留 `onClick={(e) => e.stopPropagation()}` 防误折叠卡片），彻底消除移动端会话串内发件人邮箱被挤压断行的问题。
+
+#### 模块四：鸿蒙端 `harmony/entry/src/main/ets/view/EmailDetailView.ets` 10 行微调对齐
+- 优化 `senderRow(item: EmailItem)`（L645-685）：
+  - **第 1 行**：`item.sender`（`15fp Bold`，`maxLines(1)` + `Ellipsis` + `layoutWeight(1)`）+ 个人标签胶囊（如有）+ **最右侧 `item.fullTime`**（`11.5fp`，`onSurfaceVariant`，`maxLines(1)` 永不被长邮箱挤掉）；
+  - **第 2 行**：`item.emailAddress`（`12fp`，`onSurfaceVariant`，`maxLines(1)` + `Ellipsis` + `layoutWeight(1)`）+ 最右侧 `chevronUp/chevronDown` 展开详情按钮；
+  - 整行 `senderRow` 加上 `.onClick(() => { this.expandedHeaders = !this.expandedHeaders; })`，点击任意位置都能丝滑展开/收起 `headerDetails`。
+
+---
+
+### 3. QA 排雷与边缘场景验收清单
+1. **360px 极窄手机屏零折断**：发件人名极长、邮箱地址超长（如 `wanqing.su@monocle-studio.cn`）、带多人收件/抄送时，默认态严格保持 **2 行**，绝不出现 `.c` / `n>` 断字换行或右下方大块空白。
+2. **手机端滚动沉浸感**：向上滑动正文时，主题与发件人头部平滑随正文滚出视口，顶部仅留 `48px` 极简返回栏，底部保持折叠快回条；向下拉回顶部时主题与发件人立刻完整呈现。
+3. **点击展开全宽详情卡**：点击「详情 ∨」后，展开卡片 100% 占满正文宽度（不缩在头像右侧），清晰列出完整发件人邮箱、收件人、抄送、时间与文件夹；在 `ThreadConversationReader` 中点击「详情 ∨」不误触发整封消息折叠（`e.stopPropagation()`）。
+4. **桌面端零回归**：`>= md` 桌面宽屏保持原有工具栏与吸顶阅读头布局；全端编译验收 `npx tsc --noEmit`、`npm run build`、`hvigorw clean && hvigorw assembleHap` 必须 **0 Error、0 Warning**，零 ArkTS 禁用语法。
+
+---
+
+### 4. 改动文件范围（纯前端视图层，零 Rust / SQLite 变更）
+- `src/components/Avatar.tsx`（可选增加 `compact` = `w-9 h-9` 精致移动端头像尺寸）
+- `src/components/EmailHeaderDetailsPanel.tsx`（重构为 2 行全宽紧致头 + 全宽展开详情卡）
+- `src/views/MainInboxView.tsx`（手机端 `< md` 释放头部入滚动流、精修主题排版与分割线）
+- `src/components/ThreadConversationReader.tsx`（同步升级卡片头，消除移动端发件人挤压）
+- `harmony/entry/src/main/ets/view/EmailDetailView.ets`（`senderRow` 时间移至第 1 行右侧永不截断，点击整行展开详情）
 
 ### 5. 给施工 AI 的可直接复制指令
 > 请严格参照本规格书第 1–4 节及仓库根目录 `GEMINI.md` 施工，完整 Prompt 见本次架构师对话输出《AI Studio 施工专用 Prompt》。
