@@ -40,6 +40,7 @@ import {
   LlmChatMessageDto,
   LlmChatRequestDto,
   LlmProfileDto,
+  LoadOlderResultDto,
   SendEmailPayloadDto,
   SyncOutcomeDto,
   TestConnectionInputDto,
@@ -192,8 +193,11 @@ export class LinenStore {
   @Trace activeFolder: string = 'inbox';
   @Trace composePrefill: ComposePrefill = new ComposePrefill();
   @Trace syncing: boolean = false;
+  @Trace loadingOlder: boolean = false;
+  @Trace olderStateVersion: number = 0;
   @Trace lastSyncLabel: string = '尚未同步';
   @Trace selectedContactId: string = '';
+  private hasMoreOlderMap: Map<string, boolean> = new Map<string, boolean>();
 
   private constructor() {
     this.profile.displayName = '我的邮箱';
@@ -557,6 +561,7 @@ export class LinenStore {
         return `同步部分失败：${outcome.summary.errors[0]}`;
       }
       if (outcome.summary.fetchedCount > 0) {
+        this.resetHasMoreOlderCache();
         return `同步完成 · 新增 ${outcome.summary.fetchedCount} 封邮件`;
       }
       return '同步完成 · 收件箱已是最新';
@@ -566,6 +571,86 @@ export class LinenStore {
       return `同步失败：${msg}`;
     } finally {
       this.syncing = false;
+    }
+  }
+
+  resetHasMoreOlderCache(): void {
+    this.hasMoreOlderMap.clear();
+    this.olderStateVersion += 1;
+  }
+
+  hasMoreOlderFor(folderKey: string, accountId: string): boolean {
+    const versionGuard: number = this.olderStateVersion;
+    if (versionGuard < 0) {
+      return true;
+    }
+    const cacheKey: string = `${accountId}:${folderKey}`;
+    const cached: boolean | undefined = this.hasMoreOlderMap.get(cacheKey);
+    return cached !== undefined ? cached : true;
+  }
+
+  canLoadOlderFor(folderKey: string): boolean {
+    if (!this.nativeReady || this.accounts.length === 0) {
+      return false;
+    }
+    if (folderKey === 'inbox' || folderKey.indexOf('imap:') === 0) {
+      return true;
+    }
+    if (folderKey === 'sent' || folderKey === 'trash' || folderKey === 'junk' || folderKey === 'archive') {
+      return this.imapFolders.some((f: ImapFolderItemDto): boolean =>
+        f.kind === folderKey && (this.activeAccountId === 'all' || f.accountId === this.activeAccountId));
+    }
+    return false;
+  }
+
+  async loadOlderEmailsNative(folderKey: string, accountId: string): Promise<string> {
+    if (this.loadingOlder || this.syncing) {
+      return '正在同步或加载中...';
+    }
+    if (!this.nativeReady) {
+      return '预览模式 · 本地示例数据已是最新';
+    }
+    if (this.accounts.length === 0) {
+      return '请先添加邮箱账户';
+    }
+    const cacheKey: string = `${accountId}:${folderKey}`;
+    const localCountBefore: number = this.getFolderEmails(folderKey).length;
+    this.loadingOlder = true;
+    try {
+      const res: LoadOlderResultDto = await LinenNativeBridge.loadOlderEmails(
+        30,
+        folderKey === 'inbox' ? undefined : folderKey,
+        accountId === 'all' ? undefined : accountId
+      );
+      if (res.fetchedCount > 0) {
+        await this.reloadWorkspace();
+      }
+      if (res.errors.length > 0) {
+        this.hasMoreOlderMap.set(cacheKey, true);
+        this.olderStateVersion += 1;
+        this.lastError = res.errors[0];
+        if (res.fetchedCount > 0) {
+          return `已加载 ${res.fetchedCount} 封，部分账户提醒：${res.errors[0]}`;
+        }
+        return `历史拉取提醒：${res.errors[0]}`;
+      }
+      this.hasMoreOlderMap.set(cacheKey, res.hasMore);
+      this.olderStateVersion += 1;
+      if (res.fetchedCount > 0) {
+        return `已静默加载 ${res.fetchedCount} 封更早邮件`;
+      }
+      if (!res.hasMore && localCountBefore <= 35) {
+        return '服务端已无更多可见历史邮件（若仍有更早邮件，请检查邮箱网页端 IMAP 收取范围设置）';
+      }
+      return '已加载全部历史邮件';
+    } catch (err) {
+      this.hasMoreOlderMap.set(cacheKey, true);
+      this.olderStateVersion += 1;
+      const msg: string = extractErrorMessage(err as Object, '网络或服务器超时');
+      this.lastError = msg;
+      return `加载更早邮件失败：${msg}`;
+    } finally {
+      this.loadingOlder = false;
     }
   }
 

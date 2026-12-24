@@ -147,6 +147,14 @@ fn connect_imap_tls(
     host: &str,
     port: u16,
 ) -> Result<(imap::Client<ImapTlsStream>, Arc<AtomicBool>), String> {
+    connect_imap_tls_with_timeout(host, port, 30)
+}
+
+fn connect_imap_tls_with_timeout(
+    host: &str,
+    port: u16,
+    io_timeout_secs: u64,
+) -> Result<(imap::Client<ImapTlsStream>, Arc<AtomicBool>), String> {
     let addrs: Vec<_> = (host, port)
         .to_socket_addrs()
         .map_err(|e| format!("解析服务器 {} 失败: {}", host, e))?
@@ -177,8 +185,9 @@ fn connect_imap_tls(
                 .unwrap_or_else(|| "连接超时".into())
         )
     })?;
-    let _ = tcp.set_read_timeout(Some(Duration::from_secs(30)));
-    let _ = tcp.set_write_timeout(Some(Duration::from_secs(30)));
+    let timeout = Duration::from_secs(io_timeout_secs.max(15));
+    let _ = tcp.set_read_timeout(Some(timeout));
+    let _ = tcp.set_write_timeout(Some(timeout));
 
     let server_name = ServerName::try_from(host.to_string())
         .map_err(|_| format!("无效的 IMAP 服务器主机名: {}", host))?;
@@ -208,7 +217,17 @@ fn login_imap_session(
     email: &str,
     auth_code: &str,
 ) -> Result<imap::Session<ImapTlsStream>, String> {
-    let (client, filter_id_response) = connect_imap_tls(host, port)?;
+    login_imap_session_with_timeout(host, port, email, auth_code, 30)
+}
+
+fn login_imap_session_with_timeout(
+    host: &str,
+    port: u16,
+    email: &str,
+    auth_code: &str,
+    io_timeout_secs: u64,
+) -> Result<imap::Session<ImapTlsStream>, String> {
+    let (client, filter_id_response) = connect_imap_tls_with_timeout(host, port, io_timeout_secs)?;
     let mut session = client
         .login(email, auth_code)
         .map_err(|(e, _)| format!("账户 {} IMAP 登录失败: {}", email, e))?;
@@ -825,8 +844,56 @@ fn repair_stored_replacement_emails<T: std::io::Read + std::io::Write>(
     repaired_count
 }
 
-/// Silently loads one batch of older historical emails strictly before the oldest
-/// locally synced UID for this account & folder. Never triggers desktop notifications.
+/// Pure helper selecting the next batch of unsynced historical UIDs (ordered newest-older
+/// to oldest) using full local UID set difference. Prefers UIDs strictly older than
+/// `oldest_local_uid`, and gracefully falls back to all remaining unsynced gap UIDs when
+/// an outlier ancient UID (e.g. UID=1) is already stored locally.
+pub fn select_older_uids_batch(
+    server_uids: &[u32],
+    existing_uids: &std::collections::HashSet<u32>,
+    oldest_local_uid: Option<u32>,
+    limit: usize,
+) -> (Vec<u32>, bool) {
+    if limit == 0 {
+        return (Vec::new(), false);
+    }
+    let mut missing: Vec<u32> = server_uids
+        .iter()
+        .copied()
+        .filter(|&u| u > 0 && !existing_uids.contains(&u))
+        .collect();
+    missing.sort_unstable();
+    missing.dedup();
+
+    if missing.is_empty() {
+        return (Vec::new(), false);
+    }
+
+    let older_pool: Vec<u32> = match oldest_local_uid {
+        Some(min_u) => missing.iter().copied().filter(|&u| u < min_u).collect(),
+        None => Vec::new(),
+    };
+    let mut selected_pool = if !older_pool.is_empty() {
+        older_pool
+    } else {
+        missing
+    };
+
+    let has_more = selected_pool.len() > limit;
+    let mut batch = if has_more {
+        selected_pool.split_off(selected_pool.len() - limit)
+    } else {
+        selected_pool
+    };
+    // Reverse to descending order so chunked fetch grabs most-recent older emails first.
+    batch.reverse();
+    (batch, has_more)
+}
+
+/// Silently loads one batch of older historical emails for this account & folder using
+/// `UID SEARCH ALL` (with `UID 1:N` fallback), local UID set-difference pagination, and
+/// 10-mail chunked persistence so transient mobile timeouts never discard fetched emails.
+/// Never triggers desktop notifications.
 pub fn load_older_emails_blocking(
     db_mutex: &Mutex<Database>,
     rec: &AccountSecretRecord,
@@ -840,54 +907,73 @@ pub fn load_older_emails_blocking(
         return Ok((0, false));
     }
 
-    let oldest_uid = {
+    let (oldest_uid, existing_uids) = {
         let db = db_mutex.lock().map_err(|_| "数据库锁异常".to_string())?;
-        db.get_oldest_remote_uid(&rec.account.id, folder_key)
+        let oldest = db.get_oldest_remote_uid(&rec.account.id, folder_key);
+        let existing = db.list_remote_uids_for_folder(&rec.account.id, folder_key)?;
+        (oldest, existing)
     };
 
-    if oldest_uid == Some(1) {
-        return Ok((0, false));
-    }
-
-    let mut session = login_imap_session(host, port, &rec.account.email, &rec.auth_code)?;
+    let mut session = login_imap_session_with_timeout(host, port, &rec.account.email, &rec.auth_code, 50)?;
 
     session
         .select(mailbox_name)
         .map_err(|e| format!("打开文件夹失败: {}", e))?;
 
-    let uid_query = match oldest_uid {
-        Some(min_u) if min_u > 1 => format!("UID 1:{}", min_u - 1),
-        _ => "ALL".to_string(),
+    let server_uids: Vec<u32> = match session.uid_search("ALL") {
+        Ok(set) => set.into_iter().collect(),
+        Err(all_err) => {
+            if let Some(min_u) = oldest_uid.filter(|&u| u > 1) {
+                let range_query = format!("UID 1:{}", min_u - 1);
+                session
+                    .uid_search(&range_query)
+                    .map_err(|e| format!("检索历史邮件 UID 失败: {} (ALL: {})", e, all_err))?
+                    .into_iter()
+                    .collect()
+            } else {
+                let _ = session.logout();
+                return Err(format!("检索历史邮件 UID 失败: {}", all_err));
+            }
+        }
     };
 
-    let mut uids: Vec<u32> = session
-        .uid_search(&uid_query)
-        .map_err(|e| format!("检索历史邮件 UID 失败: {}", e))?
-        .into_iter()
-        .filter(|&u| match oldest_uid {
-            Some(min_u) => u < min_u,
-            None => true,
-        })
-        .collect();
-    uids.sort_unstable();
+    let limit = batch_size.clamp(10, 100);
+    let (batch_uids, has_more) =
+        select_older_uids_batch(&server_uids, &existing_uids, oldest_uid, limit);
 
-    if uids.is_empty() {
+    if batch_uids.is_empty() {
         let _ = session.logout();
         return Ok((0, false));
     }
 
-    let limit = batch_size.clamp(10, 100);
-    let has_more = uids.len() > limit;
-    if has_more {
-        uids = uids.split_off(uids.len() - limit);
+    // Fetch & persist in 10-mail chunks (newest-older -> oldest) to avoid 30s timeout loss.
+    let mut total_fetched = 0usize;
+    for chunk in batch_uids.chunks(10) {
+        // Always silent: collect_notifications = false
+        match fetch_and_store_uids(
+            &mut session,
+            db_mutex,
+            rec,
+            chunk,
+            rec.last_uid,
+            folder_key,
+            false,
+        ) {
+            Ok((fetched, _max_uid, _notifs)) => {
+                total_fetched += fetched;
+            }
+            Err(err) => {
+                let _ = session.logout();
+                if total_fetched > 0 {
+                    return Ok((total_fetched, true));
+                }
+                return Err(err);
+            }
+        }
     }
 
-    // Always silent: collect_notifications = false
-    let (fetched_count, _max_uid, _notifs) =
-        fetch_and_store_uids(&mut session, db_mutex, rec, &uids, rec.last_uid, folder_key, false)?;
-
     let _ = session.logout();
-    Ok((fetched_count, has_more))
+    Ok((total_fetched, has_more))
 }
 
 fn fetch_and_store_uids<T: std::io::Read + std::io::Write>(
@@ -4077,6 +4163,60 @@ mod compose_mime_tests {
         assert_eq!(parsed_reply_to, vec![expected_refs[5].clone()]);
         assert_eq!(parsed_refs.len(), expected_refs.len());
         assert_eq!(parsed_refs, expected_refs);
+    }
+
+    #[test]
+    fn select_older_uids_batch_paginates_normal_history() {
+        let server_uids: Vec<u32> = (1..=120).collect();
+        let mut existing: std::collections::HashSet<u32> = (91..=120).collect();
+
+        let (batch1, has_more1) = select_older_uids_batch(&server_uids, &existing, Some(91), 50);
+        assert!(has_more1);
+        assert_eq!(batch1.len(), 50);
+        assert_eq!(batch1.first().copied(), Some(90));
+        assert_eq!(batch1.last().copied(), Some(41));
+
+        for uid in &batch1 {
+            existing.insert(*uid);
+        }
+        let (batch2, has_more2) = select_older_uids_batch(&server_uids, &existing, Some(41), 50);
+        assert!(!has_more2);
+        assert_eq!(batch2.len(), 40);
+        assert_eq!(batch2.first().copied(), Some(40));
+        assert_eq!(batch2.last().copied(), Some(1));
+    }
+
+    #[test]
+    fn select_older_uids_batch_recovers_middle_gap_when_uid_one_exists() {
+        let server_uids: Vec<u32> = (1..=120).collect();
+        let mut existing: std::collections::HashSet<u32> = (91..=120).collect();
+        // Outlier ancient UID=1 already exists locally, making MIN(remote_uid) == Some(1)
+        existing.insert(1);
+
+        let (batch1, has_more1) = select_older_uids_batch(&server_uids, &existing, Some(1), 50);
+        assert!(has_more1);
+        assert_eq!(batch1.len(), 50);
+        assert_eq!(batch1.first().copied(), Some(90));
+        assert_eq!(batch1.last().copied(), Some(41));
+
+        for uid in &batch1 {
+            existing.insert(*uid);
+        }
+        let (batch2, has_more2) = select_older_uids_batch(&server_uids, &existing, Some(1), 50);
+        assert!(!has_more2);
+        assert_eq!(batch2.len(), 39);
+        assert_eq!(batch2.first().copied(), Some(40));
+        assert_eq!(batch2.last().copied(), Some(2));
+    }
+
+    #[test]
+    fn select_older_uids_batch_returns_empty_when_all_synced() {
+        let server_uids: Vec<u32> = (1..=30).collect();
+        let existing: std::collections::HashSet<u32> = (1..=30).collect();
+
+        let (batch, has_more) = select_older_uids_batch(&server_uids, &existing, Some(1), 30);
+        assert!(batch.is_empty());
+        assert!(!has_more);
     }
 }
 

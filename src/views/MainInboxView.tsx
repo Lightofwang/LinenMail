@@ -2717,7 +2717,13 @@ export const MainInboxView: React.FC<MainInboxViewProps> = ({
           )}
 
           {/* Silent Batch Load Older Emails Footer */}
-          {(activeFolder === 'inbox' || activeFolder.startsWith('imap:')) &&
+          {(activeFolder === 'inbox' ||
+            activeFolder.startsWith('imap:') ||
+            ((activeFolder === 'sent' ||
+              activeFolder === 'trash' ||
+              activeFolder === 'junk' ||
+              activeFolder === 'archive') &&
+              imapFolders.some((f) => f.kind === activeFolder))) &&
             !searchQuery.trim() &&
             !tagFilter &&
             folderEmails.length > 0 &&
@@ -2737,7 +2743,7 @@ export const MainInboxView: React.FC<MainInboxViewProps> = ({
                       {loadingOlder ? 'sync' : 'history'}
                     </span>
                     <span>
-                      {loadingOlder ? '正在静默加载更早邮件...' : '加载更早邮件（每次 50 封）'}
+                      {loadingOlder ? '正在静默加载更早邮件...' : '加载更早邮件（每次 30 封）'}
                     </span>
                   </button>
                 ) : (

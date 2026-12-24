@@ -945,32 +945,63 @@ export default function App() {
     if (loadingOlder || syncing || syncingFolder) return;
     const targetFolder = activeFolder;
     const cacheKey = `${selectedAccountId}:${targetFolder}`;
+    const localFolderCount = scopedEmails.filter((e) =>
+      emailBelongsToFolder(e, targetFolder, scopedImapFolders)
+    ).length;
     setLoadingOlder(true);
     try {
       const res = await mailService.loadOlderEmails(
-        50,
+        30,
         targetFolder,
         selectedAccountId === 'all' ? null : selectedAccountId
       );
-      setHasMoreOlderByFolder((prev) => ({ ...prev, [cacheKey]: res.hasMore }));
-      if (mailService.isDesktop()) {
-        await refreshFromSqlite();
-      }
       if (res.errors.length > 0) {
-        setSyncNotice(`历史拉取提醒：${res.errors[0]}`);
-      } else if (res.fetchedCount > 0) {
-        setSyncNotice(`已静默加载 ${res.fetchedCount} 封更早邮件`);
+        // Never lock hasMore to false on transient network/timeout errors so the user can retry.
+        setHasMoreOlderByFolder((prev) => ({ ...prev, [cacheKey]: true }));
+        if (res.fetchedCount > 0 && mailService.isDesktop()) {
+          await refreshFromSqlite();
+        }
+        setSyncNotice(
+          res.fetchedCount > 0
+            ? `已加载 ${res.fetchedCount} 封，部分账户提醒：${res.errors[0]}`
+            : `历史拉取提醒：${res.errors[0]}`
+        );
+        setTimeout(() => setSyncNotice(null), 5000);
       } else {
-        setSyncNotice('已加载全部历史邮件');
+        setHasMoreOlderByFolder((prev) => ({ ...prev, [cacheKey]: res.hasMore }));
+        if (mailService.isDesktop()) {
+          await refreshFromSqlite();
+        }
+        if (res.fetchedCount > 0) {
+          setSyncNotice(`已静默加载 ${res.fetchedCount} 封更早邮件`);
+          setTimeout(() => setSyncNotice(null), 4000);
+        } else if (!res.hasMore && localFolderCount <= 35) {
+          setSyncNotice(
+            '服务端已无更多可见历史邮件（若仍有更早邮件，请检查邮箱网页端 IMAP 收取范围设置）'
+          );
+          setTimeout(() => setSyncNotice(null), 6000);
+        } else {
+          setSyncNotice('已加载全部历史邮件');
+          setTimeout(() => setSyncNotice(null), 4000);
+        }
       }
-      setTimeout(() => setSyncNotice(null), 4000);
     } catch (e) {
+      setHasMoreOlderByFolder((prev) => ({ ...prev, [cacheKey]: true }));
       setSyncNotice(`加载更早邮件失败：${String(e)}`);
       setTimeout(() => setSyncNotice(null), 4500);
     } finally {
       setLoadingOlder(false);
     }
-  }, [loadingOlder, syncing, syncingFolder, activeFolder, selectedAccountId, refreshFromSqlite]);
+  }, [
+    loadingOlder,
+    syncing,
+    syncingFolder,
+    activeFolder,
+    selectedAccountId,
+    scopedEmails,
+    scopedImapFolders,
+    refreshFromSqlite,
+  ]);
 
   const handleRefreshImapFolders = useCallback(async () => {
     if (refreshingFolders) return;

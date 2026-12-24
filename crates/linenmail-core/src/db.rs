@@ -1202,6 +1202,33 @@ impl Database {
             .map(|v| v as u32)
     }
 
+    /// Lists all locally stored remote UIDs for a given account & folder (including
+    /// locally deleted/archived rows so historical pagination never re-fetches them).
+    pub fn list_remote_uids_for_folder(
+        &self,
+        account_id: &str,
+        folder_key: &str,
+    ) -> Result<std::collections::HashSet<u32>, String> {
+        let mut stmt = self
+            .conn
+            .prepare(
+                "SELECT remote_uid FROM emails WHERE account_id = ?1 AND folder = ?2 AND remote_uid IS NOT NULL AND remote_uid > 0",
+            )
+            .map_err(|e| format!("查询文件夹历史 UID 失败: {}", e))?;
+        let rows = stmt
+            .query_map(params![account_id, folder_key], |r| r.get::<_, i64>(0))
+            .map_err(|e| format!("读取文件夹历史 UID 失败: {}", e))?;
+        let mut uids = std::collections::HashSet::new();
+        for uid_res in rows {
+            if let Ok(uid) = uid_res {
+                if uid > 0 && uid <= u32::MAX as i64 {
+                    uids.insert(uid as u32);
+                }
+            }
+        }
+        Ok(uids)
+    }
+
     pub fn set_default_account(&self, account_id: &str) -> Result<(), String> {
         self.conn
             .execute("UPDATE accounts SET is_default = 0", [])

@@ -198,6 +198,19 @@ export struct InboxView {
     });
   }
 
+  runLoadOlder(): void {
+    if (this.store.loadingOlder || this.store.syncing) {
+      return;
+    }
+    this.store.loadOlderEmailsNative(this.store.activeFolder, this.store.activeAccountId).then((msg: string) => {
+      if (msg.length > 0) {
+        showLinenToast(this.getUIContext(), msg, msg.length > 26 ? 3200 : 2000);
+      }
+    }).catch((err: Object) => {
+      this.petShowToast(extractErrorMessage(err, '加载更早邮件失败'));
+    });
+  }
+
   runRefreshFolders(): void {
     this.store.refreshFoldersNative().then((msg: string) => {
       this.petShowToast(msg);
@@ -914,12 +927,48 @@ export struct InboxView {
             }, (email: EmailItem): string => email.id)
 
             ListItem() {
-              Text('已加载全部历史邮件')
-                .fontSize(12)
-                .fontColor(LinenColors.outline)
+              if (!this.searchOpen && this.currentFilter === 'all' &&
+                this.store.canLoadOlderFor(this.store.activeFolder)) {
+                Column() {
+                  if (this.store.hasMoreOlderFor(this.store.activeFolder, this.store.activeAccountId)) {
+                    Row({ space: 6 }) {
+                      LinenIcon({
+                        iconName: 'sync',
+                        iconSize: 15,
+                        iconColor: this.store.loadingOlder ? LinenColors.primary : LinenColors.onSurfaceVariant
+                      })
+                      Text(this.store.loadingOlder ? '正在静默加载更早邮件...' : '加载更早邮件（每次 30 封）')
+                        .fontSize(13)
+                        .fontWeight(FontWeight.Medium)
+                        .fontColor(this.store.loadingOlder ? LinenColors.primary : LinenColors.onSurfaceVariant)
+                    }
+                    .width('100%')
+                    .height(42)
+                    .justifyContent(FlexAlign.Center)
+                    .alignItems(VerticalAlign.Center)
+                    .borderRadius(12)
+                    .backgroundColor(LinenColors.surfaceLow)
+                    .opacity(this.store.loadingOlder || this.store.syncing ? 0.65 : 1)
+                    .onClick(() => this.runLoadOlder())
+                  } else {
+                    Text('已加载全部历史邮件')
+                      .fontSize(12)
+                      .fontColor(LinenColors.outline)
+                      .width('100%')
+                      .textAlign(TextAlign.Center)
+                      .padding({ top: 4 })
+                  }
+                }
                 .width('100%')
-                .textAlign(TextAlign.Center)
-                .padding({ top: 16, bottom: 84 })
+                .padding({ top: 12, bottom: 84, left: 4, right: 4 })
+              } else {
+                Text('已加载全部历史邮件')
+                  .fontSize(12)
+                  .fontColor(LinenColors.outline)
+                  .width('100%')
+                  .textAlign(TextAlign.Center)
+                  .padding({ top: 16, bottom: 84 })
+              }
             }
           }
           .width('100%')
