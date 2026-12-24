@@ -1,7 +1,7 @@
 import { Want } from '@kit.AbilityKit';
 import { webview } from '@kit.ArkWeb';
 import { pasteboard } from '@kit.BasicServicesKit';
-import { LinenColors } from '../theme/LinenTheme';
+import { LinenColors, LinenRadii } from '../theme/LinenTheme';
 import { LinenIcon } from '../common/LinenIcon';
 import { showLinenToast } from '../common/LinenToast';
 import { LinenAvatar, LinenIconButton, LinenTagPill } from '../common/LinenWidgets';
@@ -498,7 +498,7 @@ export struct EmailDetailView {
           }
           .height(32)
           .padding({ left: 10, right: 10 })
-          .borderRadius(16)
+          .borderRadius(LinenRadii.chip)
           .backgroundColor(LinenColors.surfaceLow)
           .onClick(() => this.handleSaveAttachment(att))
         }, (att: MailAttachment, idx: number): string => `strip-${att.id}-${att.name}-${idx}`)
@@ -510,7 +510,7 @@ export struct EmailDetailView {
             .fontColor(LinenColors.primary)
             .height(32)
             .padding({ left: 10, right: 10 })
-            .borderRadius(16)
+            .borderRadius(LinenRadii.chip)
             .backgroundColor(LinenColors.surfaceContainer)
             .onClick(() => {
               this.sheetMode = 'attachments';
@@ -527,99 +527,102 @@ export struct EmailDetailView {
 
   @Builder
   headerBar(item: EmailItem) {
-    Row({ space: 2 }) {
-      LinenIconButton({
-        buttonIcon: 'back',
-        buttonSize: 36,
-        buttonIconSize: 20,
-        onButtonTap: () => this.onClose()
-      })
+    Column() {
+      Row({ space: 2 }) {
+        LinenIconButton({
+          buttonIcon: 'back',
+          buttonSize: 36,
+          buttonIconSize: 20,
+          onButtonTap: () => this.onClose()
+        })
 
-      Text('邮件详情')
-        .fontSize(16.5)
-        .fontWeight(FontWeight.Bold)
-        .fontColor(LinenColors.onSurface)
-        .layoutWeight(1)
-        .maxLines(1)
-        .textOverflow({ overflow: TextOverflow.Ellipsis })
-        .margin({ left: 2 })
+        Text('邮件详情')
+          .fontSize(16.5)
+          .fontWeight(FontWeight.Bold)
+          .fontColor(LinenColors.onSurface)
+          .layoutWeight(1)
+          .maxLines(1)
+          .textOverflow({ overflow: TextOverflow.Ellipsis })
+          .margin({ left: 2 })
 
-      if (item.allAttachments.length > 0) {
-        Stack({ alignContent: Alignment.TopEnd }) {
-          LinenIconButton({
-            buttonIcon: 'paperclip',
-            buttonSize: 36,
-            buttonIconSize: 19,
-            buttonColor: LinenColors.onSurfaceVariant,
-            onButtonTap: () => {
-              this.sheetMode = 'attachments';
-            }
-          })
-          Text(`${item.allAttachments.length}`)
-            .fontSize(9)
-            .fontWeight(FontWeight.Bold)
-            .fontColor(LinenColors.onPrimary)
-            .textAlign(TextAlign.Center)
-            .constraintSize({ minWidth: 14 })
-            .height(14)
-            .padding({ left: 3, right: 3 })
-            .borderRadius(7)
-            .backgroundColor(LinenColors.primary)
-            .margin({ top: 3, right: 2 })
+        if (item.allAttachments.length > 0) {
+          Stack({ alignContent: Alignment.TopEnd }) {
+            LinenIconButton({
+              buttonIcon: 'paperclip',
+              buttonSize: 36,
+              buttonIconSize: 19,
+              buttonColor: LinenColors.onSurfaceVariant,
+              onButtonTap: () => {
+                this.sheetMode = 'attachments';
+              }
+            })
+            Text(`${item.allAttachments.length}`)
+              .fontSize(9)
+              .fontWeight(FontWeight.Bold)
+              .fontColor(LinenColors.onPrimary)
+              .textAlign(TextAlign.Center)
+              .constraintSize({ minWidth: 14 })
+              .height(14)
+              .padding({ left: 3, right: 3 })
+              .borderRadius(LinenRadii.badge)
+              .backgroundColor(LinenColors.primary)
+              .margin({ top: 3, right: 2 })
+          }
+          .width(36)
+          .height(36)
         }
-        .width(36)
-        .height(36)
+
+        LinenIconButton({
+          buttonIcon: 'sparkle',
+          buttonSize: 36,
+          buttonIconSize: 19,
+          buttonColor: (this.translating || this.summarizing || this.hasAiResult)
+            ? LinenColors.primary
+            : LinenColors.onSurfaceVariant,
+          buttonBackground: (this.translating || this.summarizing || this.hasAiResult)
+            ? LinenColors.surfaceLow
+            : Color.Transparent,
+          onButtonTap: () => {
+            this.openAiSheet(this.translatedText.length > 0 && this.summaryText.length === 0 ? 'translate' : 'summary');
+          }
+        })
+
+        LinenIconButton({
+          buttonIcon: item.starred ? 'starFilled' : 'star',
+          buttonSize: 36,
+          buttonIconSize: 19,
+          buttonColor: item.starred ? LinenColors.primary : LinenColors.onSurfaceVariant,
+          onButtonTap: () => {
+            this.store.toggleStar(item.id);
+          }
+        })
+
+        LinenIconButton({
+          buttonIcon: 'trash',
+          buttonSize: 36,
+          buttonIconSize: 19,
+          onButtonTap: () => {
+            this.store.trashEmail(item.id);
+            this.petShowToast('已移入回收站');
+            this.onClose();
+          }
+        })
+
+        LinenIconButton({
+          buttonIcon: 'more',
+          buttonSize: 36,
+          buttonIconSize: 19,
+          onButtonTap: () => {
+            this.sheetMode = 'more';
+          }
+        })
       }
-
-      LinenIconButton({
-        buttonIcon: 'sparkle',
-        buttonSize: 36,
-        buttonIconSize: 19,
-        buttonColor: (this.translating || this.summarizing || this.hasAiResult)
-          ? LinenColors.primary
-          : LinenColors.onSurfaceVariant,
-        buttonBackground: (this.translating || this.summarizing || this.hasAiResult)
-          ? LinenColors.surfaceLow
-          : Color.Transparent,
-        onButtonTap: () => {
-          this.openAiSheet(this.translatedText.length > 0 && this.summaryText.length === 0 ? 'translate' : 'summary');
-        }
-      })
-
-      LinenIconButton({
-        buttonIcon: item.starred ? 'starFilled' : 'star',
-        buttonSize: 36,
-        buttonIconSize: 19,
-        buttonColor: item.starred ? LinenColors.primary : LinenColors.onSurfaceVariant,
-        onButtonTap: () => {
-          this.store.toggleStar(item.id);
-        }
-      })
-
-      LinenIconButton({
-        buttonIcon: 'trash',
-        buttonSize: 36,
-        buttonIconSize: 19,
-        onButtonTap: () => {
-          this.store.trashEmail(item.id);
-          this.petShowToast('已移入回收站');
-          this.onClose();
-        }
-      })
-
-      LinenIconButton({
-        buttonIcon: 'more',
-        buttonSize: 36,
-        buttonIconSize: 19,
-        onButtonTap: () => {
-          this.sheetMode = 'more';
-        }
-      })
+      .width('100%')
+      .height(44)
+      .padding({ left: 6, right: 6 })
     }
     .width('100%')
-    .height(44)
-    .padding({ left: 6, right: 6 })
-    .margin({ top: 4 })
+    .padding({ top: this.store.topSafeAreaVp + 2 })
     .backgroundColor(LinenColors.background)
   }
 
@@ -792,126 +795,130 @@ export struct EmailDetailView {
 
   @Builder
   pinnedReplyBar(item: EmailItem) {
-    Column({ space: 8 }) {
-      if (!this.quickReplyExpanded) {
-        Row({ space: 8 }) {
+    Column() {
+      Column({ space: 8 }) {
+        if (!this.quickReplyExpanded) {
           Row({ space: 6 }) {
-            LinenIcon({ iconName: 'pencil', iconSize: 15, iconColor: LinenColors.onSurfaceVariant })
-            Text(this.replyText.trim().length > 0
-              ? `[草稿] ${this.replyText.trim()}`
-              : `快速回复 ${item.sender}…`)
-              .fontSize(13)
-              .fontColor(this.replyText.trim().length > 0 ? LinenColors.primary : LinenColors.onSurfaceVariant)
+            Row({ space: 6 }) {
+              LinenIcon({ iconName: 'pencil', iconSize: 15, iconColor: LinenColors.onSurfaceVariant })
+              Text(this.replyText.trim().length > 0
+                ? `[草稿] ${this.replyText.trim()}`
+                : `快速回复 ${item.sender}…`)
+                .fontSize(13)
+                .fontColor(this.replyText.trim().length > 0 ? LinenColors.primary : LinenColors.onSurfaceVariant)
+                .maxLines(1)
+                .textOverflow({ overflow: TextOverflow.Ellipsis })
+                .layoutWeight(1)
+            }
+            .layoutWeight(1)
+            .height(38)
+            .padding({ left: 12, right: 12 })
+            .borderRadius(LinenRadii.button)
+            .backgroundColor(LinenColors.surfaceLow)
+            .onClick(() => {
+              this.quickReplyExpanded = true;
+            })
+
+            Stack() {
+              LinenIcon({ iconName: 'reply', iconSize: 19, iconColor: LinenColors.primary })
+            }
+            .width(38)
+            .height(38)
+            .borderRadius(LinenRadii.chip)
+            .onClick(() => this.openFullReply())
+
+            Stack() {
+              LinenIcon({ iconName: 'forward', iconSize: 19, iconColor: LinenColors.onSurfaceVariant })
+            }
+            .width(38)
+            .height(38)
+            .borderRadius(LinenRadii.chip)
+            .onClick(() => this.onForward(this.detailEmailId))
+          }
+          .width('100%')
+          .alignItems(VerticalAlign.Center)
+        } else {
+          Row({ space: 6 }) {
+            Text(`回复 ${item.sender}`)
+              .fontSize(12)
+              .fontWeight(FontWeight.Medium)
+              .fontColor(LinenColors.onSurfaceVariant)
               .maxLines(1)
               .textOverflow({ overflow: TextOverflow.Ellipsis })
               .layoutWeight(1)
-          }
-          .layoutWeight(1)
-          .height(40)
-          .padding({ left: 12, right: 12 })
-          .borderRadius(20)
-          .backgroundColor(LinenColors.surfaceLow)
-          .onClick(() => {
-            this.quickReplyExpanded = true;
-          })
 
-          Row({ space: 4 }) {
-            LinenIcon({ iconName: 'reply', iconSize: 15, iconColor: LinenColors.onPrimary })
-            Text('回复')
-              .fontSize(13)
-              .fontWeight(FontWeight.Medium)
-              .fontColor(LinenColors.onPrimary)
-          }
-          .height(40)
-          .padding({ left: 14, right: 15 })
-          .borderRadius(20)
-          .backgroundColor(LinenColors.primary)
-          .onClick(() => this.openFullReply())
-
-          LinenIconButton({
-            buttonIcon: 'forward',
-            buttonSize: 40,
-            buttonIconSize: 18,
-            buttonColor: LinenColors.primary,
-            buttonBackground: LinenColors.surfaceLow,
-            onButtonTap: () => this.onForward(this.detailEmailId)
-          })
-        }
-        .width('100%')
-        .alignItems(VerticalAlign.Center)
-      } else {
-        Row({ space: 6 }) {
-          Text(`回复 ${item.sender}`)
-            .fontSize(12)
-            .fontWeight(FontWeight.Medium)
-            .fontColor(LinenColors.onSurfaceVariant)
-            .maxLines(1)
-            .textOverflow({ overflow: TextOverflow.Ellipsis })
-            .layoutWeight(1)
-
-          Row({ space: 4 }) {
-            LinenIcon({ iconName: 'compose', iconSize: 14, iconColor: LinenColors.primary })
-            Text('展开完整写信页')
-              .fontSize(11.5)
-              .fontWeight(FontWeight.Medium)
-              .fontColor(LinenColors.primary)
-          }
-          .height(26)
-          .padding({ left: 9, right: 9 })
-          .borderRadius(13)
-          .backgroundColor(LinenColors.surfaceLow)
-          .onClick(() => this.openFullReply())
-
-          LinenIconButton({
-            buttonIcon: 'chevronDown',
-            buttonSize: 28,
-            buttonIconSize: 17,
-            buttonColor: LinenColors.onSurfaceVariant,
-            onButtonTap: () => {
-              this.quickReplyExpanded = false;
+            Row({ space: 4 }) {
+              LinenIcon({ iconName: 'compose', iconSize: 14, iconColor: LinenColors.primary })
+              Text('展开完整写信页')
+                .fontSize(11.5)
+                .fontWeight(FontWeight.Medium)
+                .fontColor(LinenColors.primary)
             }
-          })
-        }
-        .width('100%')
-        .height(28)
-        .alignItems(VerticalAlign.Center)
-
-        Row({ space: 8 }) {
-          TextArea({ text: this.replyText, placeholder: '写一句简短回复...' })
-            .fontSize(13.5)
-            .fontColor(LinenColors.onSurface)
-            .placeholderColor(LinenColors.outline)
+            .height(26)
+            .padding({ left: 9, right: 9 })
+            .borderRadius(LinenRadii.chip)
             .backgroundColor(LinenColors.surfaceLow)
-            .borderRadius(16)
-            .height(78)
-            .padding({ left: 12, right: 12, top: 8, bottom: 8 })
-            .layoutWeight(1)
-            .onChange((value: string) => {
-              this.replyText = value;
-            })
+            .onClick(() => this.openFullReply())
 
-          Stack() {
-            LinenIcon({ iconName: 'send', iconSize: 18, iconColor: LinenColors.onPrimary })
+            LinenIconButton({
+              buttonIcon: 'chevronDown',
+              buttonSize: 28,
+              buttonIconSize: 17,
+              buttonColor: LinenColors.onSurfaceVariant,
+              onButtonTap: () => {
+                this.quickReplyExpanded = false;
+              }
+            })
           }
-          .width(42)
-          .height(42)
-          .borderRadius(21)
-          .backgroundColor(this.sendingReply || this.replyText.trim().length === 0
-            ? LinenColors.outline
-            : LinenColors.primary)
-          .onClick(() => this.sendQuickReply(item))
+          .width('100%')
+          .height(28)
+          .alignItems(VerticalAlign.Center)
+
+          Row({ space: 8 }) {
+            TextArea({ text: this.replyText, placeholder: '写一句简短回复...' })
+              .fontSize(13.5)
+              .fontColor(LinenColors.onSurface)
+              .placeholderColor(LinenColors.outline)
+              .backgroundColor(LinenColors.surfaceLow)
+              .borderRadius(LinenRadii.button)
+              .height(78)
+              .padding({ left: 12, right: 12, top: 8, bottom: 8 })
+              .layoutWeight(1)
+              .onChange((value: string) => {
+                this.replyText = value;
+              })
+
+            Stack() {
+              LinenIcon({ iconName: 'send', iconSize: 18, iconColor: LinenColors.onPrimary })
+            }
+            .width(42)
+            .height(42)
+            .borderRadius(LinenRadii.button)
+            .backgroundColor(this.sendingReply || this.replyText.trim().length === 0
+              ? LinenColors.outline
+              : LinenColors.primary)
+            .onClick(() => this.sendQuickReply(item))
+          }
+          .width('100%')
+          .alignItems(VerticalAlign.Bottom)
         }
-        .width('100%')
-        .alignItems(VerticalAlign.Bottom)
       }
+      .width('100%')
+      .padding({ left: 8, right: 8, top: 8, bottom: 8 })
+      .borderRadius(LinenRadii.floatingBar)
+      .backgroundColor('#E6FFFFFF')
+      .backgroundBlurStyle(BlurStyle.Thin)
+      .border({ width: 0.5, color: '#73DDC1B3' })
+      .shadow({
+        radius: 22,
+        color: 'rgba(45,34,29,0.08)',
+        offsetX: 0,
+        offsetY: 6
+      })
     }
     .width('100%')
-    .padding({ left: 12, right: 12, top: 8, bottom: 10 })
-    .backgroundColor(LinenColors.surfaceLowest)
-    .border({
-      width: { top: 0.5 },
-      color: '#8CDDC1B3'
-    })
+    .padding({ left: 16, right: 16, bottom: this.store.bottomSafeAreaVp + 8 })
+    .hitTestBehavior(HitTestMode.Transparent)
   }
 
   @Builder
@@ -967,23 +974,23 @@ export struct EmailDetailView {
       }
       .width('100%')
 
-      Row({ space: 8 }) {
+      Row({ space: 2 }) {
         Row({ space: 5 }) {
           LinenIcon({
             iconName: 'sparkle',
             iconSize: 14,
-            iconColor: this.aiTab === 'summary' ? LinenColors.onPrimary : LinenColors.onSurfaceVariant
+            iconColor: this.aiTab === 'summary' ? LinenColors.primary : LinenColors.onSurfaceVariant
           })
           Text('3 行要点提炼')
             .fontSize(12.5)
-            .fontWeight(FontWeight.Medium)
-            .fontColor(this.aiTab === 'summary' ? LinenColors.onPrimary : LinenColors.onSurfaceVariant)
+            .fontWeight(this.aiTab === 'summary' ? FontWeight.Medium : FontWeight.Normal)
+            .fontColor(this.aiTab === 'summary' ? LinenColors.primary : LinenColors.onSurfaceVariant)
         }
         .layoutWeight(1)
-        .height(36)
+        .height(30)
         .justifyContent(FlexAlign.Center)
-        .borderRadius(18)
-        .backgroundColor(this.aiTab === 'summary' ? LinenColors.primary : LinenColors.surfaceLow)
+        .borderRadius(LinenRadii.segmentThumb)
+        .backgroundColor(this.aiTab === 'summary' ? LinenColors.surfaceLowest : Color.Transparent)
         .onClick(() => {
           this.aiTab = 'summary';
           if (this.summaryText.length === 0 && !this.summarizing) {
@@ -995,18 +1002,18 @@ export struct EmailDetailView {
           LinenIcon({
             iconName: 'translate',
             iconSize: 14,
-            iconColor: this.aiTab === 'translate' ? LinenColors.onPrimary : LinenColors.onSurfaceVariant
+            iconColor: this.aiTab === 'translate' ? LinenColors.primary : LinenColors.onSurfaceVariant
           })
           Text('翻译整封邮件')
             .fontSize(12.5)
-            .fontWeight(FontWeight.Medium)
-            .fontColor(this.aiTab === 'translate' ? LinenColors.onPrimary : LinenColors.onSurfaceVariant)
+            .fontWeight(this.aiTab === 'translate' ? FontWeight.Medium : FontWeight.Normal)
+            .fontColor(this.aiTab === 'translate' ? LinenColors.primary : LinenColors.onSurfaceVariant)
         }
         .layoutWeight(1)
-        .height(36)
+        .height(30)
         .justifyContent(FlexAlign.Center)
-        .borderRadius(18)
-        .backgroundColor(this.aiTab === 'translate' ? LinenColors.primary : LinenColors.surfaceLow)
+        .borderRadius(LinenRadii.segmentThumb)
+        .backgroundColor(this.aiTab === 'translate' ? LinenColors.surfaceLowest : Color.Transparent)
         .onClick(() => {
           this.aiTab = 'translate';
           if (this.translatedText.length === 0 && !this.translating) {
@@ -1015,6 +1022,9 @@ export struct EmailDetailView {
         })
       }
       .width('100%')
+      .padding(3)
+      .borderRadius(LinenRadii.segmentTrack)
+      .backgroundColor('#F5E5DD')
 
       if (this.aiTab === 'translate') {
         Row({ space: 6 }) {
@@ -1029,7 +1039,7 @@ export struct EmailDetailView {
                 ? LinenColors.primary
                 : LinenColors.onSurfaceVariant)
               .padding({ left: 10, right: 10, top: 4, bottom: 4 })
-              .borderRadius(12)
+              .borderRadius(LinenRadii.chip)
               .backgroundColor(this.store.settings.translationTargetLang === opt.code
                 ? LinenColors.surfaceContainer
                 : LinenColors.surfaceLow)
@@ -1077,7 +1087,7 @@ export struct EmailDetailView {
                   .fontWeight(FontWeight.Medium)
                   .fontColor(LinenColors.onPrimary)
                   .padding({ left: 18, right: 18, top: 9, bottom: 9 })
-                  .borderRadius(18)
+                  .borderRadius(LinenRadii.button)
                   .backgroundColor(LinenColors.primary)
                   .onClick(() => this.runSummary(item, false))
               }
@@ -1114,7 +1124,7 @@ export struct EmailDetailView {
                   .fontWeight(FontWeight.Medium)
                   .fontColor(LinenColors.onPrimary)
                   .padding({ left: 18, right: 18, top: 9, bottom: 9 })
-                  .borderRadius(18)
+                  .borderRadius(LinenRadii.button)
                   .backgroundColor(LinenColors.primary)
                   .onClick(() => this.runTranslation(item, false))
               }
@@ -1139,7 +1149,7 @@ export struct EmailDetailView {
             .textAlign(TextAlign.Center)
             .layoutWeight(1)
             .height(38)
-            .borderRadius(19)
+            .borderRadius(LinenRadii.button)
             .backgroundColor(LinenColors.surfaceLow)
             .onClick(() => {
               if (this.aiTab === 'summary') {
@@ -1156,7 +1166,7 @@ export struct EmailDetailView {
             .textAlign(TextAlign.Center)
             .layoutWeight(1)
             .height(38)
-            .borderRadius(19)
+            .borderRadius(LinenRadii.button)
             .backgroundColor(LinenColors.primary)
             .onClick(() => {
               this.handleCopyAiResult(this.aiTab === 'summary' ? this.summaryText : this.translatedText);
@@ -1233,7 +1243,7 @@ export struct EmailDetailView {
 
   @Builder
   detailBody(item: EmailItem) {
-    Stack({ alignContent: Alignment.BottomEnd }) {
+    Stack({ alignContent: Alignment.Bottom }) {
       Column() {
         this.headerBar(item)
 
@@ -1327,7 +1337,7 @@ export struct EmailDetailView {
               .margin({ top: 4 })
             }
 
-            Blank().height(20)
+            Blank().height(this.store.bottomSafeAreaVp + 96)
           }
           .width('100%')
           .padding({ left: 16, right: 16, top: 4, bottom: 16 })
@@ -1337,11 +1347,20 @@ export struct EmailDetailView {
         .scrollBar(BarState.Off)
         .edgeEffect(EdgeEffect.Spring)
         .align(Alignment.Top)
-
-        this.pinnedReplyBar(item)
       }
       .width('100%')
       .height('100%')
+
+      Column()
+        .width('100%')
+        .height(this.store.bottomSafeAreaVp + 80)
+        .hitTestBehavior(HitTestMode.None)
+        .linearGradient({
+          direction: GradientDirection.Bottom,
+          colors: [['#00FFF8F6', 0.0], ['#D9FFF8F6', 0.58], ['#FFFFF8F6', 1.0]]
+        })
+
+      this.pinnedReplyBar(item)
 
       if (this.sheetMode.length > 0) {
         Column() {
@@ -1373,8 +1392,8 @@ export struct EmailDetailView {
           }
           .width('100%')
           .backgroundColor(LinenColors.surfaceLowest)
-          .borderRadius({ topLeft: 24, topRight: 24 })
-          .padding({ bottom: 8 })
+          .borderRadius({ topLeft: LinenRadii.sheet, topRight: LinenRadii.sheet })
+          .padding({ bottom: this.store.bottomSafeAreaVp + 8 })
         }
         .width('100%')
         .height('100%')

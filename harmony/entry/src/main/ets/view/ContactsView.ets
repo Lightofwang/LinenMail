@@ -1,4 +1,4 @@
-import { LinenColors } from '../theme/LinenTheme';
+import { LinenColors, LinenRadii } from '../theme/LinenTheme';
 import { LinenIcon } from '../common/LinenIcon';
 import { LinenAvatar } from '../common/LinenWidgets';
 import { ContactItem } from '../model/LinenModels';
@@ -57,13 +57,17 @@ export struct ContactsView {
   @Builder
   filterChip(label: string, key: string) {
     Text(label)
-      .fontSize(12)
-      .fontWeight(this.filterKey === key ? FontWeight.Bold : FontWeight.Normal)
-      .fontColor(this.filterKey === key ? LinenColors.onSurface : LinenColors.onSurfaceVariant)
-      .height(28)
+      .fontSize(12.5)
+      .fontWeight(this.filterKey === key ? FontWeight.Medium : FontWeight.Normal)
+      .fontColor(this.filterKey === key ? LinenColors.primary : LinenColors.onSurfaceVariant)
+      .height(30)
       .padding({ left: 11, right: 11 })
-      .borderRadius(14)
-      .backgroundColor(this.filterKey === key ? LinenColors.surfaceHighest : LinenColors.surfaceLow)
+      .borderRadius(LinenRadii.chip)
+      .backgroundColor(this.filterKey === key ? LinenColors.surfaceLow : Color.Transparent)
+      .border({
+        width: 0.5,
+        color: this.filterKey === key ? '#40903F00' : Color.Transparent
+      })
       .onClick(() => {
         this.filterKey = key;
       })
@@ -144,7 +148,7 @@ export struct ContactsView {
           }
           .padding({ left: 12, right: 10 })
           .height(38)
-          .borderRadius(19)
+          .borderRadius(LinenRadii.button)
           .backgroundColor(LinenColors.surfaceLowest)
           .layoutWeight(1)
 
@@ -223,6 +227,10 @@ export struct ContactsView {
             .padding({ top: 60 })
           }
         }
+
+        ListItem() {
+          Blank().height(this.store.bottomSafeAreaVp + 96)
+        }
       }
       .width('100%')
       .layoutWeight(1)
@@ -231,6 +239,7 @@ export struct ContactsView {
     }
     .width('100%')
     .height('100%')
+    .padding({ top: this.store.topSafeAreaVp })
     .backgroundColor(LinenColors.background)
   }
 }

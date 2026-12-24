@@ -117,7 +117,7 @@ export const ContactsView: React.FC<ContactsViewProps> = ({
         <div className="md:hidden shrink-0 flex flex-col gap-1.5 px-0.5">
           {mobileSearchOpen || isSearching ? (
             <div className="h-11 flex items-center gap-1.5">
-              <div className="flex-1 min-w-0 h-10 bg-light-surface-container-low rounded-full px-3 flex items-center gap-1.5 focus-within:ring-1 focus-within:ring-light-primary/60">
+              <div className="flex-1 min-w-0 h-10 bg-light-surface-container-low rounded-xl px-3 flex items-center gap-1.5 focus-within:ring-1 focus-within:ring-light-primary/60">
                 <span
                   className="material-symbols-outlined text-[19px] text-light-on-surface-variant shrink-0"
                   aria-hidden="true"
@@ -164,7 +164,7 @@ export const ContactsView: React.FC<ContactsViewProps> = ({
                   onSearchChange?.('');
                   onClearSearch?.();
                 }}
-                className="linen-touch-compact h-9 px-2 rounded-full font-label text-label-md text-light-primary active:bg-light-surface-container-low shrink-0 cursor-pointer"
+                className="linen-touch-compact h-9 px-2 rounded-lg font-label text-label-md text-light-primary active:bg-light-surface-container-low shrink-0 cursor-pointer"
               >
                 取消
               </button>
@@ -200,7 +200,7 @@ export const ContactsView: React.FC<ContactsViewProps> = ({
           )}
 
           <div
-            className="h-8 flex items-center gap-1.5 overflow-x-auto linen-scroll-x"
+            className="h-9 flex items-center gap-1.5 overflow-x-auto linen-scroll-x"
             role="group"
             aria-label="联系人筛选"
           >
@@ -218,10 +218,10 @@ export const ContactsView: React.FC<ContactsViewProps> = ({
                   type="button"
                   aria-pressed={active}
                   onClick={() => setCurrentGroup(grp.id)}
-                  className={`linen-touch-compact h-7 px-2.5 rounded-full font-label text-label-sm whitespace-nowrap shrink-0 transition-colors cursor-pointer ${
+                  className={`linen-touch-compact h-8 px-3 rounded-lg font-label text-[12.5px] whitespace-nowrap shrink-0 transition-colors cursor-pointer ${
                     active
-                      ? 'bg-light-surface-container-highest text-light-on-surface font-semibold'
-                      : 'bg-light-surface-container-low text-light-on-surface-variant active:bg-light-surface-container'
+                      ? 'bg-light-surface-container-low border border-light-primary/25 text-light-primary font-semibold'
+                      : 'bg-transparent border border-transparent text-light-on-surface-variant active:bg-light-surface-container-low/70'
                   }`}
                 >
                   {grp.label}
@@ -269,7 +269,7 @@ export const ContactsView: React.FC<ContactsViewProps> = ({
         </div>
 
         <ul
-          className="flex-1 min-h-0 overflow-y-auto pr-0.5 md:pr-1.5 pb-20 md:pb-0 linen-scroll flex flex-col gap-1 md:gap-1.5"
+          className="flex-1 min-h-0 overflow-y-auto pr-0.5 md:pr-1.5 pb-[120px] md:pb-6 linen-scroll flex flex-col gap-1 md:gap-1.5"
           role="listbox"
           aria-label="联系人列表"
         >
@@ -371,7 +371,7 @@ export const ContactsView: React.FC<ContactsViewProps> = ({
                 type="button"
                 onClick={() => onCloseMobileDetail?.()}
                 aria-label="返回联系人列表"
-                className="inline-flex items-center gap-1 min-h-[44px] px-2.5 rounded-full text-light-on-surface active:bg-light-surface-container-low font-label text-label-lg whitespace-nowrap cursor-pointer"
+                className="linen-touch-compact inline-flex items-center gap-1 min-h-[40px] px-2.5 rounded-lg text-light-on-surface active:bg-light-surface-container-low font-label text-label-lg whitespace-nowrap cursor-pointer"
               >
                 <span className="material-symbols-outlined text-title-lg" aria-hidden="true">
                   arrow_back
@@ -383,7 +383,7 @@ export const ContactsView: React.FC<ContactsViewProps> = ({
                   type="button"
                   onClick={() => onToggleStarContact(activeContact)}
                   aria-label="星标联系人"
-                  className={`inline-flex items-center justify-center w-11 h-11 rounded-full active:bg-light-surface-container transition-colors duration-state-change cursor-pointer ${
+                  className={`linen-touch-compact inline-flex items-center justify-center w-10 h-10 rounded-xl active:bg-light-surface-container transition-colors duration-state-change cursor-pointer ${
                     activeContact.starred ? 'text-light-primary' : 'text-light-on-surface-variant'
                   }`}
                 >
@@ -406,9 +406,9 @@ export const ContactsView: React.FC<ContactsViewProps> = ({
                     })
                   }
                   title={`给 ${activeContact.name} 写邮件`}
-                  className="inline-flex items-center gap-1 min-h-[40px] px-3.5 rounded-full bg-light-primary text-light-on-primary font-label text-label-md whitespace-nowrap cursor-pointer"
+                  className="linen-touch-compact inline-flex items-center gap-1 min-h-[36px] px-3 rounded-xl bg-light-primary text-light-on-primary font-label text-label-md whitespace-nowrap cursor-pointer"
                 >
-                  <span className="material-symbols-outlined text-title-md" aria-hidden="true">
+                  <span className="material-symbols-outlined text-[18px]" aria-hidden="true">
                     edit_square
                   </span>
                   <span>写邮件</span>
@@ -430,7 +430,7 @@ export const ContactsView: React.FC<ContactsViewProps> = ({
                     <h2 className="font-headline text-headline-md text-light-on-surface truncate">
                       {activeContact.name}
                     </h2>
-                    <span className="px-gutter-sm py-0.5 rounded-full bg-light-secondary-container text-light-on-secondary-container font-label text-label-sm shrink-0">
+                    <span className="px-gutter-sm py-0.5 rounded-md md:rounded-full bg-light-secondary-container text-light-on-secondary-container font-label text-label-sm shrink-0">
                       {activeContact.groupLabel}
                     </span>
                   </div>
@@ -486,9 +486,9 @@ export const ContactsView: React.FC<ContactsViewProps> = ({
                   aria-selected={currentTab === 'attachments'}
                   type="button"
                   onClick={() => setCurrentTab('attachments')}
-                  className={`px-3.5 sm:px-gutter-md py-1.5 rounded-full font-label text-label-md whitespace-nowrap transition-colors duration-state-change cursor-pointer ${
+                  className={`linen-touch-compact px-3.5 sm:px-gutter-md py-1.5 rounded-lg md:rounded-full font-label text-label-md whitespace-nowrap transition-colors duration-state-change cursor-pointer ${
                     currentTab === 'attachments'
-                      ? 'bg-light-surface-container-highest text-light-on-surface'
+                      ? 'bg-light-surface-container-low border border-light-primary/25 text-light-primary font-semibold md:border-transparent md:bg-light-surface-container-highest md:text-light-on-surface md:font-normal'
                       : 'text-light-on-surface-variant hover:bg-light-surface-container-low'
                   }`}
                 >
@@ -499,9 +499,9 @@ export const ContactsView: React.FC<ContactsViewProps> = ({
                   aria-selected={currentTab === 'threads'}
                   type="button"
                   onClick={() => setCurrentTab('threads')}
-                  className={`px-3.5 sm:px-gutter-md py-1.5 rounded-full font-label text-label-md whitespace-nowrap transition-colors duration-state-change cursor-pointer ${
+                  className={`linen-touch-compact px-3.5 sm:px-gutter-md py-1.5 rounded-lg md:rounded-full font-label text-label-md whitespace-nowrap transition-colors duration-state-change cursor-pointer ${
                     currentTab === 'threads'
-                      ? 'bg-light-surface-container-highest text-light-on-surface'
+                      ? 'bg-light-surface-container-low border border-light-primary/25 text-light-primary font-semibold md:border-transparent md:bg-light-surface-container-highest md:text-light-on-surface md:font-normal'
                       : 'text-light-on-surface-variant hover:bg-light-surface-container-low'
                   }`}
                 >
@@ -642,7 +642,7 @@ export const ContactsView: React.FC<ContactsViewProps> = ({
                   body: '',
                 })
               }
-              className="mt-1 inline-flex items-center justify-center gap-gutter-sm px-gutter-lg py-gutter-sm rounded-full bg-light-primary text-light-on-primary hover:bg-light-primary-container transition-colors duration-state-change whitespace-nowrap cursor-pointer"
+              className="mt-1 inline-flex items-center justify-center gap-gutter-sm px-gutter-lg py-gutter-sm rounded-xl md:rounded-full bg-light-primary text-light-on-primary hover:bg-light-primary-container transition-colors duration-state-change whitespace-nowrap cursor-pointer"
             >
               <span className="material-symbols-outlined text-title-lg" aria-hidden="true">
                 edit_square

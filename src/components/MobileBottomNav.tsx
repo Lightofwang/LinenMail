@@ -65,44 +65,54 @@ export const MobileBottomNav: React.FC<MobileBottomNavProps> = ({
   ];
 
   return (
-    <nav
-      aria-label="移动端底部导航"
-      className="md:hidden fixed bottom-0 inset-x-0 z-40 bg-light-surface-container-lowest/95 backdrop-blur-md border-t border-light-outline-variant/35 shadow-[0_-4px_20px_-6px_rgba(35,25,20,0.08)] pb-safe"
-    >
-      <div className="grid grid-cols-4 h-[56px] px-1">
-        {items.map((item) => (
-          <button
-            key={item.id}
-            type="button"
-            onClick={item.onClick}
-            aria-current={item.active ? 'page' : undefined}
-            className={`relative flex flex-col items-center justify-center gap-0.5 min-h-[44px] min-w-[44px] rounded-lg transition-colors duration-state-change cursor-pointer ${
-              item.active
-                ? 'text-light-primary'
-                : 'text-light-on-surface-variant active:bg-light-surface-container-low'
-            }`}
-          >
-            <span className="relative inline-flex items-center justify-center">
-              <span
-                className={`material-symbols-outlined text-[22px] ${
-                  item.active ? 'material-symbols-filled' : ''
-                }`}
-                aria-hidden="true"
-              >
-                {item.icon}
-              </span>
-              {item.badge !== undefined && (
-                <span className="absolute -top-1 -right-3 min-w-[16px] h-[16px] px-1 rounded-full bg-light-secondary text-light-on-secondary font-mono text-[10px] leading-[16px] text-center tabular-nums">
-                  {item.badge > 99 ? '99+' : item.badge}
+    <>
+      <div
+        aria-hidden="true"
+        className="pointer-events-none fixed bottom-0 inset-x-0 z-30 h-28 bg-gradient-to-t from-light-background via-light-background/85 to-transparent md:hidden"
+      />
+      <nav
+        aria-label="移动端底部导航"
+        className="md:hidden fixed inset-x-4 z-40 bottom-[calc(env(safe-area-inset-bottom,0px)+10px)] h-[60px] rounded-[22px] bg-white/88 backdrop-blur-xl border border-light-outline-variant/45 shadow-[0_10px_28px_rgba(45,34,29,0.08)]"
+      >
+        <div className="grid grid-cols-4 h-full px-1.5 py-1.5 gap-1">
+          {items.map((item) => (
+            <button
+              key={item.id}
+              type="button"
+              onClick={item.onClick}
+              aria-current={item.active ? 'page' : undefined}
+              className={`linen-touch-compact relative flex flex-col items-center justify-center gap-0.5 h-full rounded-[14px] transition-colors duration-state-change cursor-pointer ${
+                item.active
+                  ? 'bg-light-surface-container-low text-light-primary'
+                  : 'text-light-outline active:bg-light-surface-container-low/60'
+              }`}
+            >
+              <span className="relative inline-flex items-center justify-center">
+                <span
+                  className={`material-symbols-outlined text-[21px] leading-none ${
+                    item.active ? 'material-symbols-filled' : ''
+                  }`}
+                  aria-hidden="true"
+                >
+                  {item.icon}
                 </span>
-              )}
-            </span>
-            <span className="font-label text-[11px] leading-tight whitespace-nowrap">
-              {item.label}
-            </span>
-          </button>
-        ))}
-      </div>
-    </nav>
+                {item.badge !== undefined && (
+                  <span className="absolute -top-1 -right-3 min-w-[16px] h-[16px] px-1 rounded-[6px] bg-light-secondary text-light-on-secondary font-mono text-[10px] leading-[16px] text-center tabular-nums">
+                    {item.badge > 99 ? '99+' : item.badge}
+                  </span>
+                )}
+              </span>
+              <span
+                className={`font-label text-[10.5px] leading-tight whitespace-nowrap ${
+                  item.active ? 'font-semibold' : 'font-normal'
+                }`}
+              >
+                {item.label}
+              </span>
+            </button>
+          ))}
+        </div>
+      </nav>
+    </>
   );
 };

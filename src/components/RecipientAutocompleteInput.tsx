@@ -182,7 +182,7 @@ export const RecipientAutocompleteInput: React.FC<RecipientAutocompleteInputProp
           <span
             key={email}
             title={email}
-            className="inline-flex items-center gap-1 pl-2.5 pr-1 py-0.5 sm:pl-gutter-md sm:pr-gutter-xs sm:py-gutter-xs rounded-full bg-light-surface-container text-light-on-surface border border-light-outline-variant/30 sm:border-transparent sm:bg-light-secondary-container sm:text-light-on-secondary-container max-w-full"
+            className="inline-flex items-center gap-1 pl-2.5 pr-1 py-0.5 sm:pl-2.5 sm:pr-1 sm:py-0.5 rounded-lg bg-light-surface-container text-light-on-surface border border-light-outline-variant/35 sm:border-transparent sm:bg-light-secondary-container sm:text-light-on-secondary-container max-w-full"
           >
             <span className="font-label text-[12.5px] sm:text-label-md truncate max-w-[160px] sm:max-w-[260px]">
               {formatChipLabel(email)}
@@ -329,7 +329,7 @@ export const RecipientAutocompleteInput: React.FC<RecipientAutocompleteInputProp
                 </div>
 
                 {sourceTag && (
-                  <span className="shrink-0 px-2 py-0.5 rounded-full bg-light-surface-container-low text-light-on-surface-variant font-label text-label-sm">
+                  <span className="shrink-0 px-2 py-0.5 rounded-md bg-light-surface-container-low text-light-on-surface-variant font-label text-label-sm">
                     {sourceTag}
                   </span>
                 )}

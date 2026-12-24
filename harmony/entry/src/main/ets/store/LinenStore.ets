@@ -198,6 +198,8 @@ export class LinenStore {
   @Trace olderStateVersion: number = 0;
   @Trace lastSyncLabel: string = '尚未同步';
   @Trace selectedContactId: string = '';
+  @Trace topSafeAreaVp: number = 38;
+  @Trace bottomSafeAreaVp: number = 22;
   private hasMoreOlderMap: Map<string, boolean> = new Map<string, boolean>();
 
   private constructor() {
@@ -217,6 +219,23 @@ export class LinenStore {
 
   getAbilityContext(): common.UIAbilityContext | null {
     return this.abilityContext;
+  }
+
+  updateTopSafeArea(topVp: number): void {
+    if (topVp > 0) {
+      this.topSafeAreaVp = Math.ceil(topVp);
+    }
+  }
+
+  updateBottomSafeArea(bottomVp: number): void {
+    if (bottomVp > 0) {
+      this.bottomSafeAreaVp = Math.ceil(bottomVp);
+    }
+  }
+
+  updateSafeArea(topVp: number, bottomVp: number): void {
+    this.updateTopSafeArea(topVp);
+    this.updateBottomSafeArea(bottomVp);
   }
 
   loadPreviewSeedData(): void {

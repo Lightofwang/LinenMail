@@ -1,6 +1,5 @@
-import { LinenColors } from '../theme/LinenTheme';
+import { LinenColors, LinenRadii } from '../theme/LinenTheme';
 import { LinenIcon } from '../common/LinenIcon';
-import { LinenBadge } from '../common/LinenWidgets';
 import { LinenStore } from '../store/LinenStore';
 import { InboxView } from '../view/InboxView';
 import { EmailDetailView } from '../view/EmailDetailView';
@@ -11,14 +10,6 @@ import { ContactDetailView } from '../view/ContactDetailView';
 import { SystemSettingsView } from '../view/SystemSettingsView';
 import { AccountView } from '../view/AccountView';
 import { OnboardingView } from '../view/OnboardingView';
-
-interface LinenTabSpec {
-  tabIndex: number;
-  tabLabel: string;
-  tabIcon: string;
-  tabFilledIcon: string;
-  tabBadge: number;
-}
 
 @Entry
 @ComponentV2
@@ -75,36 +66,73 @@ struct Index {
   }
 
   @Builder
-  tabItem($$: LinenTabSpec) {
-    Column({ space: 3 }) {
+  dockItem(tabIndex: number, tabLabel: string, tabIcon: string, tabFilledIcon: string) {
+    Column({ space: 2 }) {
       Stack() {
         LinenIcon({
-          iconName: $$.tabIndex === this.activeTab ? $$.tabFilledIcon : $$.tabIcon,
-          iconSize: 23,
-          iconColor: $$.tabIndex === this.activeTab ? LinenColors.primary : LinenColors.onSurfaceVariant
+          iconName: tabIndex === this.activeTab ? tabFilledIcon : tabIcon,
+          iconSize: 21,
+          iconColor: tabIndex === this.activeTab ? LinenColors.primary : LinenColors.onSurfaceVariant
         })
-        if ($$.tabBadge > 0) {
-          Column() {
-            LinenBadge({ badgeCount: $$.tabBadge })
-          }
-          .offset({ x: 13, y: -9 })
+        if (tabIndex === 0 && this.store.unreadCount > 0) {
+          Text(this.store.unreadCount > 99 ? '99+' : String(this.store.unreadCount))
+            .fontSize(9.5)
+            .fontWeight(FontWeight.Bold)
+            .fontColor(LinenColors.onPrimary)
+            .textAlign(TextAlign.Center)
+            .constraintSize({ minWidth: 16, minHeight: 15 })
+            .padding({ left: 4, right: 4, top: 1, bottom: 1 })
+            .borderRadius(LinenRadii.badge)
+            .backgroundColor(LinenColors.primary)
+            .offset({ x: 13, y: -8 })
         }
       }
       .width(28)
-      .height(24)
+      .height(22)
 
-      Text($$.tabLabel)
-        .fontSize(11)
-        .fontWeight($$.tabIndex === this.activeTab ? FontWeight.Medium : FontWeight.Normal)
-        .fontColor($$.tabIndex === this.activeTab ? LinenColors.primary : LinenColors.onSurfaceVariant)
+      Text(tabLabel)
+        .fontSize(10.5)
+        .fontWeight(tabIndex === this.activeTab ? FontWeight.Medium : FontWeight.Normal)
+        .fontColor(tabIndex === this.activeTab ? LinenColors.primary : LinenColors.onSurfaceVariant)
+        .maxLines(1)
+    }
+    .layoutWeight(1)
+    .height(48)
+    .justifyContent(FlexAlign.Center)
+    .borderRadius(LinenRadii.dockActive)
+    .backgroundColor(tabIndex === this.activeTab ? LinenColors.surfaceLow : Color.Transparent)
+    .onClick(() => {
+      this.activeTab = tabIndex;
+    })
+  }
+
+  @Builder
+  floatingBottomDock() {
+    Column() {
+      Row({ space: 4 }) {
+        this.dockItem(0, '邮件', 'mail', 'mailFilled')
+        this.dockItem(1, '联系人', 'group', 'groupFilled')
+        this.dockItem(2, '设置', 'sliders', 'slidersFilled')
+        this.dockItem(3, '账户', 'account', 'accountFilled')
+      }
+      .width('100%')
+      .height(60)
+      .padding({ left: 6, right: 6 })
+      .alignItems(VerticalAlign.Center)
+      .borderRadius(LinenRadii.dock)
+      .backgroundColor('#E6FFFFFF')
+      .backgroundBlurStyle(BlurStyle.Thin)
+      .border({ width: 0.5, color: '#73DDC1B3' })
+      .shadow({
+        radius: 24,
+        color: 'rgba(45,34,29,0.08)',
+        offsetX: 0,
+        offsetY: 8
+      })
     }
     .width('100%')
-    .height(56)
-    .justifyContent(FlexAlign.Center)
-    .border({
-      width: { top: 0.5 },
-      color: '#8CDDC1B3'
-    })
+    .padding({ left: 16, right: 16, bottom: this.store.bottomSafeAreaVp + 8 })
+    .hitTestBehavior(HitTestMode.Transparent)
   }
 
   @Builder
@@ -212,7 +240,7 @@ struct Index {
       }
       .height(42)
       .padding({ left: 22, right: 24 })
-      .borderRadius(21)
+      .borderRadius(LinenRadii.button)
       .backgroundColor(LinenColors.primary)
       .margin({ top: 6 })
       .onClick(() => {
@@ -233,80 +261,66 @@ struct Index {
         this.bootstrapErrorView()
       } else {
         Navigation(this.navStack) {
-          Tabs({ barPosition: BarPosition.End, index: this.activeTab }) {
-            TabContent() {
-              InboxView({
-                onOpenEmail: (emailId: string) => this.openEmailDetail(emailId),
-                onOpenCompose: () => this.openComposeNew(),
-                onOpenDrafts: () => this.openDrafts(),
-                onOpenAccounts: () => {
-                  this.activeTab = 3;
-                }
-              })
-            }
-            .tabBar(this.tabItem({
-              tabIndex: 0,
-              tabLabel: '邮件',
-              tabIcon: 'mail',
-              tabFilledIcon: 'mailFilled',
-              tabBadge: this.store.unreadCount
-            }))
+          Stack({ alignContent: Alignment.Bottom }) {
+            Tabs({ index: this.activeTab }) {
+              TabContent() {
+                InboxView({
+                  onOpenEmail: (emailId: string) => this.openEmailDetail(emailId),
+                  onOpenCompose: () => this.openComposeNew(),
+                  onOpenDrafts: () => this.openDrafts(),
+                  onOpenAccounts: () => {
+                    this.activeTab = 3;
+                  }
+                })
+              }
 
-            TabContent() {
-              ContactsView({
-                onOpenContact: (contactId: string) => this.openContactDetail(contactId),
-                onComposeTo: (emailAddress: string) => this.openComposeTo(emailAddress)
-              })
-            }
-            .tabBar(this.tabItem({
-              tabIndex: 1,
-              tabLabel: '联系人',
-              tabIcon: 'group',
-              tabFilledIcon: 'groupFilled',
-              tabBadge: 0
-            }))
+              TabContent() {
+                ContactsView({
+                  onOpenContact: (contactId: string) => this.openContactDetail(contactId),
+                  onComposeTo: (emailAddress: string) => this.openComposeTo(emailAddress)
+                })
+              }
 
-            TabContent() {
-              SystemSettingsView({
-                onOpenAccountPage: () => {
-                  this.activeTab = 3;
-                }
-              })
-            }
-            .tabBar(this.tabItem({
-              tabIndex: 2,
-              tabLabel: '设置',
-              tabIcon: 'sliders',
-              tabFilledIcon: 'slidersFilled',
-              tabBadge: 0
-            }))
+              TabContent() {
+                SystemSettingsView({
+                  onOpenAccountPage: () => {
+                    this.activeTab = 3;
+                  }
+                })
+              }
 
-            TabContent() {
-              AccountView({
-                onOpenOnboarding: () => this.openOnboarding(),
-                onOpenSystemSettings: () => {
-                  this.activeTab = 2;
-                },
-                onOpenContacts: () => {
-                  this.activeTab = 1;
-                }
-              })
+              TabContent() {
+                AccountView({
+                  onOpenOnboarding: () => this.openOnboarding(),
+                  onOpenSystemSettings: () => {
+                    this.activeTab = 2;
+                  },
+                  onOpenContacts: () => {
+                    this.activeTab = 1;
+                  }
+                })
+              }
             }
-            .tabBar(this.tabItem({
-              tabIndex: 3,
-              tabLabel: '账户',
-              tabIcon: 'account',
-              tabFilledIcon: 'accountFilled',
-              tabBadge: 0
-            }))
+            .barHeight(0)
+            .animationDuration(180)
+            .scrollable(false)
+            .onChange((index: number) => {
+              this.activeTab = index;
+            })
+            .width('100%')
+            .height('100%')
+
+            Column()
+              .width('100%')
+              .height(this.store.bottomSafeAreaVp + 88)
+              .hitTestBehavior(HitTestMode.None)
+              .linearGradient({
+                direction: GradientDirection.Bottom,
+                colors: [['#00FFF8F6', 0.0], ['#D9FFF8F6', 0.58], ['#FFFFF8F6', 1.0]]
+              })
+
+            this.floatingBottomDock()
           }
-          .barHeight(56)
-          .barBackgroundColor('#FFFBF9')
-          .animationDuration(180)
-          .scrollable(true)
-          .onChange((index: number) => {
-            this.activeTab = index;
-          })
           .width('100%')
           .height('100%')
         }

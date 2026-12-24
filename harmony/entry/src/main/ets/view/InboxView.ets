@@ -1,11 +1,10 @@
-import { LinenColors } from '../theme/LinenTheme';
+import { LinenColors, LinenRadii } from '../theme/LinenTheme';
 import { LinenIcon } from '../common/LinenIcon';
 import { showLinenToast } from '../common/LinenToast';
 import {
   LinenAvatar,
   LinenBadge,
   LinenEmptyState,
-  LinenFilterChip,
   LinenIconButton
 } from '../common/LinenWidgets';
 import { AccountItem, EmailItem } from '../model/LinenModels';
@@ -595,7 +594,7 @@ export struct InboxView {
           .textAlign(TextAlign.Center)
           .layoutWeight(1)
           .height(40)
-          .borderRadius(20)
+          .borderRadius(LinenRadii.button)
           .backgroundColor(LinenColors.surfaceLow)
           .onClick(() => {
             this.sheetOpen = false;
@@ -608,7 +607,7 @@ export struct InboxView {
           .textAlign(TextAlign.Center)
           .layoutWeight(1)
           .height(40)
-          .borderRadius(20)
+          .borderRadius(LinenRadii.button)
           .backgroundColor(LinenColors.primary)
           .onClick(() => this.runCreateFolder())
       }
@@ -640,7 +639,7 @@ export struct InboxView {
           .textAlign(TextAlign.Center)
           .layoutWeight(1)
           .height(40)
-          .borderRadius(20)
+          .borderRadius(LinenRadii.button)
           .backgroundColor(LinenColors.surfaceLow)
           .onClick(() => {
             this.sheetOpen = false;
@@ -653,7 +652,7 @@ export struct InboxView {
           .textAlign(TextAlign.Center)
           .layoutWeight(1)
           .height(40)
-          .borderRadius(20)
+          .borderRadius(LinenRadii.button)
           .backgroundColor(LinenColors.error)
           .onClick(() => this.runEmptyTrash())
       }
@@ -664,8 +663,27 @@ export struct InboxView {
   }
 
   @Builder
+  filterSegmentItem(label: string, key: string) {
+    Text(label)
+      .fontSize(12.5)
+      .fontWeight(this.currentFilter === key ? FontWeight.Medium : FontWeight.Normal)
+      .fontColor(this.currentFilter === key ? LinenColors.primary : LinenColors.onSurfaceVariant)
+      .textAlign(TextAlign.Center)
+      .layoutWeight(1)
+      .height(28)
+      .borderRadius(LinenRadii.segmentThumb)
+      .backgroundColor(this.currentFilter === key ? LinenColors.surfaceLowest : Color.Transparent)
+      .shadow(this.currentFilter === key
+        ? { radius: 4, color: 'rgba(35,25,20,0.08)', offsetX: 0, offsetY: 1 }
+        : { radius: 0, color: Color.Transparent, offsetX: 0, offsetY: 0 })
+      .onClick(() => {
+        this.currentFilter = key;
+      })
+  }
+
+  @Builder
   headerBlock() {
-    Column({ space: 4 }) {
+    Column({ space: 6 }) {
       // Tier 1: 44vp minimal transparent header bar
       if (this.searchOpen) {
         Row({ space: 8 }) {
@@ -695,7 +713,7 @@ export struct InboxView {
           }
           .padding({ left: 12, right: 6 })
           .height(38)
-          .borderRadius(19)
+          .borderRadius(LinenRadii.button)
           .backgroundColor(LinenColors.surfaceLowest)
           .layoutWeight(1)
 
@@ -731,15 +749,21 @@ export struct InboxView {
 
             if (this.store.activeFolder === 'inbox' && this.folderUnread > 0) {
               Text(`${this.folderUnread} 未读`)
-                .fontSize(12.5)
+                .fontSize(11)
                 .fontWeight(FontWeight.Medium)
-                .fontColor(LinenColors.secondary)
+                .fontColor(LinenColors.primary)
+                .padding({ left: 6, right: 6, top: 2, bottom: 2 })
+                .borderRadius(LinenRadii.badge)
+                .backgroundColor(LinenColors.surfaceLow)
                 .margin({ left: 2 })
                 .maxLines(1)
             } else {
               Text(`${this.folderTotalCount}`)
-                .fontSize(12)
-                .fontColor(LinenColors.outline)
+                .fontSize(11)
+                .fontColor(LinenColors.onSurfaceVariant)
+                .padding({ left: 6, right: 6, top: 2, bottom: 2 })
+                .borderRadius(LinenRadii.badge)
+                .backgroundColor(LinenColors.surfaceLow)
                 .margin({ left: 2 })
                 .maxLines(1)
             }
@@ -747,13 +771,13 @@ export struct InboxView {
             if (this.store.accounts.length > 1 && this.store.activeAccount !== null) {
               Text(this.store.activeAccount.compactLabel)
                 .fontSize(10.5)
-                .fontColor(LinenColors.primary)
+                .fontColor(LinenColors.onSurfaceVariant)
                 .maxLines(1)
                 .textOverflow({ overflow: TextOverflow.Ellipsis })
                 .constraintSize({ maxWidth: 68 })
                 .padding({ left: 6, right: 6, top: 2, bottom: 2 })
-                .borderRadius(9)
-                .backgroundColor(LinenColors.surfaceLow)
+                .borderRadius(LinenRadii.badge)
+                .backgroundColor(LinenColors.surfaceHigh)
             }
           }
           .layoutWeight(1)
@@ -784,7 +808,7 @@ export struct InboxView {
         .padding({ left: 14, right: 10 })
       }
 
-      // Tier 2: 34vp single-line compact filter bar + contextual right pill
+      // Tier 2: Native Segmented Control filter bar + contextual right action
       if (this.searchOpen) {
         Row() {
           Text(this.searchQuery.trim().length > 0
@@ -800,45 +824,21 @@ export struct InboxView {
         .padding({ left: 16, right: 14 })
         .alignItems(VerticalAlign.Center)
       } else {
-        Row() {
-          Scroll() {
-            Row({ space: 0 }) {
-              LinenFilterChip({
-                chipLabel: '全部',
-                chipSelected: this.currentFilter === 'all',
-                onChipTap: () => {
-                  this.currentFilter = 'all';
-                }
-              })
-              LinenFilterChip({
-                chipLabel: '未读',
-                chipSelected: this.currentFilter === 'unread',
-                onChipTap: () => {
-                  this.currentFilter = 'unread';
-                }
-              })
-              LinenFilterChip({
-                chipLabel: '星标',
-                chipSelected: this.currentFilter === 'starred',
-                onChipTap: () => {
-                  this.currentFilter = 'starred';
-                }
-              })
-              if (this.store.activeFolder === 'inbox') {
-                LinenFilterChip({
-                  chipLabel: '附件',
-                  chipSelected: this.currentFilter === 'attachment',
-                  onChipTap: () => {
-                    this.currentFilter = 'attachment';
-                  }
-                })
-              }
+        Row({ space: 8 }) {
+          Row({ space: 2 }) {
+            this.filterSegmentItem('全部', 'all')
+            this.filterSegmentItem('未读', 'unread')
+            this.filterSegmentItem('星标', 'starred')
+            if (this.store.activeFolder === 'inbox') {
+              this.filterSegmentItem('附件', 'attachment')
             }
           }
-          .scrollable(ScrollDirection.Horizontal)
-          .scrollBar(BarState.Off)
           .layoutWeight(1)
           .height(34)
+          .padding(3)
+          .borderRadius(LinenRadii.segmentTrack)
+          .backgroundColor('#F5E5DD')
+          .alignItems(VerticalAlign.Center)
 
           if (this.store.activeFolder === 'trash' && this.store.getFolderEmails('trash').length > 0) {
             Row({ space: 4 }) {
@@ -848,11 +848,10 @@ export struct InboxView {
                 .fontWeight(FontWeight.Medium)
                 .fontColor(LinenColors.error)
             }
-            .height(28)
+            .height(30)
             .padding({ left: 10, right: 10 })
-            .borderRadius(14)
+            .borderRadius(LinenRadii.chip)
             .backgroundColor('#FDECEC')
-            .margin({ left: 8 })
             .onClick(() => this.openEmptyTrashConfirm())
           } else if (this.store.accounts.length > 1) {
             Row({ space: 4 }) {
@@ -867,22 +866,21 @@ export struct InboxView {
                 LinenIcon({ iconName: 'chevronDown', iconSize: 10, iconColor: LinenColors.onSurfaceVariant })
               }
             }
-            .height(28)
+            .height(30)
             .padding({ left: 10, right: 8 })
-            .borderRadius(14)
+            .borderRadius(LinenRadii.chip)
             .backgroundColor(LinenColors.surfaceLow)
-            .margin({ left: 8 })
             .onClick(() => this.openWorkspaceSheet())
           }
         }
         .width('100%')
-        .height(34)
+        .height(36)
         .padding({ left: 14, right: 14 })
         .alignItems(VerticalAlign.Center)
       }
     }
     .width('100%')
-    .padding({ top: 4, bottom: 4 })
+    .padding({ top: this.store.topSafeAreaVp + 4, bottom: 4 })
   }
 
   build() {
@@ -960,14 +958,14 @@ export struct InboxView {
                   }
                 }
                 .width('100%')
-                .padding({ top: 12, bottom: 84, left: 4, right: 4 })
+                .padding({ top: 12, bottom: this.store.bottomSafeAreaVp + 104, left: 4, right: 4 })
               } else {
                 Text('已加载全部历史邮件')
                   .fontSize(12)
                   .fontColor(LinenColors.outline)
                   .width('100%')
                   .textAlign(TextAlign.Center)
-                  .padding({ top: 16, bottom: 84 })
+                  .padding({ top: 16, bottom: this.store.bottomSafeAreaVp + 104 })
               }
             }
           }
@@ -981,22 +979,22 @@ export struct InboxView {
       .width('100%')
       .height('100%')
 
-      // Floating Compose FAB (auto-hidden during search or bottom sheet)
+      // Floating Compose FAB (50x50 16vp rounded-square floating above Bottom Dock)
       if (!this.searchOpen && !this.sheetOpen) {
         Stack() {
           LinenIcon({ iconName: 'compose', iconSize: 22, iconColor: LinenColors.onPrimary })
         }
-        .width(54)
-        .height(54)
-        .borderRadius(27)
+        .width(50)
+        .height(50)
+        .borderRadius(LinenRadii.fab)
         .backgroundColor(LinenColors.primary)
         .shadow({
-          radius: 14,
-          color: 'rgba(144,63,0,0.30)',
+          radius: 18,
+          color: 'rgba(144,63,0,0.28)',
           offsetX: 0,
-          offsetY: 5
+          offsetY: 6
         })
-        .margin({ right: 16, bottom: 16 })
+        .margin({ right: 16, bottom: this.store.bottomSafeAreaVp + 80 })
         .onClick(() => this.onOpenCompose())
       }
 
@@ -1032,8 +1030,8 @@ export struct InboxView {
           }
           .width('100%')
           .backgroundColor(LinenColors.surfaceLowest)
-          .borderRadius({ topLeft: 26, topRight: 26 })
-          .padding({ bottom: 8 })
+          .borderRadius({ topLeft: LinenRadii.sheet, topRight: LinenRadii.sheet })
+          .padding({ bottom: this.store.bottomSafeAreaVp + 8 })
         }
         .width('100%')
         .height('100%')

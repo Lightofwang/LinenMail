@@ -1,4 +1,4 @@
-import { LinenColors } from '../theme/LinenTheme';
+import { LinenColors, LinenRadii } from '../theme/LinenTheme';
 import { LinenIcon } from '../common/LinenIcon';
 import { showLinenToast } from '../common/LinenToast';
 import { LinenIconButton, LinenAvatar } from '../common/LinenWidgets';
@@ -388,43 +388,54 @@ export struct ComposeView {
 
   @Builder
   topBar() {
-    Row({ space: 4 }) {
-      LinenIconButton({
-        buttonIcon: 'close',
-        buttonSize: 36,
-        buttonIconSize: 20,
-        onButtonTap: () => this.handleClose()
-      })
-      Column({ space: 1 }) {
-        Text('写新邮件')
-          .fontSize(15)
-          .fontWeight(FontWeight.Bold)
-          .fontColor(LinenColors.onSurface)
-        Text(this.activeSenderEmail)
-          .fontSize(10.5)
-          .fontColor(LinenColors.onSurfaceVariant)
-          .maxLines(1)
-          .textOverflow({ overflow: TextOverflow.Ellipsis })
-      }
-      .alignItems(HorizontalAlign.Start)
-      .layoutWeight(1)
-
+    Column() {
       Row({ space: 4 }) {
-        LinenIcon({ iconName: 'send', iconSize: 15, iconColor: LinenColors.onPrimary })
-        Text(this.sending ? '发送中...' : (this.undoRemaining > 0 ? `${this.undoRemaining}s` : '发送'))
-          .fontSize(13.5)
-          .fontWeight(FontWeight.Medium)
-          .fontColor(LinenColors.onPrimary)
+        LinenIconButton({
+          buttonIcon: 'close',
+          buttonSize: 36,
+          buttonIconSize: 20,
+          onButtonTap: () => this.handleClose()
+        })
+        Column({ space: 1 }) {
+          Text('写新邮件')
+            .fontSize(15)
+            .fontWeight(FontWeight.Bold)
+            .fontColor(LinenColors.onSurface)
+          Text(this.activeSenderEmail)
+            .fontSize(10.5)
+            .fontColor(LinenColors.onSurfaceVariant)
+            .maxLines(1)
+            .textOverflow({ overflow: TextOverflow.Ellipsis })
+        }
+        .alignItems(HorizontalAlign.Start)
+        .layoutWeight(1)
+
+        Row({ space: 4 }) {
+          LinenIcon({
+            iconName: 'send',
+            iconSize: 16,
+            iconColor: this.canSend && !this.sending && this.undoRemaining === 0
+              ? LinenColors.primary
+              : LinenColors.outline
+          })
+          Text(this.sending ? '发送中...' : (this.undoRemaining > 0 ? `${this.undoRemaining}s` : '发送'))
+            .fontSize(14.5)
+            .fontWeight(FontWeight.Medium)
+            .fontColor(this.canSend && !this.sending && this.undoRemaining === 0
+              ? LinenColors.primary
+              : LinenColors.outline)
+        }
+        .height(36)
+        .padding({ left: 10, right: 8 })
+        .borderRadius(LinenRadii.chip)
+        .onClick(() => this.handleSend())
       }
-      .height(34)
-      .padding({ left: 12, right: 14 })
-      .borderRadius(17)
-      .backgroundColor(this.canSend && !this.sending && this.undoRemaining === 0 ? LinenColors.primary : LinenColors.outline)
-      .onClick(() => this.handleSend())
+      .width('100%')
+      .height(50)
+      .padding({ left: 6, right: 8 })
     }
     .width('100%')
-    .height(52)
-    .padding({ left: 6, right: 12 })
+    .padding({ top: this.store.topSafeAreaVp })
   }
 
   @Builder
@@ -523,7 +534,7 @@ export struct ComposeView {
               LinenIcon({ iconName: 'close', iconSize: 11, iconColor: LinenColors.primary })
             }
             .padding({ left: 8, right: 6, top: 4, bottom: 4 })
-            .borderRadius(10)
+            .borderRadius(LinenRadii.chip)
             .backgroundColor(LinenColors.surfaceContainer)
             .margin({ right: 5, bottom: 4 })
             .onClick(() => this.removeRecipient(address))
@@ -669,7 +680,7 @@ export struct ComposeView {
               .fontWeight(FontWeight.Bold)
               .fontColor(LinenColors.primary)
               .padding({ left: 10, right: 10, top: 5, bottom: 5 })
-              .borderRadius(12)
+              .borderRadius(LinenRadii.chip)
               .backgroundColor(LinenColors.surfaceLowest)
               .onClick(() => this.cancelPendingSend())
           }
@@ -788,19 +799,19 @@ export struct ComposeView {
             }
             .height(32)
             .padding({ left: 10, right: 12 })
-            .borderRadius(16)
+            .borderRadius(LinenRadii.chip)
             .backgroundColor(LinenColors.surfaceLow)
             .onClick(() => this.handleSaveDraft())
           }
           .width('100%')
-          .padding({ left: 8, right: 12, top: 4, bottom: 8 })
+          .padding({ left: 8, right: 12, top: 4, bottom: this.store.bottomSafeAreaVp + 8 })
         }
         .layoutWeight(1)
         .width('100%')
         .margin({ left: 10, right: 10 })
-        .borderRadius(20)
+        .borderRadius({ topLeft: 20, topRight: 20 })
         .backgroundColor(LinenColors.surfaceLowest)
-        .padding({ top: 6, bottom: 4 })
+        .padding({ top: 6 })
       }
       .width('100%')
       .height('100%')

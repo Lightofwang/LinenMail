@@ -39,9 +39,18 @@ export class LinenTypography {
 }
 
 export class LinenRadii {
-  static readonly card: number = 20;
+  static readonly dock: number = 22;
+  static readonly dockActive: number = 14;
+  static readonly floatingBar: number = 18;
+  static readonly card: number = 16;
   static readonly panel: number = 18;
-  static readonly chip: number = 999;
+  static readonly sheet: number = 24;
+  static readonly button: number = 12;
+  static readonly segmentTrack: number = 10;
+  static readonly segmentThumb: number = 8;
+  static readonly chip: number = 8;
+  static readonly badge: number = 6;
+  static readonly fab: number = 16;
   static readonly tile: number = 12;
 }
 
