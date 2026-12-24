@@ -2,50 +2,70 @@
 
 ## 审查元数据
 
-- **验收模式**：模式 B（架构师 + Bug 猎人双视角验收）
-- **审查日期**：2026-12-23
-- **审查对象**：`354cbc5`（1 file changed, +2 / -2）
-  - `354cbc5` — `chore(harmony): align bundleName and vendor with AGC app config`
-- **改动文件**：`harmony/AppScope/app.json5`
-- **验收结论**：`**[PASS]**`（纯 HarmonyOS AGC 应用标识对齐：`bundleName` 由 `com.denee.LinenMailHarmony` 规范化为全小写 `com.denee.linenmail`，`vendor` 由占位 `example` 对齐为 `denee`；全仓检索确认零运行态代码/配置硬编码旧包名，零跨层回归，零凭证或本地签名泄露，前端与脚本校验全绿）
+- **验收模式**：模式 B（架构师 + Bug 猎人双视角验收 — 全端编译 + 本机 DevEco Studio `hvigorw clean && hvigorw assembleHap (release)` 实测 + ArkTS 语法与合规词扫描 + 深度边界逻辑推演）
+- **审查日期**：2026-12-24
+- **审查对象**：`8a10657`（`feat(email): enhance reply handling and body rendering security`，6 files changed, `+988 / -532`，纯前端视图与 Store 层，零 Rust / SQLite 变更）
+- **改动文件**：
+  - `harmony/entry/src/main/ets/view/EmailDetailView.ets`
+  - `harmony/entry/src/main/ets/view/SystemSettingsView.ets`
+  - `harmony/entry/src/main/ets/pages/Index.ets`
+  - `harmony/entry/src/main/ets/store/LinenStore.ets`
+  - `src/components/EmailBodyRenderer.tsx`
+  - `src/views/MainInboxView.tsx`
+- **验收结论**：`**[REJECT]**`（全端编译与 DevEco Studio Release 构建 **0 Error、0 Warning 全绿**，整体架构、长邮件零翻页交互、主仓同步与鸿蒙设置页 AppGallery 合规精简均完成度极高；但深度排雷拦截到 **2 处 `[逻辑/体验级]` 关键隐患**：① `EmailDetailView.ets` 的 `webInitialPageEnded` 仅赋值未读取，导致 `onControllerAttached()` 仍与初始 `about:blank` 抢跑且被 `loadedHtmlSignature` 拦截重试，真机偶发首帧白屏根因尚未彻底封死；② 吸底「快捷回复」直接调用 `sendEmailNative` 未传入当前邮件的 `item.accountId`，多账户场景下会串用默认账户或上次写信残留账户发信。两处均为 ~15 行精准微修，修完即可立刻 `[PASS]`！）
 
 ---
 
-## 一、编译、脚本与配置校验
+## 一、全端编译与合规扫描实测
 
 | 检查项 | 执行环境 / 命令 | 结果 | 实测数据与说明 |
 | --- | --- | --- | --- |
-| 主仓前端 TypeScript 检查 | Node `v22.23.2` / `npm run lint` (`tsc --noEmit`) | **PASS** | 退出码 `0`，0 错误 |
-| 主仓前端生产构建 | Node `v22.23.2` / `npm run build` (`vite build`) | **PASS** | 退出码 `0`，Vite `8.4.5` built in `772ms`（CSS `112.38 kB`、JS `1,150.51 kB`）；`dist/assets/aistudio` 不存在 |
-| 全量 Node 辅助脚本语法 | `node --check scripts/*.mjs`（含 `build-harmony-so.mjs` 共 6 个） | **PASS** | 全部退出码 `0` |
-| `app.json5` 结构与 AGC 规范 | 静态核查 `harmony/AppScope/app.json5` | **PASS** | JSON5 语法合法；`bundleName`（19 字符、三段反向域名、纯小写）与 `vendor` 符合 HarmonyOS NEXT / AGC 规范，其余字段未受影响 |
-| Rust 后端编译与单测 | `cargo check` / `cargo test` | **跳过（本机无 Rust 工具链且本次零 Rust 改动）** | 本提交仅改动 `harmony/AppScope/app.json5`，未触碰 `src-tauri/` 与 `crates/`（前置 `45d051b` 已在同一 Rust 基线下验证 `cargo check` 与 26 项单测全绿） |
+| 主仓前端 TypeScript 检查 | Node `v22.21.1` / `npx tsc --noEmit` | **PASS** | 退出码 `0`，0 错误 |
+| 主仓前端生产构建 | Node `v22.21.1` / `npm run build` | **PASS** | 退出码 `0`，Vite `8.4.1` built in `376ms`（CSS `112.38 kB`、JS `1,162.68 kB`） |
+| 主仓 Rust 壳编译检查 | `cargo check --manifest-path src-tauri/Cargo.toml` | **PASS** | 退出码 `0`，耗时 `3.22s`，零 Rust/SQLite 改动 |
+| 鸿蒙 Release HAP 全量干净构建 | DevEco Studio `hvigorw clean && hvigorw assembleHap --mode module -p product=default -p buildMode=release --no-daemon` | **PASS** | **退出码 `0`**，**0 ArkTS Error、0 ArkTS Warning**，33/33 任务（含 `CompileArkTS` `11.01s`、`PackageHap` `550ms`、`SignHap` `2.81s`）`BUILD SUCCESSFUL in 21.71s` |
+| ArkTS 禁语与图标映射检查 | 全量扫描 4 个改动 `.ets` 文件 + 核对 `LinenIcon.ets` | **PASS** | 0 违禁语法（`any`/`unknown`/`Record`/`Object.keys`/`for..in`）；所有新增图标名（`paperclip`/`sparkle`/`translate`/`compose`/`send`/`more`/`info`/`shield` 等）均已在 `LinenIcon.ets` 完整注册 |
+| 鸿蒙设置页 AppGallery 合规与跨端字段核查 | 关键词扫描 `SystemSettingsView.ets` + `autoCheckUpdates`/`updateMirrorUrl` 透传检查 | **PASS** | `SystemSettingsView.ets` 中 `GitHub`/`ghfast`/镜像加速/假检查更新 **0 残留**；`LinenModels.ets`、`LinenDtoMapper.ets`、`LinenNativeDtos.ets` 完整保留 `autoCheckUpdates` 与 `updateMirrorUrl`，跨端 `.linenbackup` 零丢字段 |
 
 ---
 
-## 二、架构红线与 QA 排雷核查
+## 二、对照《Reader UX & HarmonyOS Polish Spec》逐模块验收
 
-| 核查项 | 结论 | 核查说明 |
+| 规格模块 | 结论 | 核查详情 |
 | --- | --- | --- |
-| 1. 凭证与签名零泄露（Architect） | **PASS** | 未触碰 `crypto.rs`、`aiClient.ts` 及 `harmony/build-profile.json5`（`signingConfigs: []` 保持干净脱敏）。 |
-| 2. 数据库与便携模式（Architect） | **PASS** | 零 SQLite Schema 变更，未触碰 `src-tauri/`、`crates/` 或桌面便携模式路径；鸿蒙 `EntryAbility.ets` 通过 `this.context.filesDir` 动态获取沙箱路径，不硬编码包名。 |
-| 3. 前后端 IPC / N-API 契约一致性（QA #1） | **PASS** | 未改动任何 Tauri Command、Rust 模型、`linenmail-ohos` N-API 或前端 Service/DTO 契约。 |
-| 4. Rust 零 Panic 与异步安全（QA #2 / #3） | **PASS** | 未改动任何 Rust 或 React/ArkTS 业务代码；核查 `EntryAbility.ets`、`LinenNotificationService.ets`、`module.json5`、`Ability.test.ets` 均无旧包名硬编码。 |
-| 5. 旧 `bundleName` 全仓残留扫描（QA #4） | **PASS** | 全仓检索 `LinenMailHarmony` / `com.denee`：运行态代码、清单、脚本中 **0 处残留**；仅 2 处非运行态文档（`harmony/docs/sync/SYNC_BOARD.md:3`、`harmony/docs/sync/sync-ledger.json:5`）仍记有历史旧名。 |
+| 模块一：双端无感单轨智能渲染（取消纯文本/富文本手动切换） | **PASS** | `EmailBodyRenderer.tsx` 已彻底移除 `preferPlain` 与手动切换按钮；`EmailDetailView.ets` 已移除手动切换开关，仅保留异常降级 `webRenderFailed`。 |
+| 模块二：静默 1×1 追踪像素清洗 + `ArkWeb` 首帧防白屏 + 外链安全接管 | **PARTIAL（见问题 #1）** | `stripTrackingPixels`（保护 `data:image/`、严格匹配双边 `0/1` 像素及不可见样式）、`stripScriptTags` 沙盒清洗与 `onLoadIntercept` 拉起系统浏览器实现规范；**但 `webInitialPageEnded` 未接入 `ensureHtmlLoaded` 守卫，导致 `onControllerAttached` 抢跑竞态仍可能被 `loadedHtmlSignature` 吞掉重试**。 |
+| 模块三：长邮件零翻页交互（附件置顶 + 顶栏 `📎`/`✨`/`⋯` 抽屉 + 吸底折叠快回条 + 无损带草稿进写信页） | **PARTIAL（见问题 #2）** | 顶栏 44vp 按钮组、附件首屏横向直达条（鸿蒙 + 主仓 `MainInboxView.tsx` 同步完成）、AI 助手底部抽屉（支持切语言/重新生成/复制）、吸底折叠快回条及 `Index.ets` + `LinenStore.prepareReply(email, draftBody)` 无损草稿透传均落地漂亮；**但吸底快回调用 `sendEmailNative` 未绑定 `item.accountId`，多账户场景可能串号发信**。 |
+| 模块四：鸿蒙设置页移除 GitHub 更新源（AppGallery 合规精简） | **PASS** | 导航与卡片标题均改为「关于素笺」（`info` 图标），展示版本号、`HarmonyOS NEXT 原生版` 徽标、只读内核状态与华为应用市场更新说明，彻底清除 GitHub 源及镜像配置，且跨端同步字段完好保留。 |
 
 ---
 
 ## 三、分级发现清单
 
 - **`[严重/闪退级]`**：无。
-- **`[逻辑/体验级]`**：无。
-- **`[架构建议]`**：
-  1. **真机换包名数据迁移与签名提示**：`bundleName` 由 `com.denee.LinenMailHarmony` 变更为 `com.denee.linenmail` 后，真机系统会将其识别为全新应用与独立沙箱（`context.filesDir` 变更）。若旧测试包内已有需保留的测试配置，请先导出 `.linenbackup` 后再卸载旧包并在 DevEco Studio 重新配置匹配 `com.denee.linenmail` 的 AGC 签名（勿提交本地签名文件至 Git）。
-  2. **同步看板文档顺手更新（可选）**：`harmony/docs/sync/SYNC_BOARD.md:3` 与 `harmony/docs/sync/sync-ledger.json:5` 仍写有旧包名 `com.denee.LinenMailHarmony`，后续刷新鸿蒙同步看板时可一并改为 `com.denee.linenmail`。
-  3. **上一轮 `e26f996` 遗留的 2 处轻微体验优化**：`harmony/entry/src/main/ets/view/InboxView.ets` 多账户单选时顶栏未读数口径与非收件箱文件夹未读/星标筛选生效仍可按需在后续版本顺手收敛。
+
+- **`[逻辑/体验级]`（2 项，本次打回修复后即 `[PASS]`）**：
+  1. **`ArkWeb` 首次加载竞态白屏根因未彻底封死（`webInitialPageEnded` 赋值未读）**
+     - **位置**：[EmailDetailView.ets](file:///c:/noWork/LinenMail/harmony/entry/src/main/ets/view/EmailDetailView.ets#L127-L128)、[L207-L222](file:///c:/noWork/LinenMail/harmony/entry/src/main/ets/view/EmailDetailView.ets#L207-L222)、[L734-L741](file:///c:/noWork/LinenMail/harmony/entry/src/main/ets/view/EmailDetailView.ets#L734-L741)
+     - **问题**：`@Local webInitialPageEnded: boolean = false` 虽在 `onPageEnd()` 中置为 `true`，但全文从未读取该变量；同时 `onControllerAttached()` 仍立即执行 `this.ensureHtmlLoaded(this.emailData.bodyHtml)`，抢先将 `this.loadedHtmlSignature` 置为已加载。若真机上初始 `src: 'about:blank'` 导航覆盖了这次抢跑 `loadData(...)`，紧随其后的 `onPageEnd()` 再调用 `ensureHtmlLoaded` 时会被 `if (this.loadedHtmlSignature === sig) return;` 直接跳过，无法重试，导致首帧仍存在偶发白屏风险。
+     - **修复要求**：
+       - 在 `ensureHtmlLoaded(rawHtml: string)` 开头将前置条件改为：`if (!this.webAttached || !this.webInitialPageEnded || this.webRenderFailed || rawHtml.trim().length === 0) { return; }`；
+       - 在 `onControllerAttached()` 中仅设置 `this.webAttached = true;`（移除抢跑调用，或留给守卫统一拦截）；
+       - 在 `onPageEnd()` 中先设置 `this.webInitialPageEnded = true;` 再调用 `this.ensureHtmlLoaded(this.emailData.bodyHtml);`；
+       - 在 `onDisAppear()` 中同步重置 `this.webAttached = false; this.webInitialPageEnded = false; this.loadedHtmlSignature = '';`，确保组件销毁重建后也能可靠重载。
+       - 这样可 100% 保证所有 `loadData(...)` 都严格发生在 `about:blank` 初始化彻底结束之后，零导航竞态、零死循环。
+  2. **多账户场景下吸底「快捷回复」可能串用错误发件账户**
+     - **位置**：[EmailDetailView.ets](file:///c:/noWork/LinenMail/harmony/entry/src/main/ets/view/EmailDetailView.ets#L264-L272) 与 [LinenStore.ets](file:///c:/noWork/LinenMail/harmony/entry/src/main/ets/store/LinenStore.ets#L920-L938)
+     - **问题**：`LinenStore.sendEmailNative(...)` 内部取发件账户的逻辑是 `this.composePrefill.accountId || defaultAccount.id`。但吸底快捷回复不经过 `prepareReply(email)`，不会把 `composePrefill.accountId` 更新为当前邮件所属的 `item.accountId`。用户在多账户模式下回复**非默认账户**收到的邮件，或之前曾打开过其他账户的写信页留下 `composePrefill.accountId` 残留时，快捷回复会用**错误的发件邮箱**发出！
+     - **修复要求**：
+       - 在 `LinenStore.sendEmailNative(...)` 末尾增加可选参数 `overrideAccountId?: string`，确定发件账户时优先取 `overrideAccountId`（非空时），其次才取 `this.composePrefill.accountId`，最后回退 `defaultAccount`；
+       - 在 `EmailDetailView.sendQuickReply(item)` 调用 `this.store.sendEmailNative(...)` 时，显式传入第 8 个参数 `item.accountId`。
+
+- **`[架构建议]`（可在本次修复时顺手一并捎带，不单独阻断）**：
+  1. **协议相对路径图片补全**：因 `ArkWeb.loadData` 的 `baseUrl` 为 `'about:blank'`，HTML 邮件中的协议相对图片路径（如 `<img src="//cdn.example.com/banner.png">`）会被解析成 `about://` 导致裂图。建议在 `buildSandboxedEmailDocument` 的 `safeBody` 预处理中补充 `.replace(/(\ssrc\s*=\s*["'])\/\//gi, '$1https://')`，兼容此类营销/通知邮件图片。
 
 ---
 
 ## 四、验收结论
 
-**`[PASS]`**：`354cbc5` 改动极简克制、符合 AGC 上架规范且无任何运行态旧包名残留或跨层回归，可直接通过验收并在 DevEco Studio 按新 `bundleName` 重新签名出包测试。
+**`[REJECT]`（轻度返修）**：整体工程质量与视觉/合规完成度很高，全端编译与 DevEco Release 打包均一次通过零报错；请修复上述 **2 项 `[逻辑/体验级]` 精准缺陷**（约 15 行代码，可顺手捎带协议相对图片补全）并推送后，再执行 `/guard b` 复验放行并打新版 `.app` 上传 AGC。
