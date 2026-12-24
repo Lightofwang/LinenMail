@@ -3154,3 +3154,175 @@ LinenMail/                                # 唯一 Git 仓库
 
 ### 5. 给施工 AI 的可直接复制指令
 > 请严格参照本规格书第 1–4 节及仓库根目录 `GEMINI.md` 施工，完整 Prompt 见本次架构师对话输出《AI Studio 施工专用 Prompt》。
+
+---
+
+## 架构重构规格书：双端移动端视觉统一与全面屏悬浮导航重构总纲 (Mobile UI Unification — M1 / M2 / M3)
+
+> **制定日期**：2026-12-24
+> **唯一视觉设计宪章**：`docs/DESIGN_MOBILE.md`（对应已定稿的 Google Stitch 15 屏全套设计：`https://stitch.google.com/projects/9204964722934404094`）
+> **涉及平台**：Android / 响应式移动端（`src/` 仅 `< md` 断点）+ HarmonyOS NEXT 原生端（`harmony/`）
+> **绝对红线**：
+> 1. **零后端与零数据库变更**：全程不修改 `crates/`、`src-tauri/` 或 SQLite Schema，仅升级双端前端 UI 与鸿蒙窗口安全区接入；
+> 2. **桌面端 100% 零回归**：主仓 React 所有移动端重构严格限定在 `< md`（或 `isMobile`）分支，严禁破坏 Windows / macOS 桌面端三栏/双栏布局与快捷键体验；
+> 3. **全站零文字药丸铁律**：所有含文字的按钮、分类筛选、收件人块、下拉选择器、状态徽标严禁使用 `rounded-full` / `999px` 大药丸，严格按 `docs/DESIGN_MOBILE.md` 落位 `22px / 18px / 16px / 12px / 10px / 8px / 6px` 现代圆角体系；
+> 4. **分三批稳步施工**：为防大面积一次性修改引发回归，严格拆分为 **M1（全面屏安全区基座 + 悬浮底栏 + 核心 4 屏）→ M2（系统设置 L1/L2/L3 重构）→ M3（账户与加密同步中心 L1/L2 重构）**，每批独立编译并通过 `/guard b` 双端验收后再推进下一批。
+
+---
+
+### 批次 M1：全面屏安全区基座、悬浮磨砂底栏与核心四屏去药丸收口（对应定稿第 1 / 2 / 3 / 4 屏）
+
+#### 一、主仓 React 移动端改造（`src/`，严守 `>= md` 桌面端零回归）
+1. **`src/components/MobileBottomNav.tsx`（重构为现代悬浮磨砂导航岛 Floating Bottom Dock）**：
+   - 废除贴底通栏白条 `fixed bottom-0 inset-x-0 border-t`；
+   - 外层在底部叠加一层不可点击穿透的柔和暖纸渐变衬底（`pointer-events-none fixed bottom-0 inset-x-0 z-30 h-28 bg-gradient-to-t from-light-background via-light-background/85 to-transparent md:hidden`）；
+   - 悬浮导航岛本体：`md:hidden fixed inset-x-4 z-40` 配合 `bottom-[calc(env(safe-area-inset-bottom,0px)+10px)]`，高度 `h-[60px]`，圆角 `rounded-[22px]`，材质 `bg-white/88 backdrop-blur-xl border border-light-outline-variant/45 shadow-[0_10px_28px_rgba(45,34,29,0.08)]`；
+   - 内部 4 等分格（`邮件 / 联系人 / 设置 / 账户`）：选中项内部呈现轻薄浅暖柔底块 `bg-light-surface-container-low rounded-[14px] text-light-primary`，未选中态 `text-light-outline`；未读角标改为紧凑 `rounded-[6px]` 微圆角标签（不再使用大圆胶囊）；
+   - 确保 4 个 L1 主页（收件箱、联系人、设置、账户）复用同一锁定坐标的悬浮底栏，切 Tab 零位移跳动。
+2. **`src/views/MainInboxView.tsx`（第 1 屏收件箱 & 第 2 屏邮件详情移动端收口）**：
+   - **收件箱移动端（`< md`）**：
+     - 顶部 3 项邮件分类筛选（全部 / 未读 / 星标等）彻底去除 `rounded-full` 实心药丸，改为标准原生 **Segmented Control**（外槽 `rounded-[10px] bg-[#F5E5DD] p-1`，选中项 `rounded-lg bg-white text-light-primary font-semibold shadow-xs`，未选中项 `text-light-on-surface-variant`，按钮加 `linen-touch-compact` 避免被全局 44px 规则撑成巨高方块）；
+     - 顶栏未读数与多账户状态标签改用 `rounded-md`（`6px`）微圆角轻徽标；
+     - 悬浮写信按钮（FAB）改为 `50×50` 圆角方形（`w-[50px] h-[50px] rounded-[16px] bg-light-primary text-white shadow-[0_8px_20px_rgba(144,63,0,0.28)]`），定位在悬浮底栏右上方 `12px`（`right-4 bottom-[calc(env(safe-area-inset-bottom,0px)+82px)]`）；
+     - 邮件列表滚动容器底部增加 `pb-[120px] md:pb-6`，保证最后一条邮件与「加载更早邮件」按钮完全滚出悬浮底栏上方无遮挡。
+   - **邮件详情移动端（`< md`）**：
+     - 底部快捷回复栏升级为**悬浮磨砂回复岛**：左右留白 `mx-4`，悬空于底部安全区上方 `bottom-[calc(env(safe-area-inset-bottom,0px)+10px)]`，`rounded-[18px]` 暖白磨砂 `bg-white/90 backdrop-blur-xl border border-light-outline-variant/45 shadow-[0_8px_24px_rgba(45,34,29,0.08)]`；
+     - 内部为 `rounded-xl`（`12px`）柔底快捷输入框 + **无笨重大药丸的清爽 `回复` / `转发` 图标按钮**（`rounded-lg` 柔底或无框赤陶图标）；正文区 AI 摘要/翻译等带图标轻标签改为 `rounded-lg`（`8px`）；详情滚动内容底部留足 `pb-28` 避让悬浮回复岛。
+3. **`src/views/ComposeView.tsx` & `src/components/RecipientAutocompleteInput.tsx`（第 3 屏写新邮件收口）**：
+   - 手机端（`< sm` / `< md`）顶栏或操作区**去除任何 `rounded-full` 大药丸发送/保存按钮**：采用无框赤陶纸飞机图标或无框赤陶 `发送` 文字，底部保留全宽/紧凑 `rounded-xl`（`12px`）微圆角按钮（不采用 `rounded-full` 大胶囊），底部工具条避让 `pb-[calc(env(safe-area-inset-bottom,0px)+8px)]`；
+   - `RecipientAutocompleteInput.tsx` 收件人地址块改用现代原生邮件风格 **`rounded-lg`（`8px`）** 柔底微圆角块，不再使用 `rounded-full`。
+4. **`src/views/ContactsView.tsx`（第 4 屏联系人收口）**：
+   - 手机端（`< md`）顶部联系人分类筛选彻底去除 `rounded-full` 实心深色药丸，改为 **`rounded-lg`（`8px`）微圆角轻选项卡条**（选中态 `bg-light-surface-container-low border border-light-primary/25 text-light-primary font-semibold`，未选中态透明/轻暖灰文本，加 `linen-touch-compact`）；
+   - 列表滚动容器底部留足 `pb-[120px] md:pb-6` 避让悬浮底栏。
+
+#### 二、鸿蒙原生端全面屏基座与核心四屏改造（`harmony/`）
+1. **`harmony/entry/src/main/ets/entryability/EntryAbility.ets` + `harmony/entry/src/main/ets/store/LinenStore.ets`（全面屏沉浸安全区基座）**：
+   - 在 `EntryAbility.onWindowStageCreate` 获取主窗口 `windowStage.getMainWindowSync()`（用 `try/catch` 安全包裹）：
+     - 调用 `mainWindow.setWindowLayoutFullScreen(true)`；
+     - 调用 `mainWindow.setWindowSystemBarProperties({ statusBarColor: '#00FFF8F6', statusBarContentColor: '#231914', navigationBarColor: '#00FFF8F6', navigationBarContentColor: '#231914' })`；
+     - 读取 `getWindowAvoidArea(window.AvoidAreaType.TYPE_SYSTEM).topRect.height` 与 `getWindowAvoidArea(window.AvoidAreaType.TYPE_NAVIGATION_INDICATOR).bottomRect.height`，在加载页面后通过 `uiContext.px2vp(...)`（或 `display.getDefaultDisplaySync().densityPixels`）换算为 `vp` 写入 `LinenStore.shared().updateSafeArea(topVp, bottomVp)`，并注册 `mainWindow.on('avoidAreaChange', ...)` 监听动态变化（如折叠屏/旋转/手势条切换）；
+   - 在 `LinenStore.ets` 中新增 `@Trace topSafeAreaVp: number = 38;` 与 `@Trace bottomSafeAreaVp: number = 22;`（默认兜底值防止首帧跳变）及 `updateSafeArea(topVp: number, bottomVp: number): void` 方法。
+2. **`harmony/entry/src/main/ets/theme/LinenTheme.ets`（对齐 `DESIGN_MOBILE.md` 零药丸圆角 Token）**：
+   - 升级 `LinenRadii`：
+     - `dock: number = 22`、`dockActive: number = 14`、`floatingBar: number = 18`、`card: number = 16`、`sheet: number = 24`、`button: number = 12`、`segmentTrack: number = 10`、`segmentThumb: number = 8`、`chip: number = 8`（彻底废除 `999`！）、`badge: number = 6`、`fab: number = 16`。
+3. **`harmony/entry/src/main/ets/pages/Index.ets`（废弃传统贴底 `Tabs` 实底栏，升级为自定义悬浮磨砂 `FloatingBottomDock`）**：
+   - 改为 `Stack({ alignContent: Alignment.Bottom })`：
+     - 底层使用无系统底栏的 `Tabs({ index: this.activeTab }).barHeight(0)`（保留左右手势或极速切换零销毁状态，建议 `.scrollable(false)` 避免与列表滑动手势冲突）承载 4 个一级页面；
+     - 顶层悬浮自定义 `floatingBottomDock()`：左右边距 `16vp`，底边距 `this.store.bottomSafeAreaVp + 8`，高度 `60vp`，圆角 `LinenRadii.dock (22)`，背景 `#E6FFFFFF` + `.backgroundBlurStyle(BlurStyle.Thin)` + `0.5vp` `#73DDC1B3` 细描边 + 暖色阴影 `{ radius: 24, color: '#182D221D', offsetX: 0, offsetY: 8 }`；
+     - 4 等分按钮（`邮件 / 联系人 / 设置 / 账户`）：选中项外包 `LinenColors.surfaceLow` 圆角 `14vp` 柔底块 + 赤陶图标与文字，未读数采用 `6vp` 微圆角小徽标；
+     - 同步优化 `bootstrapErrorView()` 的重试按钮圆角由 `21` 改为 `LinenRadii.button (12)`。
+4. **`InboxView.ets` / `EmailDetailView.ets` / `ComposeView.ets` / `ContactsView.ets`（全量接入双端安全区与零文字药丸）**：
+   - 全部 4 页顶栏统一叠加 `padding({ top: this.store.topSafeAreaVp })`，绝不撞顶部摄像头挖孔/状态栏；
+   - `InboxView.ets`：分类筛选改为原生 Segmented Control（`10vp` `#F5E5DD` 槽 + `8vp` 纯白微影滑块）；顶栏计数/账户徽标改 `6vp`；悬浮写信 FAB 改为 `50×50` `16vp` 圆角方形赤陶按钮，位于悬浮底栏右上方 `12vp`（`margin({ right: 16, bottom: this.store.bottomSafeAreaVp + 80 })`）；列表底部留足 `bottom: this.store.bottomSafeAreaVp + 104`；
+   - `EmailDetailView.ets`：底部快捷回复栏改为悬浮磨砂快捷回复岛（左右 `16vp`、距底 `this.store.bottomSafeAreaVp + 8`、`18vp` 圆角、磨砂暖白 + 柔影，内含 `12vp` 输入框 + 无笨重大药丸的赤陶 `回复`/`转发` 图标钮），正文轻标签改 `8vp`；
+   - `ComposeView.ets`：顶栏发送按钮改为无框赤陶图标/文字（彻底告别大药丸），收件人芯片改 `8vp` 微圆角柔底块，底部工具条留足 `bottom: this.store.bottomSafeAreaVp + 8`；
+   - `ContactsView.ets`：分类筛选去药丸改为 `8vp` 微圆角轻选项卡，列表底部留足避让悬浮底栏高度。
+
+#### 三、M1 批次 QA 验收清单
+1. **桌面端零回归**：主仓 `>= md` 视图完全不受 M1 改动影响，`MobileBottomNav` 仅在 `md:hidden` 呈现；
+2. **真机安全区实测**：鸿蒙端 `EntryAbility.ets` 正确开启全屏沉浸与 `avoidAreaChange` 监听，所有页面顶部避开挖孔、底部避开小白条；Android 端悬浮底栏避开 `env(safe-area-inset-bottom)`；
+3. **零文字药丸验证**：收件箱分类、联系人分类、详情回复栏、写信发送与收件人块、顶栏徽标均已消除 `rounded-full` / `999` 药丸；
+4. **双端全绿编译**：`npx tsc --noEmit` + `npm run build` 退出码 `0`；鸿蒙 `hvigorw clean && hvigorw assembleHap (release)` **0 ArkTS Error、0 ArkTS Warning**。
+
+#### 四、M1 批次改动文件范围
+- `src/components/MobileBottomNav.tsx`
+- `src/views/MainInboxView.tsx`
+- `src/views/ComposeView.tsx`
+- `src/components/RecipientAutocompleteInput.tsx`
+- `src/views/ContactsView.tsx`
+- `harmony/entry/src/main/ets/entryability/EntryAbility.ets`
+- `harmony/entry/src/main/ets/store/LinenStore.ets`
+- `harmony/entry/src/main/ets/theme/LinenTheme.ets`
+- `harmony/entry/src/main/ets/pages/Index.ets`
+- `harmony/entry/src/main/ets/view/InboxView.ets`
+- `harmony/entry/src/main/ets/view/EmailDetailView.ets`
+- `harmony/entry/src/main/ets/view/ComposeView.ets`
+- `harmony/entry/src/main/ets/view/ContactsView.ets`
+
+---
+
+### 批次 M2：双端移动端「系统设置」L1 → L2 → L3 分层重构（对应定稿第 5 / 7 / 8 / 9 / 11 / 12 / 13 屏）
+
+> **前置条件**：M1 验收 `[PASS]` 后启动。
+
+#### 一、核心架构改造目标（彻底告别移动端超长卷轴与顶部跳板药丸）
+1. **L1 系统设置总览（第 5 屏）**：
+   - 手机端废除超长平铺页与顶部横向锚点条，改造成原生的分组白卡总览（`16px` 圆角白卡 + `0.5px` 细暖分隔线 + 右侧摘要与箭头 `>`），严格分为 4 组：
+     1. **邮件整理**：`过滤与拦截`（**严格合并自动过滤规则 + 黑名单为单一入口！** 右侧显示 `X 条规则 · Y 项拦截`）、`个人标签`（右侧 `X 个标签`）；
+     2. **AI 助手**：`AI 大模型配置`（右侧显示当前启用模型名）；
+     3. **阅读与同步**：行内直接操作轻开关与选择器（如会话串阅读模式、发信撤回、同步频率、系统通知）；
+     4. **应用**：`关于素笺`（右侧显示当前版本号，Android 有新版时附 `6px` 轻量新版本微标）。
+   - L1 总览显示悬浮磨砂底栏（`设置` 选中态），底部留足滚过悬浮底栏的安全间距。
+2. **L2 二级功能页（推入全屏，隐藏底部导航栏，左 `←` 返回 + 标题 + 右侧可选 `32×32` 柔底 `+` 圆钮）**：
+   - **第 7 屏 · 过滤与拦截**：顶部原生 `Segmented Control` 切换「自动过滤规则」与「黑名单管理」；规则卡片简洁展示条件摘要、动作标签与原生开关；顶部右侧 `32×32` `+` 钮打开 L3「新建过滤规则」；
+   - **第 8 屏 · AI 大模型配置**：顶部右侧 `32×32` `+` 钮打开 L3「添加 AI 模型」；含默认翻译语言行（`8px` 轻选块）+ 模型卡片列表（`6px` `当前启用` 微标、`12px` / `8px` 轻按钮启用/编辑/删除）；
+   - **第 9 屏 · 个人标签与抽屉**：顶部右侧 `32×32` `+` 钮弹出 `24px` 顶角底部抽屉「新建/编辑个人标签」——抽屉含标签名输入框、6 色不撞色圆形色盘、底端对齐第 10 屏标杆的 **`12px` 圆角「取消 / 保存标签」双矩形按钮**（完整避让底部安全区）；
+   - **第 13 屏 · 关于素笺与版本更新**：
+     - 居中展示应用图标、名称与版本号；
+     - **Android 端**保留自动检查更新开关、内联发现新版本卡片（含 Markdown 更新日志 + `12px` 圆角「下载新版 APK / 安装更新」按钮）与镜像加速配置；
+     - **鸿蒙端**严格遵守 AppGallery 合规红线：**严禁显示任何 GitHub 检查更新/下载按钮与镜像配置**，展示简洁的「应用市场更新说明」与本地缓存清理/隐私声明。
+3. **L3 表单编辑页（左无框 `取消` + 居中标题 + 右无框赤陶 `保存`，全宽表单按钮统一 `12px` 圆角矩形）**：
+   - **第 11 屏 · 新建/编辑过滤规则**：匹配逻辑采用原生 `Segmented Control`（`全部满足 / 任一满足`），条件字段与运算符采用 `8px` 微圆角下拉轻按钮，动作开关分组白卡排布；
+   - **第 12 屏 · 添加/编辑 AI 模型**：清晰分组白卡（名称、协议格式 `Segmented`、Base URL、Model、API Key 密文输入、启用与翻译/润色能力开关）。
+
+#### 二、双端落实边界
+- **主仓 React（`src/views/SystemSettingsView.tsx` + 按需拆分子组件 + `src/App.tsx`）**：
+  - 仅在 `< md` 移动端启用 `mobileSubPage: 'overview' | 'filters' | 'labels' | 'llm' | 'about'` 状态机（以及 L3 表单全屏覆层），并完整接入 `useMobileBackHandler` 支持 Android 物理/手势返回键逐级回退；
+  - 进入 L2/L3 子页时通过回调通知 `App.tsx` 隐藏 `MobileBottomNav`（与阅读邮件详情一致）；
+  - **桌面端（`>= md`）100% 保持既有左侧目录 + 右侧分组布局零回归！**
+- **鸿蒙原生端（`harmony/entry/src/main/ets/view/SystemSettingsView.ets` 及子组件 + `Index.ets`）**：
+  - 使用 `NavPathStack` 推入 L2 子页（或受控子视图联动隐藏 `Index.ets` 的悬浮底栏），确保返回手势、顶部 `topSafeAreaVp` 与底部 `bottomSafeAreaVp` 全链路闭环；
+  - 严禁出现 ArkTS 禁用语法，保持 0 Error / 0 Warning。
+
+#### 三、M2 批次改动文件范围
+- `src/views/SystemSettingsView.tsx`（及按需抽离的移动端设置子视图组件）
+- `src/App.tsx`（透传移动端二级设置页隐藏底栏状态）
+- `harmony/entry/src/main/ets/view/SystemSettingsView.ets`（及按需拆分的 ArkTS 设置子视图文件）
+- `harmony/entry/src/main/ets/pages/Index.ets`（支持设置二级页推入或隐藏底栏联动）
+
+---
+
+### 批次 M3：双端移动端「账户与跨端同步中心」L1 → L2 重构（对应定稿第 6 / 10 / 14 / 15 屏）
+
+> **前置条件**：M2 验收 `[PASS]` 后启动。
+
+#### 一、核心架构改造目标（对齐第 6 / 10 / 14 / 15 屏视觉标杆）
+1. **L1 账户与跨端同步中心（第 6 屏）**：
+   - 废除移动端超长平铺与顶部横向锚点条，重构为清晰卡片化 L1 账户中心（保留悬浮磨砂底栏 `账户` 选中态）：
+     - 顶栏右侧 `32×32` 浅暖柔底 `+` 圆钮快捷添加邮箱账户；
+     - 顶部个人档案头卡（圆形头像 + 昵称 + 主邮箱 + 轻编辑入口）；
+     - **已关联邮箱账户** 分组白卡（状态绿点 + 邮箱名 + `6px` `默认` 微标 + 快捷管理/删改）；
+     - **跨端加密同步** 分组白卡（醒目且克制的双入口行：`导出加密配置 (.linenbackup)` → 第 10 屏、`恢复加密配置` → 第 15 屏）；
+     - **通讯录与发信偏好** 分组白卡（`通讯录同步与导入 (CardDAV / VCF)`、`发信落款签名`、`本地安全与数据说明`）。
+2. **L2 · 导出加密配置（第 10 屏 — 全站按钮视觉标杆）**：
+   - 顶栏左 `←` + 居中标题「导出加密配置」；
+   - 顶部青碧柔底 AES-256-GCM 端到端加密说明卡（附 `6px` 轻量打包统计徽标：`X 邮箱 / X AI 模型 / X 规则 / X 标签`）；
+   - 中间分组白卡：加密口令输入框（带显隐切换 + 实时口令强度条）与确认口令输入框；
+   - 底部抬升于安全区上方、全宽 **`12px` 圆角双矩形按钮**：主按钮「导出 `.linenbackup` 文件」（赤陶实底）+ 次按钮「复制加密文本到剪贴板」（纯白细框）。
+3. **L2 · 添加邮箱账户（第 14 屏）**：
+   - 2×3 常见邮箱服务商快捷预设网格（`12px` 圆角轻白卡，选中态赤陶细描边 + 浅暖柔底）；
+   - 邮箱地址与授权码分组白卡（明文不留存、提交清零）；
+   - 可折叠「IMAP / SMTP 服务器高级配置」卡片；
+   - 底部 `12px` 圆角主次双钮（`测试连接` + `保存并连接账户`）。
+4. **L2 · 恢复加密配置（第 15 屏）**：
+   - 顶部原生 `Segmented Control` 切换「从文件导入」与「粘贴加密文本」；
+   - 文件导入区为 `16px` 圆角暖虚线选区卡片（选定后展示文件名、备份时间与版本校验态）；
+   - 恢复模式分组白卡单选（`智能合并（推荐）` / `清空旧配置覆盖`）+ 解密口令输入；
+   - 底部抬升于安全区上方的全宽 **`12px` 圆角主按钮**「解密并恢复配置」。
+
+#### 二、双端落实边界
+- **主仓 React（`src/views/AccountSettingsView.tsx` + `src/App.tsx`）**：仅 `< md` 移动端启用 L1 → L2 分层页面并接入 `useMobileBackHandler` 与底栏显隐联动，**桌面端（`>= md`）100% 零回归**；完整保留现有 CardDAV / VCF / `.linenbackup` 加密导出与恢复业务逻辑。
+- **鸿蒙原生端（`harmony/entry/src/main/ets/view/AccountView.ets` 及子视图 + `OnboardingView.ets` / `Index.ets`）**：100% 对齐第 6 / 10 / 14 / 15 屏结构与 `12vp` 按钮标杆，完整接入 `topSafeAreaVp` / `bottomSafeAreaVp`，复用现有原生 Rust 桥接零改动。
+
+#### 三、M3 批次改动文件范围
+- `src/views/AccountSettingsView.tsx`（及按需抽离的移动端账户子视图组件）
+- `src/App.tsx`（透传账户二级页隐藏底栏状态）
+- `harmony/entry/src/main/ets/view/AccountView.ets`（及按需拆分的 ArkTS 账户/备份子视图）
+- `harmony/entry/src/main/ets/view/OnboardingView.ets`（对齐第 14 屏添加邮箱账户 2×3 预设网格与 `12vp` 按钮）
+- `harmony/entry/src/main/ets/pages/Index.ets`（如有新增路由或底栏显隐联动）
+
+---
+
+### 给施工 AI 的分批执行总提示
+> 每次仅领取**一个批次**（先执行 **批次 M1**，验收通过后再执行 **M2**，最后执行 **M3**），严禁跨批次一次性修改全部文件。施工前必须先完整阅读 `GEMINI.md`、`docs/DESIGN_MOBILE.md` 与对应批次规格书。
+
