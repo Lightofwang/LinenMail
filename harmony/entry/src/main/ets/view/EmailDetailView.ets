@@ -626,48 +626,87 @@ export struct EmailDetailView {
   @Builder
   senderRow(item: EmailItem) {
     Row({ space: 10 }) {
-      LinenAvatar({ avatarLabel: item.initials, avatarSize: 42, paletteIndex: this.paletteIndex })
+      LinenAvatar({ avatarLabel: item.initials, avatarSize: 40, paletteIndex: this.paletteIndex })
       Column({ space: 3 }) {
         Row({ space: 6 }) {
-          Text(item.sender)
-            .fontSize(15)
-            .fontWeight(FontWeight.Bold)
-            .fontColor(LinenColors.onSurface)
+          Row({ space: 6 }) {
+            Text(item.sender)
+              .fontSize(15)
+              .fontWeight(FontWeight.Bold)
+              .fontColor(LinenColors.onSurface)
+              .maxLines(1)
+              .textOverflow({ overflow: TextOverflow.Ellipsis })
+              .flexShrink(1)
+            if (item.tag.length > 0) {
+              LinenTagPill({
+                tagText: item.tag,
+                tagColor: LinenColors.surfaceContainer,
+                tagTextColor: LinenColors.onSurfaceVariant
+              })
+            }
+          }
+          .layoutWeight(1)
+          .alignItems(VerticalAlign.Center)
+
+          Text(item.fullTime)
+            .fontSize(11.5)
+            .fontColor(LinenColors.onSurfaceVariant)
+            .maxLines(1)
+        }
+        .width('100%')
+        .alignItems(VerticalAlign.Center)
+
+        Row({ space: 6 }) {
+          Text(item.emailAddress)
+            .fontSize(12)
+            .fontColor(LinenColors.onSurfaceVariant)
             .maxLines(1)
             .textOverflow({ overflow: TextOverflow.Ellipsis })
-          if (item.tag.length > 0) {
-            LinenTagPill({
-              tagText: item.tag,
-              tagColor: LinenColors.surfaceContainer,
-              tagTextColor: LinenColors.onSurfaceVariant
+            .layoutWeight(1)
+          Row({ space: 2 }) {
+            Text(this.expandedHeaders ? '收起' : '详情')
+              .fontSize(11)
+              .fontColor(LinenColors.onSurfaceVariant)
+            LinenIcon({
+              iconName: this.expandedHeaders ? 'chevronUp' : 'chevronDown',
+              iconSize: 15,
+              iconColor: LinenColors.onSurfaceVariant
             })
           }
+          .alignItems(VerticalAlign.Center)
+          .padding({ left: 4, right: 2, top: 2, bottom: 2 })
         }
-        Text(`<${item.emailAddress}>  ·  ${item.fullTime}`)
-          .fontSize(11.5)
-          .fontColor(LinenColors.onSurfaceVariant)
-          .maxLines(1)
-          .textOverflow({ overflow: TextOverflow.Ellipsis })
+        .width('100%')
+        .alignItems(VerticalAlign.Center)
       }
       .alignItems(HorizontalAlign.Start)
       .layoutWeight(1)
-
-      LinenIconButton({
-        buttonIcon: this.expandedHeaders ? 'chevronUp' : 'chevronDown',
-        buttonSize: 30,
-        buttonIconSize: 17,
-        onButtonTap: () => {
-          this.expandedHeaders = !this.expandedHeaders;
-        }
-      })
     }
     .width('100%')
-    .padding({ top: 2 })
+    .alignItems(VerticalAlign.Center)
+    .padding({ top: 2, bottom: 2 })
+    .onClick(() => {
+      this.expandedHeaders = !this.expandedHeaders;
+    })
   }
 
   @Builder
   headerDetails(item: EmailItem) {
     Column({ space: 6 }) {
+      if (item.emailAddress.length > 0) {
+        Row({ space: 8 }) {
+          Text('发件人')
+            .fontSize(11)
+            .fontColor(LinenColors.outline)
+            .width(42)
+          Text(`${item.sender} <${item.emailAddress}>`)
+            .fontSize(11.5)
+            .fontColor(LinenColors.onSurfaceVariant)
+            .layoutWeight(1)
+        }
+        .width('100%')
+      }
+
       Row({ space: 8 }) {
         Text('收件人')
           .fontSize(11)

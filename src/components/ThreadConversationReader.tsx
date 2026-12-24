@@ -452,60 +452,159 @@ export const ThreadConversationReader: React.FC<ThreadConversationReaderProps> =
                   onToggleExpand(msg.id);
                 }
               }}
-              className="flex flex-wrap items-start justify-between gap-2.5 px-4 py-3.5 md:px-5 md:py-4 border-b border-light-surface-container-high/70 cursor-pointer hover:bg-light-surface-container-low/35 rounded-t-xl transition-colors"
+              className="flex flex-col gap-2 px-4 py-3 md:px-5 md:py-4 border-b border-light-surface-container-high/70 cursor-pointer hover:bg-light-surface-container-low/35 rounded-t-xl transition-colors"
             >
-              <div className="flex items-start gap-3 min-w-0 flex-1">
-                <Avatar src={msg.avatarImg} initials={msg.initials} alt={displaySender} />
-                <EmailHeaderMetadataLines
-                  header={resolvedHeader}
-                  fullTimeLabel={fullTimeLabel}
-                  expanded={Boolean(headerDetailsById[msg.id])}
-                  onToggleExpanded={(e) => {
-                    e.stopPropagation();
-                    setHeaderDetailsById((prev) => ({ ...prev, [msg.id]: !prev[msg.id] }));
-                  }}
-                  searchTerms={searchTerms}
-                  showSelfBadge={true}
-                />
-              </div>
+              <EmailHeaderMetadataLines
+                avatar={
+                  <Avatar
+                    src={msg.avatarImg}
+                    initials={msg.initials}
+                    alt={displaySender}
+                    size="compact"
+                  />
+                }
+                header={resolvedHeader}
+                fullTimeLabel={fullTimeLabel}
+                expanded={Boolean(headerDetailsById[msg.id])}
+                onToggleExpanded={(e) => {
+                  e.stopPropagation();
+                  setHeaderDetailsById((prev) => ({ ...prev, [msg.id]: !prev[msg.id] }));
+                }}
+                searchTerms={searchTerms}
+                showSelfBadge={true}
+                trailingActions={
+                  <div
+                    className="flex items-center gap-0.5 shrink-0"
+                    onClick={(e) => e.stopPropagation()}
+                  >
+                    <button
+                      type="button"
+                      onClick={() => handleToggleCardSummary(msg)}
+                      disabled={sumState?.loading}
+                      title={showSum ? '收起此封提炼' : 'AI 3 行提炼此封邮件'}
+                      aria-label={showSum ? '收起此封提炼' : 'AI 3 行提炼此封邮件'}
+                      className={`linen-touch-compact inline-flex items-center justify-center w-7 h-7 rounded-full transition-colors cursor-pointer disabled:opacity-60 ${
+                        showSum
+                          ? 'bg-light-primary/14 text-light-primary'
+                          : 'text-light-on-surface-variant hover:bg-light-surface-container hover:text-light-primary'
+                      }`}
+                    >
+                      <span
+                        className={`material-symbols-outlined text-title-md ${
+                          sumState?.loading ? 'animate-spin' : ''
+                        }`}
+                        aria-hidden="true"
+                      >
+                        {sumState?.loading ? 'progress_activity' : 'summarize'}
+                      </span>
+                    </button>
 
+                    <button
+                      type="button"
+                      onClick={() => void handleToggleCardTranslate(msg)}
+                      disabled={trState?.translating}
+                      title={showTr ? '查看原文' : '翻译此封邮件'}
+                      aria-label={showTr ? '查看原文' : '翻译此封邮件'}
+                      className={`linen-touch-compact hidden sm:inline-flex items-center justify-center w-7 h-7 rounded-full transition-colors cursor-pointer disabled:opacity-60 ${
+                        showTr
+                          ? 'bg-light-secondary-container text-light-on-secondary-container'
+                          : 'text-light-on-surface-variant hover:bg-light-surface-container hover:text-light-on-surface'
+                      }`}
+                    >
+                      <span
+                        className={`material-symbols-outlined text-title-md ${
+                          trState?.translating ? 'animate-spin' : ''
+                        }`}
+                        aria-hidden="true"
+                      >
+                        {trState?.translating ? 'progress_activity' : 'translate'}
+                      </span>
+                    </button>
+
+                    <button
+                      type="button"
+                      onClick={() => onReplyMessage(msg, 'reply')}
+                      title="回复此封"
+                      aria-label="回复此封"
+                      className="linen-touch-compact hidden sm:inline-flex items-center justify-center w-7 h-7 rounded-full text-light-on-surface-variant hover:bg-light-surface-container hover:text-light-primary transition-colors cursor-pointer"
+                    >
+                      <span className="material-symbols-outlined text-title-md" aria-hidden="true">
+                        reply
+                      </span>
+                    </button>
+
+                    {canReplyAll(msg) && (
+                      <button
+                        type="button"
+                        onClick={() => onReplyMessage(msg, 'reply-all')}
+                        title="回复全部"
+                        aria-label="回复全部"
+                        className="linen-touch-compact hidden sm:inline-flex items-center justify-center w-7 h-7 rounded-full text-light-on-surface-variant hover:bg-light-surface-container hover:text-light-primary transition-colors cursor-pointer"
+                      >
+                        <span className="material-symbols-outlined text-title-md" aria-hidden="true">
+                          reply_all
+                        </span>
+                      </button>
+                    )}
+
+                    <button
+                      type="button"
+                      onClick={() => onForwardMessage(msg)}
+                      title="转发此封"
+                      aria-label="转发此封"
+                      className="linen-touch-compact hidden sm:inline-flex items-center justify-center w-7 h-7 rounded-full text-light-on-surface-variant hover:bg-light-surface-container hover:text-light-on-surface transition-colors cursor-pointer"
+                    >
+                      <span className="material-symbols-outlined text-title-md" aria-hidden="true">
+                        forward
+                      </span>
+                    </button>
+
+                    <button
+                      type="button"
+                      onClick={() => onToggleStar(msg.id)}
+                      title={msg.starred ? '取消标星' : '标星此封'}
+                      aria-label={msg.starred ? '取消标星' : '标星此封'}
+                      className={`linen-touch-compact hidden sm:inline-flex items-center justify-center w-7 h-7 rounded-full hover:bg-light-surface-container transition-colors cursor-pointer ${
+                        msg.starred ? 'text-light-primary' : 'text-light-on-surface-variant'
+                      }`}
+                    >
+                      <span
+                        className={`material-symbols-outlined text-title-md ${
+                          msg.starred ? 'material-symbols-filled' : ''
+                        }`}
+                        aria-hidden="true"
+                      >
+                        star
+                      </span>
+                    </button>
+
+                    <button
+                      type="button"
+                      onClick={() => onToggleExpand(msg.id)}
+                      title="折叠此封"
+                      aria-label="折叠此封"
+                      className="linen-touch-compact hidden sm:inline-flex items-center justify-center w-7 h-7 rounded-full text-light-on-surface-variant hover:bg-light-surface-container hover:text-light-on-surface transition-colors cursor-pointer"
+                    >
+                      <span className="material-symbols-outlined text-title-md" aria-hidden="true">
+                        expand_less
+                      </span>
+                    </button>
+                  </div>
+                }
+              />
+
+              {/* Mobile compact per-message action bar (< sm) so Row 1 never cramps on 360px */}
               <div
-                className="flex items-center gap-1 shrink-0"
+                className="flex sm:hidden items-center justify-end gap-1 pt-1.5 border-t border-light-outline-variant/15"
                 onClick={(e) => e.stopPropagation()}
               >
-                <time className="font-mono text-mono-sm text-light-on-surface-variant tabular-nums mr-1">
-                  {fullTimeLabel}
-                </time>
-
-                <button
-                  type="button"
-                  onClick={() => handleToggleCardSummary(msg)}
-                  disabled={sumState?.loading}
-                  title={showSum ? '收起此封提炼' : 'AI 3 行提炼此封邮件'}
-                  aria-label={showSum ? '收起此封提炼' : 'AI 3 行提炼此封邮件'}
-                  className={`linen-touch-compact inline-flex items-center justify-center w-7 h-7 rounded-full transition-colors cursor-pointer disabled:opacity-60 ${
-                    showSum
-                      ? 'bg-light-primary/14 text-light-primary'
-                      : 'text-light-on-surface-variant hover:bg-light-surface-container hover:text-light-primary'
-                  }`}
-                >
-                  <span
-                    className={`material-symbols-outlined text-title-md ${
-                      sumState?.loading ? 'animate-spin' : ''
-                    }`}
-                    aria-hidden="true"
-                  >
-                    {sumState?.loading ? 'progress_activity' : 'summarize'}
-                  </span>
-                </button>
-
                 <button
                   type="button"
                   onClick={() => void handleToggleCardTranslate(msg)}
                   disabled={trState?.translating}
                   title={showTr ? '查看原文' : '翻译此封邮件'}
                   aria-label={showTr ? '查看原文' : '翻译此封邮件'}
-                  className={`inline-flex items-center justify-center w-7 h-7 rounded-full transition-colors cursor-pointer disabled:opacity-60 ${
+                  className={`linen-touch-compact inline-flex items-center justify-center w-7 h-7 rounded-full transition-colors cursor-pointer disabled:opacity-60 ${
                     showTr
                       ? 'bg-light-secondary-container text-light-on-secondary-container'
                       : 'text-light-on-surface-variant hover:bg-light-surface-container hover:text-light-on-surface'
@@ -526,7 +625,7 @@ export const ThreadConversationReader: React.FC<ThreadConversationReaderProps> =
                   onClick={() => onReplyMessage(msg, 'reply')}
                   title="回复此封"
                   aria-label="回复此封"
-                  className="inline-flex items-center justify-center w-7 h-7 rounded-full text-light-on-surface-variant hover:bg-light-surface-container hover:text-light-primary transition-colors cursor-pointer"
+                  className="linen-touch-compact inline-flex items-center justify-center w-7 h-7 rounded-full text-light-on-surface-variant hover:bg-light-surface-container hover:text-light-primary transition-colors cursor-pointer"
                 >
                   <span className="material-symbols-outlined text-title-md" aria-hidden="true">
                     reply
@@ -539,7 +638,7 @@ export const ThreadConversationReader: React.FC<ThreadConversationReaderProps> =
                     onClick={() => onReplyMessage(msg, 'reply-all')}
                     title="回复全部"
                     aria-label="回复全部"
-                    className="inline-flex items-center justify-center w-7 h-7 rounded-full text-light-on-surface-variant hover:bg-light-surface-container hover:text-light-primary transition-colors cursor-pointer"
+                    className="linen-touch-compact inline-flex items-center justify-center w-7 h-7 rounded-full text-light-on-surface-variant hover:bg-light-surface-container hover:text-light-primary transition-colors cursor-pointer"
                   >
                     <span className="material-symbols-outlined text-title-md" aria-hidden="true">
                       reply_all
@@ -552,7 +651,7 @@ export const ThreadConversationReader: React.FC<ThreadConversationReaderProps> =
                   onClick={() => onForwardMessage(msg)}
                   title="转发此封"
                   aria-label="转发此封"
-                  className="inline-flex items-center justify-center w-7 h-7 rounded-full text-light-on-surface-variant hover:bg-light-surface-container hover:text-light-on-surface transition-colors cursor-pointer"
+                  className="linen-touch-compact inline-flex items-center justify-center w-7 h-7 rounded-full text-light-on-surface-variant hover:bg-light-surface-container hover:text-light-on-surface transition-colors cursor-pointer"
                 >
                   <span className="material-symbols-outlined text-title-md" aria-hidden="true">
                     forward
@@ -564,7 +663,7 @@ export const ThreadConversationReader: React.FC<ThreadConversationReaderProps> =
                   onClick={() => onToggleStar(msg.id)}
                   title={msg.starred ? '取消标星' : '标星此封'}
                   aria-label={msg.starred ? '取消标星' : '标星此封'}
-                  className={`inline-flex items-center justify-center w-7 h-7 rounded-full hover:bg-light-surface-container transition-colors cursor-pointer ${
+                  className={`linen-touch-compact inline-flex items-center justify-center w-7 h-7 rounded-full hover:bg-light-surface-container transition-colors cursor-pointer ${
                     msg.starred ? 'text-light-primary' : 'text-light-on-surface-variant'
                   }`}
                 >
@@ -583,7 +682,7 @@ export const ThreadConversationReader: React.FC<ThreadConversationReaderProps> =
                   onClick={() => onToggleExpand(msg.id)}
                   title="折叠此封"
                   aria-label="折叠此封"
-                  className="inline-flex items-center justify-center w-7 h-7 rounded-full text-light-on-surface-variant hover:bg-light-surface-container hover:text-light-on-surface transition-colors cursor-pointer"
+                  className="linen-touch-compact inline-flex items-center justify-center w-7 h-7 rounded-full text-light-on-surface-variant hover:bg-light-surface-container hover:text-light-on-surface transition-colors cursor-pointer"
                 >
                   <span className="material-symbols-outlined text-title-md" aria-hidden="true">
                     expand_less

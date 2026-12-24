@@ -2851,7 +2851,7 @@ export const MainInboxView: React.FC<MainInboxViewProps> = ({
         ) : (
           <>
             {/* Mobile Sticky Back & Quick Action Bar (< md) — streamlined 4 icons so Back never wraps on 360px */}
-            <div className="flex md:hidden shrink-0 items-center justify-between gap-2 px-2 pt-[calc(0.375rem+env(safe-area-inset-top,0px))] pb-1.5 border-b border-light-surface-container-high bg-light-surface-container-lowest">
+            <div className="flex md:hidden shrink-0 items-center justify-between gap-2 px-2 pt-[calc(0.375rem+env(safe-area-inset-top,0px))] pb-1.5 border-b border-light-outline-variant/20 bg-light-surface-container-lowest">
               <button
                 type="button"
                 onClick={() => onCloseMobileDetail?.()}
@@ -2921,9 +2921,9 @@ export const MainInboxView: React.FC<MainInboxViewProps> = ({
               </div>
             </div>
 
-            {/* Pinned Reader Header: Toolbar + Subject + Sender Metadata */}
-            <div className="shrink-0 px-4 pt-3.5 pb-3.5 md:px-8 md:pt-6 md:pb-5 border-b border-light-surface-container-high">
-            <div className="w-full max-w-[840px] mx-auto flex flex-col gap-3 md:gap-4">
+            {/* Pinned Reader Header (Desktop >= md): Toolbar + Subject + Sender Metadata */}
+            <div className="hidden md:block shrink-0 px-8 pt-6 pb-5 border-b border-light-surface-container-high">
+            <div className="w-full max-w-[840px] mx-auto flex flex-col gap-4">
             {/* Desktop Reader Top Toolbar */}
             <div className="hidden md:flex flex-wrap items-center justify-between gap-x-3 gap-y-2">
               <div className="flex flex-wrap items-center gap-gutter-sm min-w-0">
@@ -3412,26 +3412,20 @@ export const MainInboxView: React.FC<MainInboxViewProps> = ({
                     activeMail.fullTime
                   );
                   return (
-                    <div className="flex flex-wrap items-start justify-between gap-2 md:gap-gutter-md min-w-0">
-                      <div className="flex items-start gap-gutter-sm md:gap-gutter-md min-w-0 flex-1">
+                    <EmailHeaderMetadataLines
+                      avatar={
                         <Avatar
                           src={activeMail.avatarImg}
                           initials={activeMail.initials}
                           alt={activeHeader.fromName}
                         />
-                        <EmailHeaderMetadataLines
-                          header={activeHeader}
-                          fullTimeLabel={fullTimeLabel}
-                          expanded={headerDetailsExpanded}
-                          onToggleExpanded={() => setHeaderDetailsExpanded((v) => !v)}
-                          searchTerms={searchTerms}
-                        />
-                      </div>
-
-                      <time className="font-mono text-mono-sm text-light-on-surface-variant tabular-nums shrink-0 pt-0.5">
-                        {fullTimeLabel}
-                      </time>
-                    </div>
+                      }
+                      header={activeHeader}
+                      fullTimeLabel={fullTimeLabel}
+                      expanded={headerDetailsExpanded}
+                      onToggleExpanded={() => setHeaderDetailsExpanded((v) => !v)}
+                      searchTerms={searchTerms}
+                    />
                   );
                 })()}
               </>
@@ -3509,12 +3503,133 @@ export const MainInboxView: React.FC<MainInboxViewProps> = ({
               </div>
             )}
 
-            {/* Independently Scrollable Email Body + Translation Control Strip + Attachments */}
+            {/* Independently Scrollable Email Body + Mobile Scrollable Header + Attachments */}
             <div
               ref={readerBodyRef}
-              className="flex-1 min-h-0 min-w-0 overflow-y-auto overflow-x-hidden px-4 py-5 md:px-8 md:py-7 linen-scroll"
+              className="flex-1 min-h-0 min-w-0 overflow-y-auto overflow-x-hidden px-4 pt-3.5 pb-5 md:px-8 md:py-7 linen-scroll"
             >
-              <div className="w-full max-w-[840px] mx-auto flex flex-col gap-5 md:gap-6">
+              <div className="w-full max-w-[840px] mx-auto flex flex-col gap-4 md:gap-6">
+              {/* Mobile Scrollable Reader Header (< md): scrolls with body to reclaim reading height */}
+              <div className="md:hidden flex flex-col gap-3 pb-3.5 border-b border-light-outline-variant/25">
+                {(FORWARD_SUBJECT_RE.test(cleanMailText(activeMail.subject)) ||
+                  Boolean(activeMail.tag) ||
+                  (isMultiMessageThreadView && Boolean(activeThread)) ||
+                  Boolean(readerNotice)) && (
+                  <div className="flex flex-wrap items-center gap-1.5 min-w-0">
+                    {FORWARD_SUBJECT_RE.test(cleanMailText(activeMail.subject)) && (
+                      <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-sm bg-light-primary/10 text-light-primary font-label text-[11px] whitespace-nowrap shrink-0">
+                        <span className="material-symbols-outlined text-[13px]" aria-hidden="true">
+                          forward
+                        </span>
+                        <span>转发邮件</span>
+                      </span>
+                    )}
+                    {activeMail.tag && (
+                      <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-sm bg-light-secondary-container/75 text-light-on-secondary-container font-label text-[11px] whitespace-nowrap shrink-0">
+                        <span
+                          className={`w-1.5 h-1.5 rounded-xs shrink-0 ${
+                            labels.find((l) => l.name === activeMail.tag)?.dotClass || 'bg-light-secondary'
+                          }`}
+                          aria-hidden="true"
+                        />
+                        <span>{activeMail.tag}</span>
+                      </span>
+                    )}
+                    {isMultiMessageThreadView && activeThread && (
+                      <span className="px-2 py-0.5 rounded-full bg-light-surface-container text-light-on-surface-variant font-label text-[11px] tabular-nums whitespace-nowrap shrink-0">
+                        共 {activeThread.messageCount} 封往来
+                      </span>
+                    )}
+                    {readerNotice && (
+                      <span className="font-label text-[11.5px] text-light-secondary truncate">
+                        {readerNotice}
+                      </span>
+                    )}
+                  </div>
+                )}
+
+                <h2 className="font-title font-bold text-[19px] leading-[1.38] tracking-[-0.01em] text-light-on-surface break-words">
+                  <HighlightText
+                    text={
+                      isMultiMessageThreadView && activeThread
+                        ? cleanMailText(activeThread.subject)
+                        : showTranslation && translation
+                        ? cleanMailText(translation.subject)
+                        : cleanMailText(activeMail.subject)
+                    }
+                    terms={searchTerms}
+                  />
+                </h2>
+
+                {isMultiMessageThreadView && activeThread ? (
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    <button
+                      type="button"
+                      onClick={handleToggleSummary}
+                      disabled={summaryLoading}
+                      className={`linen-touch-compact inline-flex items-center gap-1 px-2.5 py-1 rounded-full font-label text-label-sm whitespace-nowrap shrink-0 transition-colors cursor-pointer disabled:opacity-60 ${
+                        showSummary && summaryRecord
+                          ? 'bg-light-primary/16 text-light-primary'
+                          : 'bg-light-primary/10 text-light-primary'
+                      }`}
+                    >
+                      <span
+                        className={`material-symbols-outlined text-body-lg ${
+                          summaryLoading ? 'animate-spin' : ''
+                        }`}
+                        aria-hidden="true"
+                      >
+                        {summaryLoading ? 'progress_activity' : 'summarize'}
+                      </span>
+                      <span>
+                        {summaryLoading
+                          ? '提炼中...'
+                          : showSummary && summaryRecord
+                          ? '收起提炼'
+                          : summaryRecord
+                          ? '查看提炼'
+                          : '提炼整串'}
+                      </span>
+                    </button>
+
+                    <button
+                      type="button"
+                      onClick={handleToggleExpandAllThread}
+                      className="linen-touch-compact inline-flex items-center gap-1 px-2.5 py-1 rounded-full bg-light-surface-container-low text-light-on-surface-variant font-label text-label-sm whitespace-nowrap shrink-0 transition-colors cursor-pointer"
+                    >
+                      <span className="material-symbols-outlined text-body-lg" aria-hidden="true">
+                        {allThreadMessagesExpanded ? 'unfold_less' : 'unfold_more'}
+                      </span>
+                      <span>{allThreadMessagesExpanded ? '折叠历史' : '全部展开'}</span>
+                    </button>
+                  </div>
+                ) : (
+                  (() => {
+                    const activeHeader = resolveHeaderForMail(activeMail);
+                    const fullTimeLabel = formatEmailFullTime(
+                      activeMail.timestampMs,
+                      activeMail.fullTime
+                    );
+                    return (
+                      <EmailHeaderMetadataLines
+                        avatar={
+                          <Avatar
+                            src={activeMail.avatarImg}
+                            initials={activeMail.initials}
+                            alt={activeHeader.fromName}
+                            size="compact"
+                          />
+                        }
+                        header={activeHeader}
+                        fullTimeLabel={fullTimeLabel}
+                        expanded={headerDetailsExpanded}
+                        onToggleExpanded={() => setHeaderDetailsExpanded((v) => !v)}
+                        searchTerms={searchTerms}
+                      />
+                    );
+                  })()
+                )}
+              </div>
               {isMultiMessageThreadView && activeThread ? (
                 <>
                   {(showSummary || summaryLoading || summaryError) && (

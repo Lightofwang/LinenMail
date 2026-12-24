@@ -4,18 +4,27 @@ interface AvatarProps {
   src?: string | null;
   initials: string;
   alt: string;
-  size?: 'sm' | 'md' | 'lg';
+  size?: 'sm' | 'compact' | 'md' | 'lg';
 }
 
 export const Avatar: React.FC<AvatarProps> = ({ src, initials, alt, size = 'md' }) => {
   const [imgError, setImgError] = useState(false);
 
-  const sizeClass = size === 'lg' ? 'w-14 h-14' : size === 'sm' ? 'w-8 h-8' : 'w-11 h-11';
+  const sizeClass =
+    size === 'lg'
+      ? 'w-14 h-14'
+      : size === 'sm'
+      ? 'w-8 h-8'
+      : size === 'compact'
+      ? 'w-9 h-9'
+      : 'w-11 h-11';
   const textClass =
     size === 'lg'
       ? 'font-headline text-headline-md'
       : size === 'sm'
       ? 'font-label text-label-sm'
+      : size === 'compact'
+      ? 'font-label text-label-md'
       : 'font-label text-label-lg';
 
   if (src && !imgError) {
