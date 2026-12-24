@@ -14,6 +14,7 @@
 - [x] **P0 - 鸿蒙端品牌图标补齐与 Android 移动端极简双层 UI 视觉对齐**：替换 `harmony/` 残留的 DevEco 默认蓝色四方块桌面图标与启动页为素笺赤陶火漆信封品牌图标、加固 `LinenIcon.ets` 真机 SVG 着色与实心选中态图标，并将鸿蒙收件箱「4–5 层叠罗汉顶栏（~260vp）」按 `docs/screenshots/mobile-inbox.png` 与既有 `f248147`/`7eef165` 规格压缩为「44vp 极简主顶栏 + 34vp 紧凑筛选条 + 右下角悬浮写信 FAB + 统一账户/文件夹底部抽屉」，实现四 Tab 顶栏基线与列表纸张流样式 100% 对齐最新 Android 版
 - [x] **P0 - 邮件正文无感智能渲染、长邮件零翻页交互与鸿蒙设置页合规精简**：双端移除「纯文本 / 富文本」手动切换改为自动单轨安全渲染；修复鸿蒙 `ArkWeb` 首次加载竞态白屏并改为默认直出图文 + 后台静默清洗 1×1 追踪像素（移除打扰式「显示远程图」横幅）；重构鸿蒙详情页（并同步主仓附件置顶直达）实现附件、AI 翻译/摘要吸顶/置顶触达 + 吸底一体化折叠快回条；移除鸿蒙设置页中的 GitHub 更新源与镜像配置，对齐华为应用市场（AppGallery）分发合规要求
 - [x] **P0 - 移动端邮件详情页头部视觉与布局精修**：解决手机端详情页上半屏被吸顶固定且右侧时间列硬挤发件人信息导致 `<邮箱>` 断字换行（如 `.c` / `n>`）与头像右侧堆叠 4–5 行的问题；重构 `EmailHeaderDetailsPanel` 为「2 行全宽紧致头部 + 始终可展开的全宽详情卡片」，手机端 `< md` 释放主题与发件人随正文自然滚动，统一移动端现代标题排版，并同步微调 `ThreadConversationReader` 与鸿蒙 `EmailDetailView.ets` 保持双端审美一致
+- [ ] **P0 - 历史邮件分页加载失效根治与鸿蒙端闭环补齐**：根治手机端初次同步 30 封后点击「加载更早邮件」静默空跑并误报「已加载全部历史邮件」的 4 重根因——将 Rust 核心 `load_older_emails_blocking` 升级为 `UID SEARCH ALL` 回退 + 本地已存 UID 全量差集计算（避免 `UID 1:N` 服务端空返回与 `MIN(remote_uid)` 锚点卡死）+ 每批 `10` 封分片拉取落盘防超时；修复前端 `App.tsx` 报错时误锁死 `hasMore = false` 并放开系统文件夹历史加载；同步为鸿蒙原生端 `LinenStore.ets` + `InboxView.ets` 接通真实「加载更早邮件」交互闭环
 - [ ] **P0 - IMAP 多文件夹与状态机完善**：支持 Sent / Trash / Spam 双向同步，增加 `UIDVALIDITY` 变更检测与服务端彻底删除（Expunge）本地清理
 - [x] **P1 - 跨平台自动更新引擎与发布清单**：基于 Rust 原生 `updater.rs` + 多平台 `latest.json`（含 SHA-256 校验），适配 Windows NSIS / Windows 便携版 / macOS Ad-Hoc DMG / Android APK
 - [x] **P1 - Windows 默认新邮件弹窗与过滤器差异化样式体系**：支持全局默认新邮件右下角提醒样式（可独立配置与测试），并与过滤规则的「跟随默认 / 专属覆盖 / 静默免打扰」三态模型联动
@@ -2939,6 +2940,111 @@ LinenMail/                                # 唯一 Git 仓库
 - `src/views/MainInboxView.tsx`（手机端 `< md` 释放头部入滚动流、精修主题排版与分割线）
 - `src/components/ThreadConversationReader.tsx`（同步升级卡片头，消除移动端发件人挤压）
 - `harmony/entry/src/main/ets/view/EmailDetailView.ets`（`senderRow` 时间移至第 1 行右侧永不截断，点击整行展开详情）
+
+### 5. 给施工 AI 的可直接复制指令
+> 请严格参照本规格书第 1–4 节及仓库根目录 `GEMINI.md` 施工，完整 Prompt 见本次架构师对话输出《AI Studio 施工专用 Prompt》。
+
+---
+
+## 功能规格书：历史邮件分页加载失效根治与鸿蒙端闭环补齐 (Load Older Emails Reliability Spec)
+
+> **制定日期**：2026-12-24
+> **架构基线**：`62f415d`
+> **涉及平台**：共享 Rust 内核（`crates/linenmail-core`，零 SQLite 表结构变更）+ 主仓 Web/桌面/Android 前端（`src/`）+ 鸿蒙原生前端（`harmony/`）
+
+---
+
+### 1. 真机复现现象与 4 重源码根因定位
+
+**用户实测现象**：初次同步默认加载 30 封邮件，手机端主动点击「加载更早邮件」时显示「正在静默加载更早邮件...」，片刻后直接切换为「已加载全部历史邮件」，但列表实际上**未新增任何历史邮件**。
+
+经全栈源码链路追踪，定位到 **4 重叠加根因**：
+
+1. **根因 1（Rust 核心 IMAP 协议兼容性 + `MIN(remote_uid)` 锚点脆弱）**
+   - 源码实证：`crates/linenmail-core/src/mail_protocol.rs:843-876` 与 `crates/linenmail-core/src/db.rs:1193-1202`。
+   - 初次同步使用 `session.uid_search("ALL")`（L356）拉取全部 UID 并取最新 30 封，但 `load_older_emails_blocking` 却改用 **`session.uid_search("UID 1:<min_u - 1>")`**（L858）。网易 163/126、QQ 邮箱、腾讯企业邮及部分 Coremail/Exchange IMAP 服务端对 `UID SEARCH UID 1:N` 范围查询经常直接返回空集 `[]`，导致第 874 行立刻 `return Ok((0, false))`，前端误判「已加载全部历史邮件」。
+   - 此外，仅依赖 `MIN(remote_uid)` 作为下界极其脆弱：若库中存在任意一封较早 UID（如历史测试邮件、旧迁移记录或按非严格顺序入库的信件），`u < min_u` 会直接跳过中间数百封尚未拉取的历史邮件！
+2. **根因 2（单次 `UID FETCH 50 封完整 MIME` 易在移动网络触发 30 秒超时或服务端截断）**
+   - 源码实证：`crates/linenmail-core/src/mail_protocol.rs:895-907` 与 `L180`（`read_timeout = 30s`）。
+   - 一次向 IMAP 发出 50 封 `BODY.PEEK[]`（含全部大附件）的巨型 `UID FETCH`，在移动网络或遇大附件时极易超时失败，导致整批 50 封全军覆没、0 封入库。
+3. **根因 3（前端报错时永久锁死 `hasMore = false` + 缺少服务端 30 天限制提示 + 漏放开系统文件夹）**
+   - 源码实证：`src/App.tsx:954-966` 与 `src/views/MainInboxView.tsx:2720`。
+   - 当 `res.errors.length > 0`（单次超时或网络抖动）时，`engine.rs` 返回 `has_more: false`，而 `App.tsx:954` 无条件执行 `setHasMoreOlderByFolder({ [cacheKey]: res.hasMore })`，直接把「加载更早邮件」按钮永久锁死成灰字「已加载全部历史邮件」，用户无法重试；
+   - `MainInboxView.tsx:2720` 仅对 `inbox` 与 `imap:` 显示按钮，遗漏了后端 `engine.rs:260-313` 已支持的远端系统文件夹（`sent` / `trash` / `junk` / `archive`）；
+   - 当邮箱服务商（如 QQ 邮箱默认设置）在网页端开启了「仅收取最近 30 天邮件」时，服务端确实只暴露 30 封，需要温和提示用户检查邮箱网页端 IMAP 收取范围。
+4. **根因 4（鸿蒙原生端 `harmony/` 尚未将已存在的 `loadOlderEmails` N-API 接入 UI）**
+   - 源码实证：`crates/linenmail-ohos/src/lib.rs:281` 与 `harmony/entry/src/main/ets/service/LinenNativeBridge.ets:162` 已完备导出 `loadOlderEmails`，但 `harmony/entry/src/main/ets/view/InboxView.ets:917` 底部直接硬编码了静态 `Text('已加载全部历史邮件')`，用户无法在鸿蒙原生端触发历史邮件分页加载。
+
+---
+
+### 2. 详细修复方案（零 SQLite Schema 变更）
+
+#### 模块一：Rust 共享内核历史 UID 差集算法 + 分片拉取加固（`crates/linenmail-core`）
+1. **在 `crates/linenmail-core/src/db.rs` 新增只读辅助查询（零表结构迁移）**：
+   - `pub fn list_remote_uids_for_folder(&self, account_id: &str, folder_key: &str) -> Result<std::collections::HashSet<u32>, String>`：
+     ```sql
+     SELECT remote_uid FROM emails
+     WHERE account_id = ?1 AND folder = ?2 AND remote_uid IS NOT NULL AND remote_uid > 0
+     ```
+   - 同步查询该账户该文件夹所有已落盘 UID（含 `deleted = 1` 与 `archived = 1`，避免把用户本地删掉或归档的邮件反复重拉）。
+2. **新增纯函数 `select_older_uids_batch`（方便 100% 单元测试覆盖）**：
+   - 输入：`server_uids: &[u32]`、`existing_uids: &HashSet<u32>`、`oldest_local_uid: Option<u32>`、`limit: usize`；
+   - 算法：
+     1. 过滤掉所有已在 `existing_uids` 中的 UID，得到全量未同步候选集 `missing`，升序排序；
+     2. 优先从 `missing` 中筛出严格小于 `oldest_local_uid` 的更早邮件（若 `oldest_local_uid` 为 `None` 或该子集为空，则退回使用全部 `missing` 中的最新未同步空洞邮件——彻底解决「偶发极旧 UID 卡死中间全部历史邮件」的问题！）；
+     3. 计算 `has_more = selected_pool.len() > limit`，并取 `selected_pool` 末尾（即最接近当前阅读时间线、由近及远）最多 `limit` 个 UID，作为本批待拉取目标（按 UID 从大到小/分片拉取）。
+3. **升级 `crates/linenmail-core/src/mail_protocol.rs::load_older_emails_blocking`**：
+   - **IMAP 检索双保险（彻底解决 163/126/QQ 范围查询空集）**：
+     - 直接优先使用与初次同步完全一致、全球兼容性最高的 **`session.uid_search("ALL")`**（仅返回紧凑 UID 整数列表，几千封仅数 KB，耗时 < 200ms），若 `ALL` 失败再回退 `UID 1:<min_u - 1>`；
+     - 取消旧代码第 849 行 `if oldest_uid == Some(1) { return Ok((0, false)); }` 的盲目早退（改由 `select_older_uids_batch` 基于 `existing_uids` 差集判断，只有当服务端确实没有任何未拉取 UID 时才返回 `Ok((0, false))`！）。
+   - **分片安全拉取与增量落盘（防 30 秒超时全批作废）**：
+     - 放宽历史拉取的 TCP 读超时至 45–60 秒（或对单批待拉取 UID 按 **每片 10 封** 分块逆序拉取 `chunks(10)`，由近及远逐片调用 `fetch_and_store_uids` 立刻写入 SQLite）；
+     - 若前几片已成功入库部分邮件、后续某片出现网络/超时错误：
+       - **严禁丢弃已拉取结果**！已在 `total_fetched > 0` 时返回 `Ok((total_fetched, true))`（保证前端刷新展示已拉到的邮件且保留「继续加载」按钮）；
+       - 仅当首片即失败且 `total_fetched == 0` 时才返回 `Err(...)`，由外层 `engine.rs` 写入 `errors` 且前端绝不锁死 `has_more`。
+   - **零 `.unwrap()` 红线**：全路径使用 `?` 或 `map_err`。
+4. **补充 `crates/linenmail-core/src/mail_protocol.rs` 单元测试**：
+   - 覆盖场景：① 正常分页（120 封已有最新 30 封 → 拉 50 封后 `has_more = true`，再拉 40 封后 `has_more = false`）；② 存在 UID=1 极旧邮件钉子户时，差集算法依然能捞出中间未同步的历史邮件而不误判「已加载全部」；③ 全部已同步时返回空且 `has_more = false`。
+
+#### 模块二：主仓前端防误锁死与系统文件夹放开（`src/App.tsx` + `src/views/MainInboxView.tsx`）
+1. **`src/App.tsx::handleLoadOlderEmails`（L944-974）**：
+   - 当 `res.errors.length > 0` 时：**保留 `hasMore = true`（不把按钮锁死为「已加载全部历史邮件」）**，若 `res.fetchedCount > 0` 仍调用 `refreshFromSqlite()` 展示已成功落盘的邮件并提示 `已加载 ${res.fetchedCount} 封，部分账户提醒：${res.errors[0]}`；
+   - 当 `res.errors.length === 0` 且 `res.fetchedCount === 0 && !res.hasMore` 时，才设置 `hasMore = false`；若当前文件夹本地邮件数 `<= 35`（典型邮箱服务端 30 天限制窗口），提示更友好的 `服务端已无更多可见历史邮件（若仍有更早邮件，请检查邮箱网页端 IMAP 收取范围设置）`，避免用户误以为软件卡死。
+2. **`src/views/MainInboxView.tsx`（L2720）**：
+   - 扩展加载更多按钮的显示条件，除 `inbox` 和 `imap:` 外，当处于 `sent` / `trash` / `junk` / `archive` 且存在对应 `imapFolders` 映射时同样展示「加载更早邮件」按钮；
+   - 移动端/桌面端统一改为清晰文案「加载更早邮件（每次 30 封）」（传入 `batchSize = 30`，大幅缩短移动网络单次等待时间、提升体感速度，与初次同步 30 封保持一致节奏）。
+
+#### 模块三：鸿蒙原生端补齐真实「加载更早邮件」闭环（`harmony/`）
+1. **`harmony/entry/src/main/ets/store/LinenStore.ets`**：
+   - 新增 `@Trace loadingOlder: boolean = false;` 与无更多历史记录缓存（按 `accountId:folderKey` 维度存储，使用 ArkTS 合法的 `Map<string, boolean>`，严禁 `Record` / `any`）；
+   - 新增 `hasMoreOlderFor(folderKey: string, accountId: string): boolean`（默认返回 `true`，仅当成功拉取返回 `hasMore === false && errors.length === 0` 时记为 `false`；账户切换或新增同步重置对应态）；
+   - 新增 `async loadOlderEmailsNative(folderKey: string, accountId: string): Promise<string>`：
+     - 调用已就绪的 `LinenNativeBridge.loadOlderEmails(30, folderKey === 'inbox' ? null : folderKey, accountId === 'all' ? null : accountId)`；
+     - 无论是否部分报错，只要 `res.fetchedCount > 0` 立即调用 `await this.refreshWorkspaceFromNative()` 刷新邮件列表；
+     - 仅当 `res.errors.length === 0 && !res.hasMore` 时将当前 `accountId:folderKey` 标记为无更多历史；
+     - 返回清晰可读的 Toast 提示文案（成功条数 / 报错提醒 / 服务端已无更多历史提示）。
+2. **`harmony/entry/src/main/ets/view/InboxView.ets`（L915-923）**：
+   - 将写死的静态 `Text('已加载全部历史邮件')` 替换为真实动态页脚（仅在非搜索态、非标签筛选、且处于 `inbox` 或远端 IMAP/系统同步文件夹时显示加载按钮）：
+     - 若 `hasMoreOlder` 为 `true`：渲染精致的柔和圆角按钮（`正在静默加载更早邮件...` / `加载更早邮件（每次 30 封）`），点击调用 `store.loadOlderEmailsNative(...)` 并弹出结果 Toast；
+     - 若 `hasMoreOlder` 为 `false`：显示灰字 `已加载全部历史邮件`（底部保留 `bottom: 84` 避开悬浮写信 FAB）。
+
+---
+
+### 3. QA 排雷与验收清单
+1. **Rust 单测全绿**：`cargo test --manifest-path crates/linenmail-core/Cargo.toml` 新增 `select_older_uids_batch` 3 组边界单测全部通过，零 `.unwrap()` 新增，零 SQLite Schema 破坏。
+2. **协议兼容与分片兜底**：核查 `load_older_emails_blocking` 已改用 `UID SEARCH ALL` + 全量 `existing_uids` 差集 + `chunks(10)` 分片拉取入库，任意中途错误不丢已落盘邮件。
+3. **双端编译全绿**：主仓 `npx tsc --noEmit` + `npm run build` 退出码 `0`；`cargo check --manifest-path src-tauri/Cargo.toml` 退出码 `0`；鸿蒙 `hvigorw clean && hvigorw assembleHap` **0 Error、0 Warning**，零 ArkTS 禁用语法。
+4. **真机更新提醒**：因本次包含 `crates/linenmail-core` Rust 核心修复，验收通过后需在本地重新执行一次 `ohrs build -a arm64 --release` 更新 `harmony/entry/libs/arm64-v8a/liblinenmail_ohos.so` 并重打 `.app` / APK。
+
+---
+
+### 4. 改动文件范围
+- `crates/linenmail-core/src/db.rs`（新增只读查询 `list_remote_uids_for_folder`）
+- `crates/linenmail-core/src/mail_protocol.rs`（`load_older_emails_blocking` 升级为 `UID SEARCH ALL` + 差集分页 + 10 封分片落盘 + 3 项单元测试）
+- `src/App.tsx`（报错不误锁死 `hasMore`、批量改为 30、友好提示服务端 30 天窗口限制）
+- `src/views/MainInboxView.tsx`（文案对齐 30 封、放开有远端映射的系统文件夹加载更多按钮）
+- `harmony/entry/src/main/ets/store/LinenStore.ets`（接入 `LinenNativeBridge.loadOlderEmails` 状态机）
+- `harmony/entry/src/main/ets/view/InboxView.ets`（列表底部接入真实可点击的「加载更早邮件」页脚按钮）
 
 ### 5. 给施工 AI 的可直接复制指令
 > 请严格参照本规格书第 1–4 节及仓库根目录 `GEMINI.md` 施工，完整 Prompt 见本次架构师对话输出《AI Studio 施工专用 Prompt》。
