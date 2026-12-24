@@ -890,9 +890,14 @@ export class LinenStore {
   }
 
   sendEmail(recipients: string[], cc: string, subject: string, body: string,
-    attachment: MailAttachment | null): void {
+    attachment: MailAttachment | null, overrideAccountId?: string): void {
+    const trimmedOverride: string = overrideAccountId !== undefined ? overrideAccountId.trim() : '';
     const defaultAccount = this.accounts.find((item: AccountItem): boolean => item.isDefault);
-    const accountId = defaultAccount !== undefined ? defaultAccount.id : 'acc-1';
+    const accountId: string = trimmedOverride.length > 0
+      ? trimmedOverride
+      : (this.composePrefill.accountId.length > 0
+        ? this.composePrefill.accountId
+        : (defaultAccount !== undefined ? defaultAccount.id : 'acc-1'));
     const recipientText = recipients.length > 0 ? recipients.join(', ') : '(无收件人)';
     const sent = new EmailItem({
       id: `mail-sent-${Date.now()}`,
@@ -924,17 +929,21 @@ export class LinenStore {
     body: string,
     attachment: MailAttachment | null,
     inReplyTo?: string,
-    references?: string[]
+    references?: string[],
+    overrideAccountId?: string
   ): Promise<string> {
     if (!this.nativeReady) {
-      this.sendEmail(recipients, cc, subject, body, attachment);
+      this.sendEmail(recipients, cc, subject, body, attachment, overrideAccountId);
       return '邮件已写入已发送箱（预览模式）';
     }
 
+    const trimmedOverride: string = overrideAccountId !== undefined ? overrideAccountId.trim() : '';
     const defaultAccount = this.accounts.find((item: AccountItem): boolean => item.isDefault);
-    const accountId: string | null = this.composePrefill.accountId.length > 0
-      ? this.composePrefill.accountId
-      : (defaultAccount !== undefined ? defaultAccount.id : null);
+    const accountId: string | null = trimmedOverride.length > 0
+      ? trimmedOverride
+      : (this.composePrefill.accountId.length > 0
+        ? this.composePrefill.accountId
+        : (defaultAccount !== undefined ? defaultAccount.id : null));
     const payload: SendEmailPayloadDto = buildSendEmailPayloadDto(
       accountId,
       recipients,

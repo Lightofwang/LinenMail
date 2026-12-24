@@ -57,7 +57,8 @@ function stripTrackingPixels(html: string): string {
 }
 
 function buildSandboxedEmailDocument(rawHtml: string): string {
-  const safeBody: string = stripTrackingPixels(stripScriptTags(rawHtml));
+  const safeBody: string = stripTrackingPixels(stripScriptTags(rawHtml))
+    .replace(/(\ssrc\s*=\s*["'])\/\//gi, '$1https://');
   return '<!doctype html><html><head><meta charset="utf-8" />'
     + '<meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=2.0" />'
     + '<style>'
@@ -160,7 +161,9 @@ export struct EmailDetailView {
     this.summarizing = false;
     this.summaryText = '';
     this.webRenderFailed = false;
-    this.webInitialPageEnded = false;
+    if (!this.webAttached) {
+      this.webInitialPageEnded = false;
+    }
     this.loadedHtmlSignature = '';
     this.downloadingAttId = '';
     this.sheetMode = '';
@@ -219,7 +222,7 @@ export struct EmailDetailView {
   }
 
   ensureHtmlLoaded(rawHtml: string): void {
-    if (!this.webAttached || this.webRenderFailed || rawHtml.trim().length === 0) {
+    if (!this.webAttached || !this.webInitialPageEnded || this.webRenderFailed || rawHtml.trim().length === 0) {
       return;
     }
     const sig: string = this.computeHtmlSignature(rawHtml);
@@ -233,6 +236,8 @@ export struct EmailDetailView {
     } catch (_err) {
       this.webRenderFailed = true;
       this.webAttached = false;
+      this.webInitialPageEnded = false;
+      this.loadedHtmlSignature = '';
     }
   }
 
@@ -286,7 +291,8 @@ export struct EmailDetailView {
       cleanReply,
       null,
       replyRef,
-      refs
+      refs,
+      item.accountId
     ).then((msg: string) => {
       if (this.detailEmailId === targetId && this.requestEpoch === epoch) {
         this.sendingReply = false;
@@ -719,7 +725,6 @@ export struct EmailDetailView {
       .mixedMode(MixedMode.None)
       .onControllerAttached(() => {
         this.webAttached = true;
-        this.ensureHtmlLoaded(this.emailData.bodyHtml);
       })
       .onPageEnd(() => {
         this.webInitialPageEnded = true;
@@ -727,6 +732,8 @@ export struct EmailDetailView {
       })
       .onDisAppear(() => {
         this.webAttached = false;
+        this.webInitialPageEnded = false;
+        this.loadedHtmlSignature = '';
       })
       .onLoadIntercept((event) => {
         if (event === undefined || event === null || event.data === undefined || event.data === null) {
