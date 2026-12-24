@@ -3902,7 +3902,7 @@ export const MainInboxView: React.FC<MainInboxViewProps> = ({
             </div>
 
             {/* Pinned Reply Bar: Floating frosted reply island on mobile (< md), full auto-grow quick reply on desktop (>= md) */}
-            <div className="absolute inset-x-0 bottom-0 z-20 px-4 pt-3 pb-[calc(env(safe-area-inset-bottom,0px)+10px)] bg-gradient-to-t from-light-background via-light-background/85 to-transparent pointer-events-none md:pointer-events-auto md:static md:z-auto md:shrink-0 md:px-8 md:pb-5 md:pt-3.5 md:border-t md:border-light-surface-container-high/70 md:bg-light-surface-container-lowest md:bg-none">
+            <div className="absolute inset-x-0 bottom-0 z-20 px-4 pt-3 pb-[calc(env(safe-area-inset-bottom,0px)+10px)] bg-gradient-to-t from-light-surface-container-lowest via-light-surface-container-lowest/85 to-transparent pointer-events-none md:pointer-events-auto md:static md:z-auto md:shrink-0 md:px-8 md:pb-5 md:pt-3.5 md:border-t md:border-light-surface-container-high/70 md:bg-light-surface-container-lowest md:bg-none">
               <div className="w-full max-w-[840px] mx-auto pointer-events-auto rounded-[18px] bg-white/90 backdrop-blur-xl border border-light-outline-variant/45 shadow-[0_8px_24px_rgba(45,34,29,0.08)] p-2 md:p-0 md:rounded-none md:bg-transparent md:backdrop-blur-none md:border-0 md:shadow-none">
                 {/* Mobile Collapsed Action Strip (< md when !mobileQuickReplyOpen) */}
                 {!mobileQuickReplyOpen && (

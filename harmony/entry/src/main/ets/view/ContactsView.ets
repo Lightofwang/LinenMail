@@ -229,7 +229,9 @@ export struct ContactsView {
         }
 
         ListItem() {
-          Blank().height(this.store.bottomSafeAreaVp + 96)
+          Column()
+            .width('100%')
+            .height(this.store.bottomSafeAreaVp + 96)
         }
       }
       .width('100%')

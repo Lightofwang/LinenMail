@@ -165,26 +165,35 @@ export struct InboxView {
     this.onOpenEmail(email.id);
   }
 
+  aboutToDisappear(): void {
+    this.store.setHideBottomDock(false);
+  }
+
+  setSheetVisible(open: boolean): void {
+    this.sheetOpen = open;
+    this.store.setHideBottomDock(open);
+  }
+
   openActionSheet(email: EmailItem): void {
     this.pendingEmail = email;
     this.sheetMode = 'action';
-    this.sheetOpen = true;
+    this.setSheetVisible(true);
   }
 
   openWorkspaceSheet(): void {
     this.sheetMode = 'workspace';
-    this.sheetOpen = true;
+    this.setSheetVisible(true);
   }
 
   openNewFolderSheet(): void {
     this.newFolderName = '';
     this.sheetMode = 'newFolder';
-    this.sheetOpen = true;
+    this.setSheetVisible(true);
   }
 
   openEmptyTrashConfirm(): void {
     this.sheetMode = 'confirmEmptyTrash';
-    this.sheetOpen = true;
+    this.setSheetVisible(true);
   }
 
   runSync(): void {
@@ -231,7 +240,7 @@ export struct InboxView {
     this.store.createImapFolderNative(trimmed).then((msg: string) => {
       this.creatingFolder = false;
       this.newFolderName = '';
-      this.sheetOpen = false;
+      this.setSheetVisible(false);
       this.petShowToast(msg);
     }).catch((err: Object) => {
       this.creatingFolder = false;
@@ -241,7 +250,7 @@ export struct InboxView {
 
   runEmptyTrash(): void {
     const removed: number = this.store.emptyTrash();
-    this.sheetOpen = false;
+    this.setSheetVisible(false);
     this.petShowToast(removed > 0 ? `已清空回收站（${removed} 封）` : '回收站已是空的');
   }
 
@@ -288,7 +297,7 @@ export struct InboxView {
       this.store.applyTag(email.id, email.tag.length > 0 ? '' : '设计评审');
       this.petShowToast('标签已更新');
     }
-    this.sheetOpen = false;
+    this.setSheetVisible(false);
     this.pendingEmail = null;
   }
 
@@ -352,7 +361,7 @@ export struct InboxView {
           }
           .padding({ left: 6, right: 2, top: 4, bottom: 4 })
           .onClick(() => {
-            this.sheetOpen = false;
+            this.setSheetVisible(false);
             this.onOpenAccounts();
           })
         }
@@ -393,7 +402,7 @@ export struct InboxView {
         .backgroundColor(this.store.activeAccountId === 'all' ? LinenColors.surfaceLow : Color.Transparent)
         .onClick(() => {
           this.store.setAccount('all');
-          this.sheetOpen = false;
+          this.setSheetVisible(false);
         })
 
         ForEach(this.store.accounts, (account: AccountItem) => {
@@ -429,7 +438,7 @@ export struct InboxView {
           .backgroundColor(this.store.activeAccountId === account.id ? LinenColors.surfaceLow : Color.Transparent)
           .onClick(() => {
             this.store.setAccount(account.id);
-            this.sheetOpen = false;
+            this.setSheetVisible(false);
           })
         }, (account: AccountItem): string => account.id)
 
@@ -495,7 +504,7 @@ export struct InboxView {
           .onClick(() => {
             this.store.setFolder(folderKey);
             this.currentFilter = 'all';
-            this.sheetOpen = false;
+            this.setSheetVisible(false);
           })
         }, (folderKey: string): string => folderKey)
 
@@ -514,7 +523,7 @@ export struct InboxView {
         .borderRadius(12)
         .backgroundColor(LinenColors.surfaceLow)
         .onClick(() => {
-          this.sheetOpen = false;
+          this.setSheetVisible(false);
           this.onOpenDrafts();
         })
 
@@ -554,7 +563,7 @@ export struct InboxView {
             .onClick(() => {
               this.store.setFolder(folderItem.folderKey);
               this.currentFilter = 'all';
-              this.sheetOpen = false;
+              this.setSheetVisible(false);
             })
           }, (folderItem: ImapFolderItemDto): string => folderItem.id)
         }
@@ -597,7 +606,7 @@ export struct InboxView {
           .borderRadius(LinenRadii.button)
           .backgroundColor(LinenColors.surfaceLow)
           .onClick(() => {
-            this.sheetOpen = false;
+            this.setSheetVisible(false);
           })
 
         Text(this.creatingFolder ? '创建中...' : '创建文件夹')
@@ -642,7 +651,7 @@ export struct InboxView {
           .borderRadius(LinenRadii.button)
           .backgroundColor(LinenColors.surfaceLow)
           .onClick(() => {
-            this.sheetOpen = false;
+            this.setSheetVisible(false);
           })
 
         Text('确认清空')
@@ -1005,7 +1014,7 @@ export struct InboxView {
             .layoutWeight(1)
             .backgroundColor('rgba(35,25,20,0.38)')
             .onClick(() => {
-              this.sheetOpen = false;
+              this.setSheetVisible(false);
             })
 
           Column() {

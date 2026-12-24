@@ -200,6 +200,7 @@ export class LinenStore {
   @Trace selectedContactId: string = '';
   @Trace topSafeAreaVp: number = 38;
   @Trace bottomSafeAreaVp: number = 22;
+  @Trace hideBottomDock: boolean = false;
   private hasMoreOlderMap: Map<string, boolean> = new Map<string, boolean>();
 
   private constructor() {
@@ -236,6 +237,10 @@ export class LinenStore {
   updateSafeArea(topVp: number, bottomVp: number): void {
     this.updateTopSafeArea(topVp);
     this.updateBottomSafeArea(bottomVp);
+  }
+
+  setHideBottomDock(hidden: boolean): void {
+    this.hideBottomDock = hidden;
   }
 
   loadPreviewSeedData(): void {

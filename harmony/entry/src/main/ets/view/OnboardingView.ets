@@ -402,6 +402,7 @@ export struct OnboardingView {
       }
       .width('100%')
       .height('100%')
+      .padding({ top: this.store.topSafeAreaVp, bottom: this.store.bottomSafeAreaVp })
       .backgroundColor(LinenColors.background)
     }
     .hideTitleBar(true)

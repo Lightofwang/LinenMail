@@ -15,10 +15,16 @@ import { OnboardingView } from '../view/OnboardingView';
 @ComponentV2
 struct Index {
   private store: LinenStore = LinenStore.shared();
+  private tabsController: TabsController = new TabsController();
   @Local navStack: NavPathStack = new NavPathStack();
   @Local activeTab: number = 0;
   @Local detailEmailId: string = '';
   @Local detailContactId: string = '';
+
+  switchTab(tabIndex: number): void {
+    this.activeTab = tabIndex;
+    this.tabsController.changeIndex(tabIndex);
+  }
 
   openEmailDetail(emailId: string): void {
     this.detailEmailId = emailId;
@@ -102,7 +108,7 @@ struct Index {
     .borderRadius(LinenRadii.dockActive)
     .backgroundColor(tabIndex === this.activeTab ? LinenColors.surfaceLow : Color.Transparent)
     .onClick(() => {
-      this.activeTab = tabIndex;
+      this.switchTab(tabIndex);
     })
   }
 
@@ -262,14 +268,14 @@ struct Index {
       } else {
         Navigation(this.navStack) {
           Stack({ alignContent: Alignment.Bottom }) {
-            Tabs({ index: this.activeTab }) {
+            Tabs({ index: this.activeTab, controller: this.tabsController }) {
               TabContent() {
                 InboxView({
                   onOpenEmail: (emailId: string) => this.openEmailDetail(emailId),
                   onOpenCompose: () => this.openComposeNew(),
                   onOpenDrafts: () => this.openDrafts(),
                   onOpenAccounts: () => {
-                    this.activeTab = 3;
+                    this.switchTab(3);
                   }
                 })
               }
@@ -282,23 +288,35 @@ struct Index {
               }
 
               TabContent() {
-                SystemSettingsView({
-                  onOpenAccountPage: () => {
-                    this.activeTab = 3;
-                  }
-                })
+                Column() {
+                  SystemSettingsView({
+                    onOpenAccountPage: () => {
+                      this.switchTab(3);
+                    }
+                  })
+                }
+                .width('100%')
+                .height('100%')
+                .padding({ top: this.store.topSafeAreaVp, bottom: this.store.bottomSafeAreaVp + 84 })
+                .backgroundColor(LinenColors.background)
               }
 
               TabContent() {
-                AccountView({
-                  onOpenOnboarding: () => this.openOnboarding(),
-                  onOpenSystemSettings: () => {
-                    this.activeTab = 2;
-                  },
-                  onOpenContacts: () => {
-                    this.activeTab = 1;
-                  }
-                })
+                Column() {
+                  AccountView({
+                    onOpenOnboarding: () => this.openOnboarding(),
+                    onOpenSystemSettings: () => {
+                      this.switchTab(2);
+                    },
+                    onOpenContacts: () => {
+                      this.switchTab(1);
+                    }
+                  })
+                }
+                .width('100%')
+                .height('100%')
+                .padding({ top: this.store.topSafeAreaVp, bottom: this.store.bottomSafeAreaVp + 84 })
+                .backgroundColor(LinenColors.background)
               }
             }
             .barHeight(0)
@@ -310,16 +328,18 @@ struct Index {
             .width('100%')
             .height('100%')
 
-            Column()
-              .width('100%')
-              .height(this.store.bottomSafeAreaVp + 88)
-              .hitTestBehavior(HitTestMode.None)
-              .linearGradient({
-                direction: GradientDirection.Bottom,
-                colors: [['#00FFF8F6', 0.0], ['#D9FFF8F6', 0.58], ['#FFFFF8F6', 1.0]]
-              })
+            if (!this.store.hideBottomDock) {
+              Column()
+                .width('100%')
+                .height(this.store.bottomSafeAreaVp + 88)
+                .hitTestBehavior(HitTestMode.None)
+                .linearGradient({
+                  direction: GradientDirection.Bottom,
+                  colors: [['#00FFF8F6', 0.0], ['#D9FFF8F6', 0.58], ['#FFFFF8F6', 1.0]]
+                })
 
-            this.floatingBottomDock()
+              this.floatingBottomDock()
+            }
           }
           .width('100%')
           .height('100%')

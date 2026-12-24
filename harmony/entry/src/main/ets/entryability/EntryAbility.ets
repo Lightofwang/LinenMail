@@ -63,7 +63,9 @@ export default class EntryAbility extends UIAbility {
       try {
         const mainWin: window.Window = windowStage.getMainWindowSync();
         this.mainWindow = mainWin;
-        mainWin.setWindowLayoutFullScreen(true).catch((fullErr: Object) => {
+        mainWin.setWindowLayoutFullScreen(true).then(() => {
+          this.syncWindowAvoidAreas(mainWin);
+        }).catch((fullErr: Object) => {
           hilog.warn(DOMAIN, TAG, 'setWindowLayoutFullScreen warning: %{public}s', String(fullErr));
         });
         mainWin.setWindowSystemBarProperties({
