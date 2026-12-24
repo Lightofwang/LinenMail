@@ -15,6 +15,7 @@
 - [x] **P0 - 邮件正文无感智能渲染、长邮件零翻页交互与鸿蒙设置页合规精简**：双端移除「纯文本 / 富文本」手动切换改为自动单轨安全渲染；修复鸿蒙 `ArkWeb` 首次加载竞态白屏并改为默认直出图文 + 后台静默清洗 1×1 追踪像素（移除打扰式「显示远程图」横幅）；重构鸿蒙详情页（并同步主仓附件置顶直达）实现附件、AI 翻译/摘要吸顶/置顶触达 + 吸底一体化折叠快回条；移除鸿蒙设置页中的 GitHub 更新源与镜像配置，对齐华为应用市场（AppGallery）分发合规要求
 - [x] **P0 - 移动端邮件详情页头部视觉与布局精修**：解决手机端详情页上半屏被吸顶固定且右侧时间列硬挤发件人信息导致 `<邮箱>` 断字换行（如 `.c` / `n>`）与头像右侧堆叠 4–5 行的问题；重构 `EmailHeaderDetailsPanel` 为「2 行全宽紧致头部 + 始终可展开的全宽详情卡片」，手机端 `< md` 释放主题与发件人随正文自然滚动，统一移动端现代标题排版，并同步微调 `ThreadConversationReader` 与鸿蒙 `EmailDetailView.ets` 保持双端审美一致
 - [x] **P0 - 历史邮件分页加载失效根治与鸿蒙端闭环补齐**：根治手机端初次同步 30 封后点击「加载更早邮件」静默空跑并误报「已加载全部历史邮件」的 4 重根因——将 Rust 核心 `load_older_emails_blocking` 升级为 `UID SEARCH ALL` 回退 + 本地已存 UID 全量差集计算（避免 `UID 1:N` 服务端空返回与 `MIN(remote_uid)` 锚点卡死）+ 每批 `10` 封分片拉取落盘防超时；修复前端 `App.tsx` 报错时误锁死 `hasMore = false` 并放开系统文件夹历史加载；同步为鸿蒙原生端 `LinenStore.ets` + `InboxView.ets` 接通真实「加载更早邮件」交互闭环
+- [ ] **P0 - 双端写信页移动端视觉重塑与鸿蒙联系人联想补齐**：彻底修复安卓/移动端写信页（`ComposeView.tsx` + `RecipientAutocompleteInput.tsx`）联系人下拉框缩成窄条香肠、残留桌面文案「↑↓ 选择 · Enter 确认」、富文本工具栏双行臃肿、底部「落款签名」被 `overflow-hidden` 腰斩裁切及框套框浪空间问题；同步为鸿蒙原生端（`ComposeView.ets` + `LinenStore.ets`）补齐收件人/抄送即时联系人联想（支持姓名、邮箱、角色及高频汉字拼音首字母匹配）与多账户发件人显示对齐
 - [ ] **P0 - IMAP 多文件夹与状态机完善**：支持 Sent / Trash / Spam 双向同步，增加 `UIDVALIDITY` 变更检测与服务端彻底删除（Expunge）本地清理
 - [x] **P1 - 跨平台自动更新引擎与发布清单**：基于 Rust 原生 `updater.rs` + 多平台 `latest.json`（含 SHA-256 校验），适配 Windows NSIS / Windows 便携版 / macOS Ad-Hoc DMG / Android APK
 - [x] **P1 - Windows 默认新邮件弹窗与过滤器差异化样式体系**：支持全局默认新邮件右下角提醒样式（可独立配置与测试），并与过滤规则的「跟随默认 / 专属覆盖 / 静默免打扰」三态模型联动
@@ -3045,6 +3046,111 @@ LinenMail/                                # 唯一 Git 仓库
 - `src/views/MainInboxView.tsx`（文案对齐 30 封、放开有远端映射的系统文件夹加载更多按钮）
 - `harmony/entry/src/main/ets/store/LinenStore.ets`（接入 `LinenNativeBridge.loadOlderEmails` 状态机）
 - `harmony/entry/src/main/ets/view/InboxView.ets`（列表底部接入真实可点击的「加载更早邮件」页脚按钮）
+
+### 5. 给施工 AI 的可直接复制指令
+> 请严格参照本规格书第 1–4 节及仓库根目录 `GEMINI.md` 施工，完整 Prompt 见本次架构师对话输出《AI Studio 施工专用 Prompt》。
+
+---
+
+## 功能规格书：双端写信页移动端视觉重塑与鸿蒙联系人联想补齐 (Compose UX & HarmonyOS Autocomplete Spec)
+
+> **制定日期**：2026-12-24
+> **架构基线**：`35dc32e`
+> **涉及平台**：主仓移动端/Android/响应式 Web（`src/`）+ 鸿蒙原生端（`harmony/`）；零 Rust / SQLite 变更
+
+---
+
+### 1. 真机截图痛点与双端源码根因定位
+
+1. **主仓移动端/Android 写信页联系人联想框窄成「香肠」，且残留桌面按键提示 `↑↓ 选择 · Enter 确认`**
+   - 源码实证：`src/components/RecipientAutocompleteInput.tsx:162, 223-232`。
+   - 外层 `className="relative flex-1 min-w-0"` 把绝对定位的下拉框 `w-full` 锁死在收件人中间那条 ~150px 窄列里（左有 `收件人` 44px 标签、右有 `抄送 / 密送` 76px 按钮），导致下拉框内姓名与邮箱全部严重截断（如 `digest@zhib...`、`云栖账单...`）；
+   - 头部文案硬编码 `<span>↑↓ 选择 · Enter 确认</span>`，在手机端既被挤折成 2 行错位，又属于无效的物理键盘提示。
+2. **主仓移动端写信页「框套框」浪费空间、工具栏双行臃肿、底部「落款签名」被 `overflow-hidden` 裁掉半截**
+   - 源码实证：`src/views/ComposeView.tsx:1174, 1205, 1309, 1417-1610, 1689-1790`。
+   - 手机端采用外层灰底内边距 + 顶部圆角大白框 + 主体圆角白卡（双层嵌套框）；正文上方工具栏强行拆成两行大粉块占掉 ~96px；最致命的是 `<section className="... flex-1 min-h-0 overflow-hidden">` 叠加所有区域 `shrink-0` 与正文 `min-h-[140px]`，在手机屏高度不足时直接把底部的「落款签名（发信时将自动与正文分隔）」和「编辑 / 本次隐藏」按钮下半截硬生生切掉！
+3. **鸿蒙原生端写信页完全缺失联系人联想功能，且顶栏发件人未对齐当前回复账户**
+   - 源码实证：`harmony/entry/src/main/ets/view/ComposeView.ets:109, 280-335`。
+   - 鸿蒙端 `LinenDtoMapper.ets:393` 已完整聚合 `directoryContacts`（CardDAV/导入/往来采集）与往来邮件联系人至 `LinenStore.contacts`，但 `ComposeView.ets` 的收件人与抄送输入框完全未接入任何联想检索与下拉点选交互，用户只能逐字手敲完整邮箱。
+
+---
+
+### 2. 详细改造方案（纯前端视图层，零 Rust / SQLite 变更）
+
+#### 模块一：重构主仓 `src/components/RecipientAutocompleteInput.tsx`（手机端全宽联想 + 清除桌面按键文案）
+1. **解除窄列宽度束缚，实现手机端全宽舒展弹出**：
+   - 新增可选属性 `fullWidthDropdown?: boolean`（默认 `false` 保持其他调用方兼容；在 `ComposeView.tsx` 中设为 `true`）：
+     - 启用后，移除 `RecipientAutocompleteInput` 自身在 `< sm` 下的 `relative` 定位（改为 `sm:relative`），并由 `ComposeView.tsx` 中包裹收件人/抄送行的整块 `Envelope Metadata` 容器（或对应整行容器 `relative`）作为定位基准，使下拉框在移动端以 **`absolute inset-x-0 top-full mt-1.5 w-full sm:max-w-[440px]`** 占满整张写信页宽度，完整清晰展示姓名、部门与完整邮箱，彻底告别香肠窄框！
+2. **手机端彻底移除 `↑↓ 选择 · Enter 确认` 桌面按键提示**：
+   - 将 `↑↓ 选择 · Enter 确认` 改为 `<span className="hidden sm:inline">↑↓ 选择 · Enter 确认</span>`（仅宽屏桌面端显示）；
+   - 手机端左侧简洁显示 `联系人联想`（有输入时）或 `常用联系人`（空输入聚焦时），右侧改为轻巧的 `轻点选择` 或关闭按钮 `✕`（`sm:hidden`），单行清爽绝不折行。
+3. **移动端芯片与触摸体验精修**：
+   - 收件人芯片在手机端收紧为轻盈暖调胶囊：`px-2.5 py-0.5 text-[12.5px] bg-light-surface-container text-light-on-surface border border-light-outline-variant/30`（去掉过艳过厚的青绿大药丸感），移动端 `max-w-[160px] sm:max-w-[260px]`；
+   - 防触摸滑动误收起：手机端点击/滑动联想列表时保证通过 `onMouseDown={(e) => e.preventDefault()}` + `onClick={() => selectContact(contact)}` 稳定触发选择，避免 `onBlur` 120ms 竞态吞掉点击。
+
+#### 模块二：重塑主仓手机端写信页 `src/views/ComposeView.tsx`（通栏轻盈布局 + 单行工具条 + 永不裁切签名）
+1. **消除手机端「框套框」，释放整屏呼吸感**：
+   - 最外层容器：手机端取消左右灰边与厚重卡片间隙（`px-0 pt-[env(safe-area-inset-top,0px)] pb-[env(safe-area-inset-bottom,0px)] sm:px-6 sm:py-4 gap-0 sm:gap-4`）；
+   - 顶栏 `<header>`：手机端通栏紧凑 `h-12`（`rounded-none sm:rounded-xl shadow-none sm:shadow-[...] border-b border-light-outline-variant/25 sm:border-b-0 px-2.5 sm:px-6 py-1.5 sm:py-3`），左侧极简 `←` 返回 + 简洁状态文案（`text-[12.5px]`），右侧保留丢弃草稿图标；
+   - 主体 `<section>`：手机端通栏（`rounded-none sm:rounded-xl shadow-none sm:shadow-[...] px-3.5 py-2.5 sm:px-7 sm:py-5`）。
+2. **手机端核心防裁切重构（彻底根治「落款签名」被切半截）**：
+   - 将写信纸面内部的 **「收件人/抄送/发件人 + 主题 + 工具条 + 正文 + 落款签名 + 附件条」** 在手机端改为统一的弹性可滚动主区（`<div className="flex-1 min-h-0 overflow-y-auto sm:overflow-hidden flex flex-col gap-2.5 sm:gap-4 linen-scroll">`），仅底部操作栏固定吸底（`shrink-0 border-t border-light-outline-variant/25 pt-2.5`）；
+   - 桌面端（`sm:`）内部继续维持正文独立滚动（`sm:flex-1 sm:min-h-0 sm:overflow-hidden`），**桌面端布局与体验 100% 零回归**！
+   - 手机端正文区给予舒适最小高度（`min-h-[150px]`）且自然撑高，底部「落款签名」和「附件」完整跟随在正文下方可顺滑滚动查看，**任何屏幕尺寸或弹起软键盘时都绝不会把签名文字和「编辑 / 隐藏」按钮裁掉半截！**
+   - 落款签名标题行：括号内长说明改为仅桌面展示（`落款签名` + `<span className="hidden sm:inline">（发信时将自动与正文分隔）</span>`），移动端按钮简洁展示 `编辑` / `隐藏`（`whitespace-nowrap`）。
+3. **手机端富文本工具条由臃肿 2 行精简为优雅单行（`40px`）**：
+   - 手机端（`< sm`）改为单行横向可滑工具条（`flex items-center gap-1 overflow-x-auto linen-scroll-x bg-light-surface-container-low/80 rounded-xl px-2 py-1`），把手机最常用的 **`📎 附件`、`🖼️ 插图`、`✨ 美化`** 放最左侧触手可及，紧跟细竖线与 `B / I / 列表 / 引用 / 链接 / 清除` 图标按钮，告别两行大块头；桌面端（`sm:`）保持原完整工具栏不变。
+4. **收件人行与发件人行紧致化**：
+   - 收件人行右侧「抄送 / 密送」在手机端精简为 `抄送`（`sm:hidden` 显示 `抄送`，`hidden sm:inline` 显示 `抄送 / 密送`），把更多宝贵横向空间还给收件人输入框；
+   - 发件人 `<select>` 高度收紧至 `32px` 轻盈呈现。
+
+#### 模块三：鸿蒙原生端补齐即时联系人联想 + 发件人对齐（`harmony/`）
+1. **新增轻量纯 ArkTS 联系人检索工具 `harmony/entry/src/main/ets/common/ContactSearch.ets`（严禁任何 ArkTS 禁用语法）**：
+   - 提供 `searchContactsForCompose(contacts: ContactItem[], emails: EmailItem[], query: string, excludeEmails: string[], limit: number): ContactItem[]`：
+     - 自动合并 `contacts`（含 CardDAV / 导入 / 往来采集通讯录）与 `emails` 中的全部往来发件人/收件人，按小写邮箱去重，过滤掉已在 `excludeEmails` 中的地址；
+     - 支持 4 种维度打分匹配：
+       1. 空查询（输入框刚获焦）：按「星标优先 → 通讯录顺序」返回 Top 6 常用联系人；
+       2. 姓名中文/英文前缀与子串匹配；
+       3. 邮箱用户名/完整邮箱地址前缀与子串匹配；
+       4. 内置零依赖的常用中文姓氏与办公高频汉字拼音首字母映射表（如 `张/王/李/赵/刘/陈/杨/黄/周/吴/苏/林/知/云/飞/财/设/产/项...`），支持用户输入拼音首字母（如 `swq` / `lcx` / `z`）即时命中中文联系人！
+2. **在 `harmony/entry/src/main/ets/store/LinenStore.ets` 暴露便捷方法**：
+   - 新增 `searchRecipientSuggestions(query: string, excludeEmails: string[], limit: number = 6): ContactItem[]`，调用上述工具函数；
+   - 顺手新增 `resolveComposeSenderEmail(accountId: string): string`，按 `accountId` 查找发件账户邮箱，回退默认账户邮箱。
+3. **升级 `harmony/entry/src/main/ets/view/ComposeView.ets`**：
+   - 新增 `@Local activeSuggestField: string = ''`（`'' | 'to' | 'cc'`）与 `@Local selectedAccountId: string = ''`（`aboutToAppear` 时初始化为 `prefill.accountId` 或默认账户 ID，并在 `executeSendNow` 调用 `sendEmailNative(..., this.selectedAccountId)` 保证多账户发信精准绑定！）；
+   - **收件人输入框**：
+     - `TextInput` 绑定 `onFocus`（设 `activeSuggestField = 'to'`）、`onChange`（保持 `activeSuggestField = 'to'`；若输入末尾出现 `,` / `;` 且前段含 `@` 自动提交为芯片）；
+     - 宽度改为 `.layoutWeight(1)` / `.constraintSize({ minWidth: 110 })`，不再写死 `150`；
+   - **抄送输入框**：
+     - 同样绑定 `onFocus`（设 `activeSuggestField = 'cc'`）与 `onChange`，取 `ccText` 最后一个逗号 `,` / `;` 后的片段作为检索关键词，点击候选项后自动补全替换末段并追加 `, `；
+   - **全宽原生联系人联想卡片**（渲染在 `recipientBlock()` 内部或紧贴其下方，100% 占满信纸宽度，**绝无桌面按键文案**）：
+     - 当 `this.activeSuggestField.length > 0` 且候选列表非空时平滑呈现；
+     - 顶行轻提示：`联系人联想` / `常用联系人` + 右侧 `收起` 按钮；
+     - 内部 `Scroll`（`constraintSize({ maxHeight: 200 })`）列出候选人：每行 `LinenAvatar`（`32vp`）+ 粗体姓名 + 星标微标（如有）+ 单行完整邮箱地址，轻点即选中并加入收件人芯片（或补全抄送）！
+
+---
+
+### 3. QA 排雷与验收清单
+1. **主仓移动端（360px–430px 实测视角）**：
+   - 点击收件人输入框输入关键字（如 `d` 或 `swq`），联想下拉框 **100% 全宽展开**，姓名与完整邮箱清晰无腰斩，**彻底无 `↑↓ 选择 · Enter 确认` 桌面按键文案**；
+   - 手机端无双层圆角大框嵌套，富文本工具条精简为优雅单行；
+   - 底部「落款签名」及「编辑 / 隐藏」按钮完整清晰可见、**绝不被 `overflow-hidden` 切掉半截**；
+   - 桌面端（`>= sm` / `>= md`）保持原有双栏工具栏、独立滚动正文与键盘快捷键提示零回归。
+2. **鸿蒙原生端**：
+   - 打开「写新邮件」，聚焦收件人或抄送输入框立刻出现常用联系人联想，输入姓名、拼音首字母或邮箱关键字即时过滤，点击即转芯片；
+   - 多账户下回复非默认账户邮件，顶栏正确显示该账户邮箱且发信绑定对应 `selectedAccountId`。
+3. **双端严格编译验收**：
+   - 主仓 `npx tsc --noEmit` + `npm run build` 退出码 `0`；
+   - 鸿蒙端 `hvigorw clean && hvigorw assembleHap (release)` **0 ArkTS Error、0 ArkTS Warning**，严禁出现 `any` / `unknown` / `Record` / `Object.keys` / `for..in`；零改动 `src-tauri/`、`crates/` 与 SQLite Schema。
+
+---
+
+### 4. 改动文件范围（纯前端视图层，零 Rust / SQLite 变更）
+- `src/components/RecipientAutocompleteInput.tsx`（支持全宽下拉、移除手机端桌面按键文案、轻量化芯片与防触摸误收起）
+- `src/views/ComposeView.tsx`（手机端通栏无框套框、单行紧凑工具条、弹性可滚防裁切落款签名）
+- `harmony/entry/src/main/ets/common/ContactSearch.ets`（新增：零依赖纯 ArkTS 联系人检索与高频汉字拼音首字母匹配）
+- `harmony/entry/src/main/ets/store/LinenStore.ets`（暴露 `searchRecipientSuggestions` 与 `resolveComposeSenderEmail`）
+- `harmony/entry/src/main/ets/view/ComposeView.ets`（接入收件人/抄送全宽联系人联想面板与多账户发件人对齐）
 
 ### 5. 给施工 AI 的可直接复制指令
 > 请严格参照本规格书第 1–4 节及仓库根目录 `GEMINI.md` 施工，完整 Prompt 见本次架构师对话输出《AI Studio 施工专用 Prompt》。
