@@ -29,7 +29,6 @@ const NOISE_PATTERNS = [
 const PACKAGE_NOTES_FOOTER = [
   '### 📦 安装包说明',
   '- **Windows**：提供 `NSIS` 安装版（`*-setup.exe`）与免安装绿色便携版（`*-portable.exe` / `*-portable.zip`）。',
-  '- **macOS**：提供 Apple Silicon 与 Intel 通用版（`*_universal.dmg`），首次打开请参考镜像内的「首次打开说明.txt」。',
   '- **Android**：提供 ARM64 安装包（`*_android-arm64.apk`）。',
 ].join('\n');
 
