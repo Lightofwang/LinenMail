@@ -3427,4 +3427,104 @@ LinenMail/                                # 唯一 Git 仓库
 - `src/views/SystemSettingsView.tsx`
 - `src/views/AccountSettingsView.tsx`
 
+---
+
+## 功能规格书：双端移动端写信页极致精简与邮件详情去重 + 一键回复全部 (Mobile Compose Refinement & Reply-All Spec)
+
+> **制定日期**：2026-12-25
+> **架构基线**：`d557671`
+> **涉及平台**：主仓移动端（`src/` 仅 `< sm` / `< md` 断点，严保桌面端 100% 零回归）+ 鸿蒙原生端（`harmony/`）；零 Rust / SQLite 变更
+
+---
+
+### 1. 真机截图实证痛点与根因
+
+1. **手机端写信页视觉凌乱、功能重复与多收件人挤占半屏**：
+   - **上下双「发送」按钮重复**（`src/views/ComposeView.tsx:1241` 与 `2030`）：顶栏右上角已有无框赤陶 `▷ 发送`，底部又完整保留了一整行 `存草稿 + 定时 + ▷ 发送邮件`，视觉割裂且浪费宝贵书写高度；
+   - **多收件人/抄送占满半屏且左侧标签悬空居中**（`ComposeView.tsx:1330, 1363`）：采用 `items-center`，3 个收件人 + 3 个抄送共占 7 行时左侧 `收件人 / 抄送` 悬空飘在正中间；且 `RecipientAutocompleteInput.tsx` 移动端芯片完整拼接 `姓名 <email>` 过长，每人独占一整行；
+   - **顶栏草稿状态截断 + 工具条「美化」刺眼高饱和青绿**：顶栏 `草稿已自动保存 · 刚...` 被挤出省略号；`AI 美化` 按钮仍使用刺眼 `bg-light-secondary-container`（`#86F2E4`）而非宪章规范的柔和青碧柔底 `#E6F5F2`。
+2. **手机端邮件详情页上下重复 2 个单人「回复」，且缺少一键「回复全部」**：
+   - **顶栏与底栏重复放了 2 个单人 `reply` 图标**（`MainInboxView.tsx:2878` 与 `3926`），浪费黄金热区；
+   - **高频办公刚需「回复全部（Reply All）」深藏菜单甚至鸿蒙端完全缺失**（`LinenStore.ets` 仅有 `prepareReply`，`LinenIcon.ets` 缺 `replyAll` 图标），群发/多抄送邮件回复极为不便。
+
+---
+
+### 2. 详细改造方案（纯前端与 ArkUI 视图层，零 Rust / SQLite 变更）
+
+#### 模块一：重塑主仓移动端写信页（`src/views/ComposeView.tsx` + `src/components/RecipientAutocompleteInput.tsx`，严保 `sm:` / `md:` 桌面端零回归）
+1. **彻底消除手机端上下双「发送」按钮，收口为极致清爽单顶栏**：
+   - **手机端顶栏（`< sm`）**：
+     - 左侧：`←` 轻返回图标钮 + 极短状态字（`已保存` / `保存中` / `定时已设`，彻底告别 `草稿已自动保存·刚...` 截断！）；
+     - 右侧：轻量 `定时发送` 图标钮（`schedule_send`，已设定时则高亮赤陶）+ `存草稿` / `丢弃草稿` 轻量图标钮（`delete_outline`）+ **唯一无框赤陶 `发送` 主动作**（`send` + `发送`）；
+   - **手机端底栏（`< sm`）**：
+     - **将原有底部「存草稿 / 定时 / 发送邮件」大按钮整行改为 `hidden sm:flex`（仅桌面端显示）**！手机端彻底告别底部重复大按钮，释放 60px+ 净写作高度！
+     - 底部仅留一条轻薄安全区缓冲（或当设定了定时发送时展示紧凑的定时时间提示条，点击可修改/取消），「定时发送」弹窗在手机端改为从顶栏定时图标下方优雅展开（`top-12 right-3 sm:top-auto sm:bottom-12 sm:right-0`），确保不被软键盘遮挡！
+2. **彻底根治多收件人/抄送占满半屏与左侧标签悬空**：
+   - **左侧标签严格顶部对齐**：`ComposeView.tsx` 的收件人行与抄送行容器由 `items-center` 改为 **`items-start`**，左侧 `收件人` / `抄送` 标签加 `pt-1.5`，右侧 `抄送` 按钮加 `mt-0.5`，无论折几行永远稳稳对齐第一行！
+   - **移动端收件人芯片精简为紧凑姓名（一行可并排 2–3 人！）**：
+     - 在 `RecipientAutocompleteInput.tsx` 中，移动端（`< sm`）芯片内 `formatChipLabel` 仅优先展示**联系人姓名**（如 `王白石`、`行政部`；无姓名则展示邮箱 `@` 前缀，完整邮箱保留在 `title` 属性且桌面端 `sm:` 可继续展示或保持紧凑），单芯片宽度大幅压缩（`max-w-[132px]`），并统一使用 `rounded-lg`（`8px`）浅暖柔底 `bg-light-surface-container-low border border-light-outline-variant/35`，彻底告别一人霸占一整行！
+   - **多收件人/抄送一键/失焦自动折叠摘要（仅手机端 `< sm`）**：
+     - 新增受控状态 `mobileEnvelopeCollapsed`（当 `recipients.length + ccList.length >= 3` 且用户聚焦到主题或正文输入框时自动收起，点击摘要行立即展开编辑）：
+     - 收起态以极简紧凑单行呈现：`收件人` + `王白石、行政部 等 3 人 · 抄送 3 人` + 右侧 `展开 ▾`，瞬间把原本占满半屏的 7 行信头压缩到 `38px`！
+3. **工具条配色柔和克制化**：
+   - 手机端单行富文本工具条中的 `AI 美化` 按钮背景由刺眼荧光绿 `bg-light-secondary-container`（`#86F2E4`）改为设计宪章规定的柔和青碧柔底 **`bg-[#E6F5F2] text-light-secondary border border-light-secondary/20`**；工具条外层取消过厚胶囊感，采用清爽 `rounded-xl` 轻暖带，右侧可附轻巧的「存草稿」微图标钮。
+
+#### 模块二：重塑主仓移动端邮件详情页去重 + 一键「回复全部」（`src/views/MainInboxView.tsx`，严保 `>= md` 桌面端零回归）
+1. **顶栏职责收口为「邮件管理」，彻底删除重复的 `↩` 回复按钮**：
+   - `MainInboxView.tsx:2875-2925` 手机端顶栏：
+     - **移除**重复的 `reply`（回复邮件）按钮；
+     - 替换为 **`AI 摘要/翻译`（`auto_awesome` 图标按钮，与鸿蒙端顶栏完全统一）**，与 `★ 星标`、`🗑 删除`、`⋮ 更多` 组成清爽 4 图标顶栏，且按钮圆角全部由 `rounded-full` 改为 `rounded-lg`（`8px`）！
+2. **底部悬浮回复岛职责收口为「沟通闭环」，智能凸显一键「回复全部」**：
+   - 基于现有 `buildReplyTargets(sourceMail, ownEmailsLower, 'reply-all', isMailInSentFolder(sourceMail))` 计算 `replyAllTargets`，定义 `isMultiRecipientMail = (replyAllTargets.to.length + replyAllTargets.cc.length) > 1` 与 `replyAllCount = replyAllTargets.to.length + replyAllTargets.cc.length`；
+   - **折叠态悬浮回复岛（`!mobileQuickReplyOpen`）**：
+     - 左侧：`[快速回复 姓名…]` `rounded-xl`（`12px`）柔底轻框；
+     - 右侧图标区（统一 `rounded-lg` 轻钮，绝无笨重大药丸）：
+       - 若 **`isMultiRecipientMail === true`（多人邮件）**：展示 **`回复全部`（`reply_all`，赤陶主色 `text-light-primary bg-light-surface-container-low/90` 凸显首选！）+ `回复`（`reply`，次墨）+ `转发`（`forward`，次墨）**；
+       - 若 **`isMultiRecipientMail === false`（单人邮件）**：保持极简 **`回复`（`reply`，赤陶主色）+ `转发`（`forward`，次墨）**。
+   - **展开快捷回复态（`mobileQuickReplyOpen === true`）**：
+     - 新增快捷回复模式状态 `quickReplyMode: 'reply' | 'reply-all'`（切换邮件时自动复位：多人邮件默认可按需切换，点击折叠条快速回复或点击展开态顶部轻切换条 `仅回复发件人` / `回复全部 (${replyAllCount}人)`，发送快捷回复时若选 `reply-all` 自动把 `replyAllTargets.to` 与 `replyAllTargets.cc` 传给发信接口，避免手机快捷回复漏抄送！）。
+   - **顺手核查并统一移动端详情内附件卡片圆角**：将附件行统一为 `rounded-xl`（`12px`），杜绝残留胶囊感。
+
+#### 模块三：鸿蒙原生端 100% 同步补齐「回复全部」与写信页紧凑精简（`harmony/`）
+1. **图标与数据层补齐 `replyAll` 全链路**：
+   - `harmony/entry/src/main/ets/common/LinenIcon.ets`：新增 `replyAll` 双返回箭头矢量图标（严格遵循现有 SVG/Canvas 绘制风格，零外部依赖）；
+   - `harmony/entry/src/main/ets/store/LinenStore.ets`：
+     - 新增接口 `ReplyAllTargets { to: string[]; cc: string[]; totalCount: number; isMultiParty: boolean }`（纯 ArkTS 强类型，零 `any`）；
+     - 新增 `resolveReplyAllTargets(email: EmailItem): ReplyAllTargets`：解析 `email.emailAddress`、`email.to`、`email.cc`（支持按 `,` / `;` 分割与提取 `<...>` 邮箱），按小写去重并过滤当前账户邮箱，分离 `to` 与 `cc`；
+     - 新增 `prepareReplyAll(email: EmailItem, draftBody?: string): void`：填充 `recipients = targets.to`、`cc = targets.cc`、`inReplyToId`、`references`、`subject` 与引文；
+     - 升级快捷回复发送方法支持传入 `cc: string[]`（或 `replyAll: boolean`），使鸿蒙端快捷回复同样支持一键回复全部。
+2. **鸿蒙邮件详情页底部悬浮回复岛同步升级（`harmony/entry/src/main/ets/view/EmailDetailView.ets` + `pages/Index.ets`）**：
+   - `Index.ets` 新增 `openReplyAll(emailId: string, draftBody: string = '')` 并透传给 `EmailDetailView` 的 `@Event onReplyAll`；
+   - `EmailDetailView.ets`：
+     - 顶栏继续保持管理职责（无重复回复图标）；
+     - 底部悬浮回复岛（`pinnedReplyBar`）折叠态按 `this.store.resolveReplyAllTargets(item).isMultiParty` 智能展示：多人邮件呈现 **`replyAll`（赤陶主色浅暖柔底）+ `reply` + `forward`**，单人邮件呈现 **`reply`（赤陶主色）+ `forward`**；
+     - 展开态顶部在多人邮件时提供轻量 `仅回复发件人 / 回复全部 (N人)` 切换轻块，点击展开完整写信页或直接发送均严格遵循当前所选模式！
+3. **鸿蒙写信页多收件人精简与折叠（`harmony/entry/src/main/ets/view/ComposeView.ets`）**：
+   - 顶栏保持唯一无框赤陶 `发送`（无重复底栏发送）；
+   - 收件人/抄送行标签严格顶部对齐（`VerticalAlign.Top`），收件人芯片优先显示联系人短姓名（减少折行），当 `recipients.length + ccList.length >= 3` 且未聚焦收件人区时支持一键/聚焦正文自动折叠成紧凑单行摘要，轻点即展开编辑。
+
+---
+
+### 3. QA 排雷与验收清单
+1. **桌面端 100% 零回归**：主仓 `ComposeView.tsx` 底部「存为草稿 / 定时发送 / 发送邮件」与 `MainInboxView.tsx` 桌面阅读工具栏在 `>= sm` / `>= md` 完全保持原样。
+2. **手机端零重复动作**：写信页全屏仅有顶栏 1 个「发送」，邮件详情页全屏顶栏无重复 `↩` 回复、底栏智能提供一键「回复全部」。
+3. **快捷回复全员防错发**：展开快捷回复切换 `回复全部` 时，清晰展示目标人数与抄送摘要，且切到另一封邮件时自动重置 `quickReplyMode` 与折叠状态，绝不串号、绝不漏抄送。
+4. **三端全绿编译**：主仓 `npx tsc --noEmit && npm run build` 退出码 `0`；`cargo check --manifest-path src-tauri/Cargo.toml` 退出码 `0`；鸿蒙 `hvigorw clean && hvigorw assembleHap (release)` **0 ArkTS Error、0 ArkTS Warning**。
+
+---
+
+### 4. 改动文件范围（纯前端与 ArkUI 视图层，零 Rust / SQLite 变更）
+- `src/components/RecipientAutocompleteInput.tsx`（移动端芯片优先显示短姓名、紧致宽度、完整邮箱保留 title）
+- `src/views/ComposeView.tsx`（手机端取消底部重复发送大按钮、顶栏整合定时与极简状态、多收件人顶部对齐 + 聚焦正文自动折叠摘要、AI 美化柔和青碧色）
+- `src/views/MainInboxView.tsx`（手机端详情顶栏删重复回复换 AI 摘要、底栏悬浮回复岛智能凸显一键「回复全部」+ 展开态单人/全员切换、附件卡统一 `rounded-xl`）
+- `harmony/entry/src/main/ets/common/LinenIcon.ets`（新增 `replyAll` 矢量图标）
+- `harmony/entry/src/main/ets/store/LinenStore.ets`（新增 `resolveReplyAllTargets` 与 `prepareReplyAll`，快捷回复支持 `cc`）
+- `harmony/entry/src/main/ets/pages/Index.ets`（透传 `onReplyAll` 至 `EmailDetailView`）
+- `harmony/entry/src/main/ets/view/EmailDetailView.ets`（底部悬浮回复岛与展开态同步支持多人邮件一键「回复全部」）
+- `harmony/entry/src/main/ets/view/ComposeView.ets`（多收件人顶部对齐、短姓名芯片与自动折叠摘要）
+
+### 5. 给施工 AI 的可直接复制指令
+> 请严格参照本规格书第 1–4 节及仓库根目录 `GEMINI.md` 施工，完整 Prompt 见本次架构师对话输出《AI Studio 施工专用 Prompt》。
+
+
 
