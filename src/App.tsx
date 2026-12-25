@@ -2401,6 +2401,12 @@ export default function App() {
           }
           onDownloadAttachment={handleDownloadAttachment}
           onSelectEmail={handleSelectEmail}
+          onSelectTagFilter={(tag) => {
+            setTagFilter(tag);
+            if (tag) {
+              setActiveFolder('inbox');
+            }
+          }}
           onClearTagFilter={() => setTagFilter(null)}
           onToggleStar={handleToggleStar}
           onToggleRead={handleToggleRead}
@@ -2519,7 +2525,7 @@ export default function App() {
         <div
           role="status"
           aria-live="polite"
-          className={`fixed left-1/2 -translate-x-1/2 bottom-[calc(4.75rem+env(safe-area-inset-bottom,0px))] md:bottom-6 z-50 max-w-[calc(100vw-2rem)] inline-flex items-center gap-2.5 pl-4 pr-2 py-1.5 rounded-full shadow-lg ${
+          className={`fixed left-1/2 -translate-x-1/2 bottom-[calc(4.75rem+env(safe-area-inset-bottom,0px))] md:bottom-6 z-50 max-w-[calc(100vw-2rem)] inline-flex items-center gap-2.5 pl-4 pr-2 py-1.5 rounded-full md:rounded-xl shadow-lg ${
             readFlagToast.isError
               ? 'bg-light-error text-light-on-error'
               : 'bg-light-inverse-surface/95 text-light-inverse-on-surface'
@@ -2543,7 +2549,7 @@ export default function App() {
                 showReadFlagToast(null);
                 void handleSwipeToggleRead(emailId, prevUnread, { showToast: false });
               }}
-              className="min-h-[36px] px-3 rounded-full bg-light-surface-container-lowest/15 active:bg-light-surface-container-lowest/25 hover:bg-light-surface-container-lowest/25 font-label text-label-md text-light-inverse-on-surface cursor-pointer transition-colors"
+              className="min-h-[36px] px-3 rounded-full md:rounded-lg bg-light-surface-container-lowest/15 active:bg-light-surface-container-lowest/25 hover:bg-light-surface-container-lowest/25 font-label text-label-md text-light-inverse-on-surface cursor-pointer transition-colors"
             >
               撤销
             </button>

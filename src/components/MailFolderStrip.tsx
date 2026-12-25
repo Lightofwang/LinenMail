@@ -1,5 +1,5 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
-import { ImapFolderItem, MailFolder } from '../types/mail';
+import { ImapFolderItem, LabelItem, MailFolder } from '../types/mail';
 import { getCustomImapFolders } from '../utils/folderMatching';
 import { useMobileBackHandler } from '../utils/mobileBackHandler';
 
@@ -16,10 +16,15 @@ interface MailFolderStripProps {
   trashCount?: number;
   junkCount?: number;
   imapFolders: ImapFolderItem[];
+  labels?: LabelItem[];
+  tagFilter?: string | null;
   refreshingFolders?: boolean;
+  onCompose?: () => void;
   onSelectFolder: (folder: MailFolder) => void;
   onSelectDrafts: () => void;
   onSelectImapFolder: (folder: ImapFolderItem) => void;
+  onSelectTagFilter?: (tag: string | null) => void;
+  onOpenLabelSettings?: () => void;
   onRefreshFolders?: () => void;
   onCreateFolder?: (folderName: string) => Promise<void>;
   mobileOpenControlled?: boolean;
@@ -45,10 +50,15 @@ export const MailFolderStrip: React.FC<MailFolderStripProps> = ({
   trashCount = 0,
   junkCount = 0,
   imapFolders,
+  labels,
+  tagFilter = null,
   refreshingFolders = false,
+  onCompose,
   onSelectFolder,
   onSelectDrafts,
   onSelectImapFolder,
+  onSelectTagFilter,
+  onOpenLabelSettings,
   onRefreshFolders,
   onCreateFolder,
   mobileOpenControlled,
@@ -305,7 +315,7 @@ export const MailFolderStrip: React.FC<MailFolderStripProps> = ({
             disabled={creating}
             aria-label="关闭新建文件夹"
             onClick={() => setCreateOpen(false)}
-            className="inline-flex items-center justify-center w-6 h-6 rounded-full text-light-on-surface-variant hover:bg-light-surface-container cursor-pointer disabled:opacity-50"
+            className="inline-flex items-center justify-center w-6 h-6 rounded-lg text-light-on-surface-variant hover:bg-light-surface-container cursor-pointer disabled:opacity-50"
           >
             <span className="material-symbols-outlined text-body-md" aria-hidden="true">
               close
@@ -343,7 +353,7 @@ export const MailFolderStrip: React.FC<MailFolderStripProps> = ({
             type="button"
             disabled={creating}
             onClick={() => setCreateOpen(false)}
-            className="px-2.5 py-1 rounded-full bg-light-surface-container-low hover:bg-light-surface-container text-light-on-surface-variant font-label text-label-sm transition-colors cursor-pointer disabled:opacity-50"
+            className="px-2.5 py-1 rounded-lg bg-light-surface-container-low hover:bg-light-surface-container text-light-on-surface-variant font-label text-label-sm transition-colors cursor-pointer disabled:opacity-50"
           >
             取消
           </button>
@@ -351,7 +361,7 @@ export const MailFolderStrip: React.FC<MailFolderStripProps> = ({
             type="button"
             disabled={creating || !newFolderName.trim()}
             onClick={() => void handleConfirmCreate()}
-            className="inline-flex items-center gap-1 px-3 py-1 rounded-full bg-light-primary text-light-on-primary hover:bg-light-primary-container font-label text-label-sm transition-colors cursor-pointer disabled:opacity-50"
+            className="inline-flex items-center gap-1 px-3 py-1 rounded-lg bg-light-primary text-light-on-primary hover:bg-light-primary-container font-label text-label-sm transition-colors cursor-pointer disabled:opacity-50"
           >
             {creating && (
               <span className="material-symbols-outlined text-body-sm animate-spin" aria-hidden="true">
@@ -372,10 +382,12 @@ export const MailFolderStrip: React.FC<MailFolderStripProps> = ({
       ? 'justify-between px-3 py-2.5 min-h-[44px]'
       : 'justify-between px-2.5 py-2';
 
-    const activeRowClass =
-      'bg-light-surface-container-lowest text-light-primary font-semibold shadow-[0_2px_10px_-2px_rgba(35,25,20,0.1)] ring-1 ring-light-primary/25';
-    const idleRowClass =
-      'text-light-on-surface-variant hover:bg-light-surface-container/75 hover:text-light-on-surface active:bg-light-surface-container';
+    const activeRowClass = isMobileList
+      ? 'bg-light-surface-container-lowest text-light-primary font-semibold shadow-[0_2px_10px_-2px_rgba(35,25,20,0.1)] ring-1 ring-light-primary/25'
+      : 'bg-light-surface-container-low text-light-primary font-semibold';
+    const idleRowClass = isMobileList
+      ? 'text-light-on-surface-variant hover:bg-light-surface-container/75 hover:text-light-on-surface active:bg-light-surface-container'
+      : 'text-light-on-surface-variant hover:bg-light-surface-container-low/75 hover:text-light-on-surface';
 
     return (
       <nav
@@ -384,7 +396,7 @@ export const MailFolderStrip: React.FC<MailFolderStripProps> = ({
         className="flex-1 min-h-0 overflow-y-auto linen-scroll flex flex-col gap-0.5 pr-0.5"
       >
         {visibleCoreFolders.map((folder) => {
-          const selected = isCoreActive(folder.key);
+          const selected = !isMobileList && tagFilter ? false : isCoreActive(folder.key);
           const badgeClass = selected
             ? 'bg-light-primary/12 text-light-primary font-semibold'
             : folder.countTone === 'secondary'
@@ -404,7 +416,7 @@ export const MailFolderStrip: React.FC<MailFolderStripProps> = ({
                 selected ? activeRowClass : idleRowClass
               }`}
             >
-              {selected && (
+              {selected && isMobileList && (
                 <span
                   aria-hidden="true"
                   className="absolute left-0 top-1/2 -translate-y-1/2 w-[3px] h-5 rounded-r-full bg-light-primary"
@@ -425,7 +437,9 @@ export const MailFolderStrip: React.FC<MailFolderStripProps> = ({
 
               {!isCompactRail && folder.count > 0 && (
                 <span
-                  className={`shrink-0 px-1.5 py-0.5 rounded-full font-mono text-mono-sm tabular-nums leading-none ${badgeClass}`}
+                  className={`shrink-0 px-1.5 py-0.5 ${
+                    isMobileList ? 'rounded-full' : 'rounded-md'
+                  } font-mono text-mono-sm tabular-nums leading-none ${badgeClass}`}
                 >
                   {folder.count}
                 </span>
@@ -461,7 +475,7 @@ export const MailFolderStrip: React.FC<MailFolderStripProps> = ({
             )}
 
             {visibleCustomFolders.map((folder) => {
-              const selected = !isDraftsActive && activeFolder === folder.folderKey;
+              const selected = !isDraftsActive && !tagFilter && activeFolder === folder.folderKey;
               const badgeCount =
                 folder.unreadCount > 0
                   ? folder.unreadCount
@@ -484,7 +498,7 @@ export const MailFolderStrip: React.FC<MailFolderStripProps> = ({
                     selected ? activeRowClass : idleRowClass
                   }`}
                 >
-                  {selected && (
+                  {selected && isMobileList && (
                     <span
                       aria-hidden="true"
                       className="absolute left-0 top-1/2 -translate-y-1/2 w-[3px] h-5 rounded-r-full bg-light-primary"
@@ -514,7 +528,9 @@ export const MailFolderStrip: React.FC<MailFolderStripProps> = ({
 
                   {!isCompactRail && badgeCount > 0 && (
                     <span
-                      className={`shrink-0 px-1.5 py-0.5 rounded-full font-mono text-mono-sm tabular-nums leading-none ${
+                      className={`shrink-0 px-1.5 py-0.5 ${
+                        isMobileList ? 'rounded-full' : 'rounded-md'
+                      } font-mono text-mono-sm tabular-nums leading-none ${
                         selected
                           ? 'bg-light-primary/12 text-light-primary font-semibold'
                           : folder.unreadCount > 0
@@ -537,6 +553,101 @@ export const MailFolderStrip: React.FC<MailFolderStripProps> = ({
                 </button>
               );
             })}
+          </>
+        )}
+
+        {/* Desktop Personal Labels Section (below folders) */}
+        {!isMobileList && labels && (
+          <>
+            {isCompactRail ? (
+              labels.length > 0 && (
+                <>
+                  <div className="my-1.5 mx-2 h-px bg-light-outline-variant/35 shrink-0" aria-hidden="true" />
+                  {labels.slice(0, 6).map((lbl) => {
+                    const selected = tagFilter === lbl.name;
+                    return (
+                      <button
+                        key={lbl.id}
+                        type="button"
+                        title={`标签：${lbl.name}${lbl.count > 0 ? ` (${lbl.count})` : ''}`}
+                        onClick={() => onSelectTagFilter?.(selected ? null : lbl.name)}
+                        aria-current={selected ? 'page' : undefined}
+                        className={`relative shrink-0 w-full flex items-center justify-center py-2 rounded-lg transition-colors cursor-pointer ${
+                          selected ? activeRowClass : idleRowClass
+                        }`}
+                      >
+                        <span
+                          className={`w-2.5 h-2.5 rounded-full shrink-0 ${lbl.dotClass}`}
+                          aria-hidden="true"
+                        />
+                      </button>
+                    );
+                  })}
+                </>
+              )
+            ) : (
+              <>
+                <div className="shrink-0 flex items-center justify-between gap-2 px-2.5 pt-3 pb-1 mt-1 border-t border-light-outline-variant/25">
+                  <span className="font-label text-label-sm text-light-on-surface-variant/85">
+                    个人标签
+                  </span>
+                  {onOpenLabelSettings && (
+                    <button
+                      type="button"
+                      onClick={onOpenLabelSettings}
+                      aria-label="管理个人标签"
+                      title="新建或管理个人标签"
+                      className="inline-flex items-center justify-center w-6 h-6 rounded-lg text-light-on-surface-variant hover:bg-light-surface-container-low hover:text-light-primary transition-colors cursor-pointer"
+                    >
+                      <span className="material-symbols-outlined text-[16px]" aria-hidden="true">
+                        add
+                      </span>
+                    </button>
+                  )}
+                </div>
+
+                {labels.length === 0 ? (
+                  <p className="px-2.5 py-1.5 font-body text-label-sm text-light-on-surface-variant/75">
+                    暂无个人标签
+                  </p>
+                ) : (
+                  labels.map((lbl) => {
+                    const selected = tagFilter === lbl.name;
+                    return (
+                      <button
+                        key={lbl.id}
+                        type="button"
+                        title={lbl.name}
+                        onClick={() => onSelectTagFilter?.(selected ? null : lbl.name)}
+                        aria-current={selected ? 'page' : undefined}
+                        className={`shrink-0 w-full flex items-center justify-between gap-2 px-2.5 py-1.5 rounded-lg font-label text-label-md transition-colors duration-state-change focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-light-primary cursor-pointer ${
+                          selected ? activeRowClass : idleRowClass
+                        }`}
+                      >
+                        <span className="flex items-center gap-2.5 min-w-0">
+                          <span
+                            className={`w-2 h-2 rounded-full shrink-0 ${lbl.dotClass}`}
+                            aria-hidden="true"
+                          />
+                          <span className="truncate">{lbl.name}</span>
+                        </span>
+                        {lbl.count > 0 && (
+                          <span
+                            className={`shrink-0 px-1.5 py-0.5 rounded-md font-mono text-mono-sm tabular-nums leading-none ${
+                              selected
+                                ? 'bg-light-primary/12 text-light-primary font-semibold'
+                                : 'text-light-on-surface-variant/85'
+                            }`}
+                          >
+                            {lbl.count}
+                          </span>
+                        )}
+                      </button>
+                    );
+                  })
+                )}
+              </>
+            )}
           </>
         )}
 
@@ -764,15 +875,33 @@ export const MailFolderStrip: React.FC<MailFolderStripProps> = ({
   return (
     <aside
       aria-label="邮箱文件夹侧边栏"
-      className={`hidden md:flex shrink-0 flex-col gap-2 min-h-0 h-full rounded-xl bg-light-surface-container-low/55 border border-light-outline-variant/25 p-2 transition-[width] duration-200 ${
-        collapsed ? 'w-[56px]' : 'w-[188px] lg:w-[204px] xl:w-[216px]'
+      className={`hidden md:flex shrink-0 flex-col gap-2.5 min-h-0 h-full bg-transparent pr-1 transition-[width] duration-200 ${
+        collapsed ? 'w-[52px]' : 'w-[196px] lg:w-[212px] xl:w-[220px]'
       }`}
     >
+      {/* Top Primary Compose CTA (40px rounded-xl, zero pill) */}
+      {onCompose && (
+        <button
+          type="button"
+          onClick={onCompose}
+          title={collapsed ? '写新邮件' : undefined}
+          aria-label="写新邮件"
+          className={`shrink-0 inline-flex items-center justify-center rounded-xl bg-light-primary hover:bg-light-primary-container text-light-on-primary shadow-[0_3px_12px_-3px_rgba(144,63,0,0.34)] transition-colors duration-state-change focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-light-primary focus-visible:ring-offset-2 cursor-pointer ${
+            collapsed ? 'w-10 h-10 mx-auto' : 'w-full h-10 px-3.5 gap-2'
+          }`}
+        >
+          <span className="material-symbols-outlined text-[19px]" aria-hidden="true">
+            edit_square
+          </span>
+          {!collapsed && <span className="font-label text-label-lg font-medium">写新邮件</span>}
+        </button>
+      )}
+
       {/* Sidebar Header */}
       <div
         className={`shrink-0 flex items-center ${
           collapsed ? 'justify-center' : 'justify-between px-1.5'
-        } pt-0.5`}
+        }`}
       >
         {!collapsed && (
           <span className="font-label text-label-sm font-medium text-light-on-surface-variant tracking-wide">
@@ -787,10 +916,10 @@ export const MailFolderStrip: React.FC<MailFolderStripProps> = ({
               onClick={openInlineCreate}
               aria-label="新建邮箱文件夹"
               title="新建邮箱文件夹（同步到邮箱服务器）"
-              className={`inline-flex items-center justify-center w-7 h-7 rounded-full transition-colors duration-state-change focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-light-primary cursor-pointer ${
+              className={`inline-flex items-center justify-center w-7 h-7 rounded-lg transition-colors duration-state-change focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-light-primary cursor-pointer ${
                 createOpen
                   ? 'bg-light-primary/12 text-light-primary'
-                  : 'text-light-on-surface-variant hover:bg-light-surface-container hover:text-light-primary'
+                  : 'text-light-on-surface-variant hover:bg-light-surface-container-low hover:text-light-primary'
               }`}
             >
               <span className="material-symbols-outlined text-title-md" aria-hidden="true">
@@ -806,7 +935,7 @@ export const MailFolderStrip: React.FC<MailFolderStripProps> = ({
               onClick={onRefreshFolders}
               aria-label="刷新邮箱服务器文件夹"
               title={refreshingFolders ? '正在拉取服务器文件夹...' : '从邮箱服务器刷新文件夹列表'}
-              className="inline-flex items-center justify-center w-7 h-7 rounded-full text-light-on-surface-variant hover:bg-light-surface-container hover:text-light-on-surface transition-colors duration-state-change focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-light-primary cursor-pointer disabled:opacity-50"
+              className="inline-flex items-center justify-center w-7 h-7 rounded-lg text-light-on-surface-variant hover:bg-light-surface-container-low hover:text-light-on-surface transition-colors duration-state-change focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-light-primary cursor-pointer disabled:opacity-50"
             >
               <span
                 className={`material-symbols-outlined text-title-md ${
@@ -824,7 +953,7 @@ export const MailFolderStrip: React.FC<MailFolderStripProps> = ({
             onClick={toggleCollapsed}
             aria-label={collapsed ? '展开文件夹侧边栏' : '收起文件夹侧边栏'}
             title={collapsed ? '展开文件夹侧边栏' : '收起文件夹侧边栏'}
-            className="inline-flex items-center justify-center w-7 h-7 rounded-full text-light-on-surface-variant hover:bg-light-surface-container hover:text-light-on-surface transition-colors duration-state-change focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-light-primary cursor-pointer"
+            className="inline-flex items-center justify-center w-7 h-7 rounded-lg text-light-on-surface-variant hover:bg-light-surface-container-low hover:text-light-on-surface transition-colors duration-state-change focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-light-primary cursor-pointer"
           >
             <span className="material-symbols-outlined text-title-md" aria-hidden="true">
               {collapsed ? 'left_panel_open' : 'left_panel_close'}

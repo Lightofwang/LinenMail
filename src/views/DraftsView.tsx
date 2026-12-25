@@ -143,6 +143,7 @@ export const DraftsView: React.FC<DraftsViewProps> = ({
         junkCount={junkCount}
         imapFolders={imapFolders}
         refreshingFolders={refreshingFolders}
+        onCompose={onNewCompose}
         onSelectFolder={onSelectFolder}
         onSelectDrafts={onSelectDrafts}
         onSelectImapFolder={onSelectImapFolder}
