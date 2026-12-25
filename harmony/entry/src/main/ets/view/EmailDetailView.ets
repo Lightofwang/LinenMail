@@ -6,7 +6,7 @@ import { LinenIcon } from '../common/LinenIcon';
 import { showLinenToast } from '../common/LinenToast';
 import { LinenAvatar, LinenIconButton, LinenTagPill } from '../common/LinenWidgets';
 import { EmailItem, MailAttachment } from '../model/LinenModels';
-import { LinenStore } from '../store/LinenStore';
+import { LinenStore, ReplyAllTargets } from '../store/LinenStore';
 import { LinenFileService } from '../service/LinenFileService';
 import { extractErrorMessage } from '../service/LinenNativeBridge';
 import { AttachmentBase64Dto } from '../service/LinenNativeDtos';
@@ -111,6 +111,7 @@ export struct EmailDetailView {
   @Local expandedHeaders: boolean = false;
   @Local replyText: string = '';
   @Local quickReplyExpanded: boolean = false;
+  @Local quickReplyAll: boolean = false;
   @Local sendingReply: boolean = false;
 
   // AI states
@@ -134,6 +135,8 @@ export struct EmailDetailView {
   };
   @Event onReply: (emailId: string, draftBody: string) => void = () => {
   };
+  @Event onReplyAll: (emailId: string, draftBody: string) => void = () => {
+  };
   @Event onForward: (emailId: string) => void = () => {
   };
 
@@ -154,6 +157,7 @@ export struct EmailDetailView {
     this.expandedHeaders = false;
     this.replyText = '';
     this.quickReplyExpanded = false;
+    this.quickReplyAll = false;
     this.sendingReply = false;
     this.aiTab = 'summary';
     this.translating = false;
@@ -200,6 +204,10 @@ export struct EmailDetailView {
 
   get hasAiResult(): boolean {
     return this.summaryText.length > 0 || this.translatedText.length > 0;
+  }
+
+  get replyAllTargets(): ReplyAllTargets {
+    return this.store.resolveReplyAllTargets(this.emailData);
   }
 
   get paletteIndex(): number {
@@ -260,11 +268,15 @@ export struct EmailDetailView {
     });
   }
 
-  openFullReply(): void {
+  openFullReply(replyAll: boolean = false): void {
     const draft: string = this.replyText;
     this.replyText = '';
     this.quickReplyExpanded = false;
-    this.onReply(this.detailEmailId, draft);
+    if (replyAll && this.replyAllTargets.isMultiParty) {
+      this.onReplyAll(this.detailEmailId, draft);
+    } else {
+      this.onReply(this.detailEmailId, draft);
+    }
   }
 
   sendQuickReply(item: EmailItem): void {
@@ -278,28 +290,15 @@ export struct EmailDetailView {
     }
     const targetId: string = this.detailEmailId;
     const epoch: number = this.requestEpoch;
+    const useReplyAll: boolean = this.quickReplyAll && this.replyAllTargets.isMultiParty;
     this.sendingReply = true;
-    const replyRef: string | undefined = item.messageId.length > 0 ? item.messageId : undefined;
-    const refs: string[] = item.references.slice(0);
-    if (item.messageId.length > 0 && refs.indexOf(item.messageId) < 0) {
-      refs.push(item.messageId);
-    }
-    this.store.sendEmailNative(
-      [item.emailAddress],
-      '',
-      item.subject.indexOf('回复：') === 0 ? item.subject : `回复：${item.subject}`,
-      cleanReply,
-      null,
-      replyRef,
-      refs,
-      item.accountId
-    ).then((msg: string) => {
+    this.store.sendQuickReplyNative(item, cleanReply, useReplyAll).then((msg: string) => {
       if (this.detailEmailId === targetId && this.requestEpoch === epoch) {
         this.sendingReply = false;
         this.replyText = '';
         this.quickReplyExpanded = false;
       }
-      this.petShowToast(msg);
+      this.petShowToast(useReplyAll ? '已回复全部' : msg);
     }).catch((err: Object) => {
       if (this.detailEmailId === targetId && this.requestEpoch === epoch) {
         this.sendingReply = false;
@@ -798,7 +797,7 @@ export struct EmailDetailView {
     Column() {
       Column({ space: 8 }) {
         if (!this.quickReplyExpanded) {
-          Row({ space: 6 }) {
+          Row({ space: 4 }) {
             Row({ space: 6 }) {
               LinenIcon({ iconName: 'pencil', iconSize: 15, iconColor: LinenColors.onSurfaceVariant })
               Text(this.replyText.trim().length > 0
@@ -819,13 +818,30 @@ export struct EmailDetailView {
               this.quickReplyExpanded = true;
             })
 
+            if (this.replyAllTargets.isMultiParty) {
+              Stack() {
+                LinenIcon({ iconName: 'replyAll', iconSize: 19, iconColor: LinenColors.primary })
+              }
+              .width(38)
+              .height(38)
+              .borderRadius(LinenRadii.chip)
+              .backgroundColor(LinenColors.surfaceLow)
+              .onClick(() => this.openFullReply(true))
+            }
+
             Stack() {
-              LinenIcon({ iconName: 'reply', iconSize: 19, iconColor: LinenColors.primary })
+              LinenIcon({
+                iconName: 'reply',
+                iconSize: 19,
+                iconColor: this.replyAllTargets.isMultiParty
+                  ? LinenColors.onSurfaceVariant
+                  : LinenColors.primary
+              })
             }
             .width(38)
             .height(38)
             .borderRadius(LinenRadii.chip)
-            .onClick(() => this.openFullReply())
+            .onClick(() => this.openFullReply(false))
 
             Stack() {
               LinenIcon({ iconName: 'forward', iconSize: 19, iconColor: LinenColors.onSurfaceVariant })
@@ -838,8 +854,46 @@ export struct EmailDetailView {
           .width('100%')
           .alignItems(VerticalAlign.Center)
         } else {
+          if (this.replyAllTargets.isMultiParty) {
+            Row({ space: 6 }) {
+              Text('仅回复发件人')
+                .fontSize(11.5)
+                .fontWeight(!this.quickReplyAll ? FontWeight.Medium : FontWeight.Normal)
+                .fontColor(!this.quickReplyAll ? LinenColors.primary : LinenColors.onSurfaceVariant)
+                .padding({ left: 9, right: 9, top: 4, bottom: 4 })
+                .borderRadius(LinenRadii.chip)
+                .backgroundColor(!this.quickReplyAll ? LinenColors.surfaceLowest : LinenColors.surfaceLow)
+                .border({
+                  width: 0.5,
+                  color: !this.quickReplyAll ? LinenColors.primary : Color.Transparent
+                })
+                .onClick(() => {
+                  this.quickReplyAll = false;
+                })
+
+              Text(`回复全部 (${this.replyAllTargets.totalCount}人)`)
+                .fontSize(11.5)
+                .fontWeight(this.quickReplyAll ? FontWeight.Medium : FontWeight.Normal)
+                .fontColor(this.quickReplyAll ? LinenColors.primary : LinenColors.onSurfaceVariant)
+                .padding({ left: 9, right: 9, top: 4, bottom: 4 })
+                .borderRadius(LinenRadii.chip)
+                .backgroundColor(this.quickReplyAll ? LinenColors.surfaceLowest : LinenColors.surfaceLow)
+                .border({
+                  width: 0.5,
+                  color: this.quickReplyAll ? LinenColors.primary : Color.Transparent
+                })
+                .onClick(() => {
+                  this.quickReplyAll = true;
+                })
+            }
+            .width('100%')
+            .alignItems(VerticalAlign.Center)
+          }
+
           Row({ space: 6 }) {
-            Text(`回复 ${item.sender}`)
+            Text(this.quickReplyAll && this.replyAllTargets.isMultiParty
+              ? `全员 · ${this.replyAllTargets.to.join(', ')}${this.replyAllTargets.cc.length > 0 ? ` · 抄送 ${this.replyAllTargets.cc.length} 人` : ''}`
+              : `回复 ${item.sender}`)
               .fontSize(12)
               .fontWeight(FontWeight.Medium)
               .fontColor(LinenColors.onSurfaceVariant)
@@ -858,7 +912,7 @@ export struct EmailDetailView {
             .padding({ left: 9, right: 9 })
             .borderRadius(LinenRadii.chip)
             .backgroundColor(LinenColors.surfaceLow)
-            .onClick(() => this.openFullReply())
+            .onClick(() => this.openFullReply(this.quickReplyAll))
 
             LinenIconButton({
               buttonIcon: 'chevronDown',

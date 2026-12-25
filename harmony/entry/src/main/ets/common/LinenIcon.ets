@@ -101,6 +101,8 @@ export struct LinenIcon {
       this.iconImage($r('app.media.ic_archive'))
     } else if (this.iconName === 'reply') {
       this.iconImage($r('app.media.ic_reply'))
+    } else if (this.iconName === 'replyAll') {
+      this.iconImage($r('app.media.ic_reply_all'))
     } else if (this.iconName === 'forward') {
       this.iconImage($r('app.media.ic_forward'))
     } else if (this.iconName === 'folder') {

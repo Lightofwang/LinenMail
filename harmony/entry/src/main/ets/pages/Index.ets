@@ -73,6 +73,14 @@ struct Index {
     }
   }
 
+  openReplyAll(emailId: string, draftBody: string = ''): void {
+    const email = this.store.getEmailById(emailId);
+    if (email !== null) {
+      this.store.prepareReplyAll(email, draftBody);
+      this.navStack.pushPathByName('compose', '');
+    }
+  }
+
   openForward(emailId: string): void {
     const email = this.store.getEmailById(emailId);
     if (email !== null) {
@@ -168,6 +176,7 @@ struct Index {
           this.navStack.pop();
         },
         onReply: (emailId: string, draftBody: string) => this.openReply(emailId, draftBody),
+        onReplyAll: (emailId: string, draftBody: string) => this.openReplyAll(emailId, draftBody),
         onForward: (emailId: string) => this.openForward(emailId)
       })
     } else if (name === 'compose') {

@@ -1489,12 +1489,21 @@ export default function App() {
     subject: string,
     body: string,
     accountId?: string | null,
-    threadHeaders?: { inReplyTo?: string | null; references?: string[] }
+    threadHeaders?: {
+      inReplyTo?: string | null;
+      references?: string[];
+      recipients?: string[];
+      cc?: string;
+    }
   ) => {
+    const finalRecipients =
+      threadHeaders?.recipients && threadHeaders.recipients.length > 0
+        ? threadHeaders.recipients
+        : [toEmail];
     void handleSendFullEmail({
       accountId: accountId || undefined,
-      recipients: [toEmail],
-      cc: '',
+      recipients: finalRecipients,
+      cc: threadHeaders?.cc ?? '',
       subject,
       body,
       attachments: [],

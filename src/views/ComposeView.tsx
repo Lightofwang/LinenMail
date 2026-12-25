@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { RecipientAutocompleteInput } from '../components/RecipientAutocompleteInput';
 import { formatBytes, mailService } from '../services/mailService';
 import {
@@ -161,6 +161,7 @@ export const ComposeView: React.FC<ComposeViewProps> = ({
     secondsLeft: number;
   } | null>(null);
   const [scheduleOpen, setScheduleOpen] = useState(false);
+  const [mobileEnvelopeCollapsed, setMobileEnvelopeCollapsed] = useState(false);
 
   const [polishing, setPolishing] = useState(false);
   const [polishModel, setPolishModel] = useState<string | null>(null);
@@ -171,6 +172,73 @@ export const ComposeView: React.FC<ComposeViewProps> = ({
   } | null>(null);
   const [isDraggingFiles, setIsDraggingFiles] = useState(false);
   const isMobileNative = mailService.isMobileNative();
+
+  const contactNameByEmail = useMemo(() => {
+    const map = new Map<string, string>();
+    for (const c of contacts) {
+      if (c.email && c.name) {
+        map.set(c.email.trim().toLowerCase(), c.name.trim());
+      }
+    }
+    return map;
+  }, [contacts]);
+
+  const totalRecipientCount = recipients.length + ccList.length;
+  const canCollapseMobileEnvelope = totalRecipientCount >= 3;
+  const isMobileEnvelopeCollapsed = mobileEnvelopeCollapsed && canCollapseMobileEnvelope;
+
+  const mobileEnvelopeSummary = useMemo(() => {
+    const toShortName = (email: string) => {
+      const trimmed = email.trim();
+      const name = contactNameByEmail.get(trimmed.toLowerCase());
+      if (name) return name;
+      const atIdx = trimmed.indexOf('@');
+      return atIdx > 0 ? trimmed.slice(0, atIdx) : trimmed;
+    };
+    const parts: string[] = [];
+    if (recipients.length > 0) {
+      const preview = recipients.slice(0, 2).map(toShortName).join('、');
+      parts.push(recipients.length > 2 ? `${preview} 等 ${recipients.length} 人` : preview);
+    }
+    if (ccList.length > 0) {
+      parts.push(`抄送 ${ccList.length} 人`);
+    }
+    return parts.join(' · ') || '未填写收件人';
+  }, [recipients, ccList, contactNameByEmail]);
+
+  const mobileShortSaveStatus = useMemo(() => {
+    if (sendingNow) return '发送中';
+    if (sentBannerInfo?.pendingUndo) return '待发送';
+    if (polishing) return '美化中';
+    if (saveStatus.includes('定时')) return '定时已设';
+    if (saveStatus.includes('失败') || saveStatus.includes('请先') || saveStatus.includes('未')) return '待检查';
+    if (saveStatus.includes('保存中') || saveStatus.includes('正在')) return '保存中';
+    if (saveStatus.includes('已保存') || saveStatus.includes('自动保存')) return '已保存';
+    if (saveStatus.includes('清空')) return '已清空';
+    if (saveStatus.includes('新邮件')) return '新草稿';
+    return '已保存';
+  }, [saveStatus, sendingNow, sentBannerInfo, polishing]);
+
+  const scheduleOptions = [
+    {
+      label: '1 小时后',
+      time: new Date(Date.now() + 60 * 60 * 1000).toLocaleTimeString('zh-CN', {
+        hour: '2-digit',
+        minute: '2-digit',
+      }),
+      getDate: () => new Date(Date.now() + 60 * 60 * 1000),
+    },
+    {
+      label: '明早工作时间',
+      time: '09:00',
+      getDate: () => {
+        const d = new Date();
+        d.setDate(d.getDate() + 1);
+        d.setHours(9, 0, 0, 0);
+        return d;
+      },
+    },
+  ];
 
   const editorRef = useRef<HTMLDivElement>(null);
   const editorHtmlRef = useRef<string>(
@@ -1201,31 +1269,50 @@ export const ComposeView: React.FC<ComposeViewProps> = ({
         </div>
       )}
       {/* Contextual Task Flow Header */}
-      <header className="shrink-0 w-full sm:max-w-[980px] sm:mx-auto h-12 sm:h-auto bg-light-surface-container-lowest sm:bg-transparent rounded-none px-2.5 sm:px-0 py-1.5 sm:py-1 border-b border-light-outline-variant/25 sm:border-b-0 shadow-none flex items-center justify-between gap-2 sm:gap-4 z-20">
-        <div className="flex items-center gap-2 sm:gap-gutter-md min-w-0">
+      <header className="shrink-0 w-full sm:max-w-[980px] sm:mx-auto h-12 sm:h-auto bg-light-surface-container-lowest sm:bg-transparent rounded-none px-2.5 sm:px-0 py-1.5 sm:py-1 border-b border-light-outline-variant/25 sm:border-b-0 shadow-none flex items-center justify-between gap-2 sm:gap-4 z-40">
+        <div className="flex items-center gap-1.5 sm:gap-gutter-md min-w-0">
           <button
             type="button"
             onClick={onBackToInbox}
-            className="linen-touch-compact inline-flex items-center gap-gutter-xs min-h-[36px] sm:min-h-[36px] px-2.5 sm:px-3 py-1 rounded-lg bg-transparent sm:bg-light-surface-container-low text-light-on-surface hover:bg-light-surface-container font-label text-label-md transition-colors duration-state-change focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-light-primary shrink-0 whitespace-nowrap cursor-pointer"
+            aria-label="返回收件箱"
+            className="linen-touch-compact inline-flex items-center justify-center gap-gutter-xs w-9 h-9 sm:w-auto sm:min-h-[36px] sm:px-3 sm:py-1 rounded-lg bg-transparent sm:bg-light-surface-container-low text-light-on-surface hover:bg-light-surface-container font-label text-label-md transition-colors duration-state-change focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-light-primary shrink-0 whitespace-nowrap cursor-pointer"
           >
             <span className="material-symbols-outlined text-title-md" aria-hidden="true">
               arrow_back
             </span>
             <span className="hidden sm:inline">返回收件箱</span>
-            <span className="sm:hidden">返回</span>
           </button>
 
-          <span className="h-4 sm:h-5 w-px bg-light-outline-variant/45 shrink-0" aria-hidden="true" />
+          <span className="hidden sm:inline-block h-5 w-px bg-light-outline-variant/45 shrink-0" aria-hidden="true" />
 
           <div className="flex items-center gap-1.5 sm:gap-gutter-sm min-w-0">
-            <span className="w-2 h-2 rounded-full bg-light-secondary shrink-0" aria-hidden="true" />
-            <span className="font-label text-[12.5px] sm:text-label-md text-light-on-surface-variant truncate">
+            <span className="w-1.5 h-1.5 sm:w-2 sm:h-2 rounded-full bg-light-secondary shrink-0" aria-hidden="true" />
+            <span className="sm:hidden font-label text-[12.5px] text-light-on-surface-variant whitespace-nowrap">
+              {mobileShortSaveStatus}
+            </span>
+            <span className="hidden sm:inline font-label text-label-md text-light-on-surface-variant truncate">
               {saveStatus}
             </span>
           </div>
         </div>
 
-        <div className="flex items-center gap-1 sm:gap-gutter-sm shrink-0">
+        <div className="relative flex items-center gap-0.5 sm:gap-gutter-sm shrink-0">
+          <button
+            type="button"
+            disabled={sendingNow}
+            onClick={() => setScheduleOpen((o) => !o)}
+            aria-label="定时发送"
+            title="定时发送"
+            className={`linen-touch-compact sm:hidden inline-flex items-center justify-center w-9 h-9 rounded-lg transition-colors duration-state-change focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-light-primary cursor-pointer disabled:opacity-50 ${
+              scheduleOpen
+                ? 'bg-light-surface-container-low text-light-primary'
+                : 'text-light-on-surface-variant hover:bg-light-surface-container-low'
+            }`}
+          >
+            <span className="material-symbols-outlined text-[20px]" aria-hidden="true">
+              schedule_send
+            </span>
+          </button>
           <button
             type="button"
             disabled={sendingNow}
@@ -1234,7 +1321,7 @@ export const ComposeView: React.FC<ComposeViewProps> = ({
             title="丢弃草稿"
             className="linen-touch-compact inline-flex items-center justify-center w-9 h-9 rounded-lg text-light-on-surface-variant transition-colors duration-state-change hover:bg-light-error-container hover:text-light-on-error-container focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-light-primary cursor-pointer disabled:opacity-50"
           >
-            <span className="material-symbols-outlined text-title-lg" aria-hidden="true">
+            <span className="material-symbols-outlined text-[20px] sm:text-title-lg" aria-hidden="true">
               delete_outline
             </span>
           </button>
@@ -1250,6 +1337,35 @@ export const ComposeView: React.FC<ComposeViewProps> = ({
             </span>
             <span>{sendingNow ? '发送中' : sentBannerInfo?.pendingUndo ? '待发' : '发送'}</span>
           </button>
+
+          {/* Mobile Schedule Popover (anchored under top-bar icon to stay clear of soft keyboard) */}
+          {scheduleOpen && (
+            <>
+              <div
+                className="sm:hidden fixed inset-0 z-30"
+                onClick={() => setScheduleOpen(false)}
+                aria-hidden="true"
+              />
+              <div className="sm:hidden absolute right-0 top-11 w-64 bg-light-surface-container-lowest rounded-xl p-gutter-sm shadow-[0_16px_40px_-8px_rgba(35,25,20,0.18)] ring-1 ring-light-outline-variant/45 flex flex-col gap-gutter-xs z-40">
+                <span className="px-gutter-sm py-gutter-xs font-label text-label-md text-light-on-surface-variant">
+                  选择定时发送时间
+                </span>
+                {scheduleOptions.map((opt) => (
+                  <button
+                    key={opt.label}
+                    type="button"
+                    onClick={() => handleScheduleOption(opt.label, opt.getDate())}
+                    className="linen-touch-compact text-left px-gutter-sm py-2.5 rounded-lg hover:bg-light-surface-container-low active:bg-light-surface-container font-body text-body-md text-light-on-surface flex items-center justify-between cursor-pointer"
+                  >
+                    <span>{opt.label}</span>
+                    <span className="font-mono text-mono-sm text-light-on-surface-variant tabular-nums">
+                      {opt.time}
+                    </span>
+                  </button>
+                ))}
+              </div>
+            </>
+          )}
         </div>
       </header>
 
@@ -1324,89 +1440,130 @@ export const ComposeView: React.FC<ComposeViewProps> = ({
           className="bg-light-surface-container-lowest rounded-none sm:rounded-2xl sm:border sm:border-light-outline-variant/35 px-3.5 py-2.5 sm:px-7 sm:py-5 shadow-none sm:shadow-[0_12px_36px_-8px_rgba(35,25,20,0.06)] flex flex-col gap-2.5 sm:gap-4 flex-1 min-h-0 overflow-hidden"
         >
           {/* Unified scrollable flow on mobile (< sm) to prevent clipping signature; desktop keeps independent body scroll */}
-          <div className="flex-1 min-h-0 overflow-y-auto sm:overflow-hidden flex flex-col gap-2.5 sm:gap-4 linen-scroll">
+          <div className="flex-1 min-h-0 overflow-y-auto sm:overflow-hidden flex flex-col gap-2.5 sm:gap-4 pb-[calc(env(safe-area-inset-bottom,0px)+14px)] sm:pb-0 linen-scroll">
           {/* Envelope Metadata: To, Cc/Bcc, From */}
           <div className="shrink-0 flex flex-col gap-1.5 relative z-30">
-            {/* To Row */}
-            <div className="relative flex items-center justify-between gap-2 sm:gap-gutter-md py-0.5 min-h-[36px]">
-              <div className="flex items-center gap-2 sm:gap-gutter-sm flex-1 min-w-0">
-                <span className="font-label text-label-md text-light-on-surface-variant w-11 sm:w-12 shrink-0">
-                  收件人
-                </span>
-                <RecipientAutocompleteInput
-                  values={recipients}
-                  onChange={(next) => {
-                    setRecipients(next);
-                    setSaveStatus('草稿已自动保存 · 刚刚');
-                  }}
-                  inputValue={recipientInput}
-                  onInputValueChange={setRecipientInput}
-                  contacts={contacts}
-                  ariaLabel="添加收件人邮箱"
-                  placeholder="输入姓名、拼音或邮箱..."
-                  fullWidthDropdown={true}
-                />
-              </div>
-
+            {/* Mobile Collapsed Envelope Summary Row (< sm, 38px) */}
+            {isMobileEnvelopeCollapsed && (
               <button
                 type="button"
-                onClick={() => setShowCc((s) => !s)}
-                className="linen-touch-compact inline-flex items-center min-h-[30px] sm:min-h-[32px] font-label text-label-md text-light-on-surface-variant hover:text-light-on-surface px-2 sm:px-2.5 py-1 rounded-lg hover:bg-light-surface-container-low transition-colors duration-state-change shrink-0 whitespace-nowrap cursor-pointer"
+                onClick={() => setMobileEnvelopeCollapsed(false)}
+                className="linen-touch-compact flex sm:hidden items-center justify-between gap-2 min-h-[38px] py-1 text-left w-full rounded-lg active:bg-light-surface-container-low/75 transition-colors cursor-pointer"
               >
-                <span className="sm:hidden">抄送</span>
-                <span className="hidden sm:inline">抄送 / 密送</span>
-              </button>
-            </div>
-
-            {/* Optional Cc Row */}
-            {showCc && (
-              <div className="relative flex items-center gap-2 sm:gap-gutter-sm py-0.5 min-h-[36px]">
-                <span className="font-label text-label-md text-light-on-surface-variant w-11 sm:w-12 shrink-0">
-                  抄送
+                <div className="flex items-center gap-2 min-w-0 flex-1">
+                  <span className="font-label text-label-md text-light-on-surface-variant w-11 shrink-0">
+                    收件人
+                  </span>
+                  <span className="font-body text-[13.5px] text-light-on-surface truncate">
+                    {mobileEnvelopeSummary}
+                  </span>
+                </div>
+                <span className="inline-flex items-center gap-0.5 font-label text-[12px] text-light-primary shrink-0 whitespace-nowrap">
+                  <span>展开</span>
+                  <span className="material-symbols-outlined text-[16px]" aria-hidden="true">
+                    expand_more
+                  </span>
                 </span>
-                <RecipientAutocompleteInput
-                  values={ccList}
-                  onChange={(next) => {
-                    setCcList(next);
-                    setSaveStatus('草稿已自动保存 · 刚刚');
-                  }}
-                  inputValue={ccInput}
-                  onInputValueChange={setCcInput}
-                  contacts={contacts}
-                  ariaLabel="抄送邮箱"
-                  placeholder="输入姓名、拼音或邮箱..."
-                  fullWidthDropdown={true}
-                />
-              </div>
+              </button>
             )}
 
-            {/* From Row */}
-            <div className="flex items-center gap-2 sm:gap-gutter-md py-0.5 min-h-[32px] min-w-0">
-              <label
-                htmlFor="compose-from-account"
-                className="font-label text-label-md text-light-on-surface-variant w-11 sm:w-12 shrink-0"
-              >
-                发件人
-              </label>
-              {accounts.length > 1 ? (
-                <select
-                  id="compose-from-account"
-                  aria-label="选择发件邮箱"
-                  value={selectedSenderAccountId}
-                  onChange={(e) => setSelectedSenderAccountId(e.target.value)}
-                  className="linen-touch-compact h-8 sm:h-auto sm:min-h-[34px] min-w-0 flex-1 sm:flex-none max-w-full truncate bg-light-surface-container-low hover:bg-light-surface-container rounded-lg px-2.5 py-0.5 sm:py-1 font-body text-body-md text-light-on-surface border-0 focus:ring-1 focus:ring-light-primary focus:outline-none cursor-pointer"
-                >
-                  {accounts.map((acc) => (
-                    <option key={acc.id} value={acc.id}>
-                      {profile.name} &lt;{acc.email}&gt;
-                    </option>
-                  ))}
-                </select>
-              ) : (
-                <span className="font-body text-body-md text-light-on-surface truncate min-w-0 flex-1">
-                  {profile.name} &lt;{senderEmail}&gt;
-                </span>
+            <div className={isMobileEnvelopeCollapsed ? 'hidden sm:flex flex-col gap-1.5' : 'flex flex-col gap-1.5'}>
+              {/* To Row */}
+              <div className="relative flex items-start justify-between gap-2 sm:gap-gutter-md py-0.5 min-h-[36px]">
+                <div className="flex items-start gap-2 sm:gap-gutter-sm flex-1 min-w-0">
+                  <span className="font-label text-label-md text-light-on-surface-variant w-11 sm:w-12 shrink-0 pt-1.5">
+                    收件人
+                  </span>
+                  <RecipientAutocompleteInput
+                    values={recipients}
+                    onChange={(next) => {
+                      setRecipients(next);
+                      setSaveStatus('草稿已自动保存 · 刚刚');
+                    }}
+                    inputValue={recipientInput}
+                    onInputValueChange={setRecipientInput}
+                    contacts={contacts}
+                    ariaLabel="添加收件人邮箱"
+                    placeholder="输入姓名、拼音或邮箱..."
+                    fullWidthDropdown={true}
+                  />
+                </div>
+
+                <div className="flex items-center gap-0.5 shrink-0 mt-0.5">
+                  <button
+                    type="button"
+                    onClick={() => setShowCc((s) => !s)}
+                    className="linen-touch-compact inline-flex items-center min-h-[30px] sm:min-h-[32px] font-label text-label-md text-light-on-surface-variant hover:text-light-on-surface px-2 sm:px-2.5 py-1 rounded-lg hover:bg-light-surface-container-low transition-colors duration-state-change shrink-0 whitespace-nowrap cursor-pointer"
+                  >
+                    <span className="sm:hidden">抄送</span>
+                    <span className="hidden sm:inline">抄送 / 密送</span>
+                  </button>
+                  {canCollapseMobileEnvelope && (
+                    <button
+                      type="button"
+                      onClick={() => setMobileEnvelopeCollapsed(true)}
+                      aria-label="收起收件人详情"
+                      title="收起收件人详情"
+                      className="linen-touch-compact sm:hidden inline-flex items-center justify-center w-7 h-7 rounded-lg text-light-on-surface-variant hover:bg-light-surface-container-low transition-colors cursor-pointer shrink-0"
+                    >
+                      <span className="material-symbols-outlined text-[18px]" aria-hidden="true">
+                        expand_less
+                      </span>
+                    </button>
+                  )}
+                </div>
+              </div>
+
+              {/* Optional Cc Row */}
+              {showCc && (
+                <div className="relative flex items-start gap-2 sm:gap-gutter-sm py-0.5 min-h-[36px]">
+                  <span className="font-label text-label-md text-light-on-surface-variant w-11 sm:w-12 shrink-0 pt-1.5">
+                    抄送
+                  </span>
+                  <RecipientAutocompleteInput
+                    values={ccList}
+                    onChange={(next) => {
+                      setCcList(next);
+                      setSaveStatus('草稿已自动保存 · 刚刚');
+                    }}
+                    inputValue={ccInput}
+                    onInputValueChange={setCcInput}
+                    contacts={contacts}
+                    ariaLabel="抄送邮箱"
+                    placeholder="输入姓名、拼音或邮箱..."
+                    fullWidthDropdown={true}
+                  />
+                </div>
               )}
+
+              {/* From Row */}
+              <div className="flex items-center gap-2 sm:gap-gutter-md py-0.5 min-h-[32px] min-w-0">
+                <label
+                  htmlFor="compose-from-account"
+                  className="font-label text-label-md text-light-on-surface-variant w-11 sm:w-12 shrink-0"
+                >
+                  发件人
+                </label>
+                {accounts.length > 1 ? (
+                  <select
+                    id="compose-from-account"
+                    aria-label="选择发件邮箱"
+                    value={selectedSenderAccountId}
+                    onChange={(e) => setSelectedSenderAccountId(e.target.value)}
+                    className="linen-touch-compact h-8 sm:h-auto sm:min-h-[34px] min-w-0 flex-1 sm:flex-none max-w-full truncate bg-light-surface-container-low hover:bg-light-surface-container rounded-lg px-2.5 py-0.5 sm:py-1 font-body text-body-md text-light-on-surface border-0 focus:ring-1 focus:ring-light-primary focus:outline-none cursor-pointer"
+                  >
+                    {accounts.map((acc) => (
+                      <option key={acc.id} value={acc.id}>
+                        {profile.name} &lt;{acc.email}&gt;
+                      </option>
+                    ))}
+                  </select>
+                ) : (
+                  <span className="font-body text-body-md text-light-on-surface truncate min-w-0 flex-1">
+                    {profile.name} &lt;{senderEmail}&gt;
+                  </span>
+                )}
+              </div>
             </div>
           </div>
 
@@ -1421,6 +1578,11 @@ export const ComposeView: React.FC<ComposeViewProps> = ({
               id="compose-subject"
               type="text"
               value={subject}
+              onFocus={() => {
+                if (canCollapseMobileEnvelope) {
+                  setMobileEnvelopeCollapsed(true);
+                }
+              }}
               onChange={(e) => {
                 setSubject(e.target.value);
                 subjectAutoFilledRef.current = e.target.value.trim().length === 0;
@@ -1487,7 +1649,7 @@ export const ComposeView: React.FC<ComposeViewProps> = ({
                 type="button"
                 onClick={handlePolish}
                 disabled={polishing}
-                className="linen-touch-compact inline-flex items-center gap-1 h-8 px-2.5 rounded-lg bg-light-secondary-container text-light-on-secondary-container font-label text-[12px] cursor-pointer whitespace-nowrap shrink-0 disabled:opacity-60"
+                className="linen-touch-compact inline-flex items-center gap-1 h-8 px-2.5 rounded-lg bg-[#E6F5F2] text-light-secondary border border-light-secondary/20 font-label text-[12px] cursor-pointer whitespace-nowrap shrink-0 disabled:opacity-60"
               >
                 <span className="material-symbols-outlined text-[16px]" aria-hidden="true">
                   auto_awesome
@@ -1588,6 +1750,17 @@ export const ComposeView: React.FC<ComposeViewProps> = ({
               >
                 <span className="material-symbols-outlined text-[18px]" aria-hidden="true">
                   format_clear
+                </span>
+              </button>
+              <button
+                type="button"
+                aria-label="存为草稿"
+                title="存为草稿"
+                onClick={handleManualSaveDraft}
+                className="linen-touch-compact w-8 h-8 rounded-lg inline-flex items-center justify-center text-light-on-surface-variant hover:bg-light-surface-container cursor-pointer shrink-0"
+              >
+                <span className="material-symbols-outlined text-[18px]" aria-hidden="true">
+                  save
                 </span>
               </button>
               <span className="font-mono text-[11px] text-light-on-surface-variant tabular-nums px-1.5 shrink-0 whitespace-nowrap">
@@ -1841,6 +2014,11 @@ export const ComposeView: React.FC<ComposeViewProps> = ({
                 aria-label="邮件正文"
                 contentEditable
                 suppressContentEditableWarning
+                onFocus={() => {
+                  if (canCollapseMobileEnvelope) {
+                    setMobileEnvelopeCollapsed(true);
+                  }
+                }}
                 onInput={() => syncFromEditorDom(true)}
                 onPaste={handleEditorPaste}
                 onKeyDown={handleEditorKeyDown}
@@ -1980,9 +2158,9 @@ export const ComposeView: React.FC<ComposeViewProps> = ({
           )}
           </div>
 
-          {/* Bottom Action & Schedule Bar (always pinned at bottom, clears safe area on mobile) */}
-          <div className="shrink-0 border-t border-light-outline-variant/25 sm:border-light-outline-variant/30 pt-2.5 pb-[calc(env(safe-area-inset-bottom,0px)+8px)] sm:pb-0 flex flex-wrap items-center justify-between gap-2 sm:gap-gutter-md">
-            <div className="hidden sm:flex items-center gap-gutter-sm min-w-0">
+          {/* Bottom Action & Schedule Bar (Desktop >= sm only; mobile uses single top bar) */}
+          <div className="hidden sm:flex shrink-0 border-t border-light-outline-variant/30 pt-2.5 flex-wrap items-center justify-between gap-gutter-md">
+            <div className="flex items-center gap-gutter-sm min-w-0">
               <button
                 type="button"
                 onClick={handleAddAttachmentClick}
@@ -2002,27 +2180,25 @@ export const ComposeView: React.FC<ComposeViewProps> = ({
               )}
             </div>
 
-            <div className="relative flex items-center justify-between sm:justify-end gap-2 sm:gap-gutter-sm w-full sm:w-auto">
-              <div className="flex items-center gap-2 sm:gap-gutter-sm">
+            <div className="relative flex items-center justify-end gap-gutter-sm w-auto">
+              <div className="flex items-center gap-gutter-sm">
                 <button
                   type="button"
                   onClick={handleManualSaveDraft}
-                  className="linen-touch-compact inline-flex items-center justify-center min-h-[42px] sm:min-h-[40px] px-3.5 sm:px-4 py-2 rounded-xl bg-light-surface-container-low text-light-on-surface transition-colors duration-state-change hover:bg-light-surface-container focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-light-primary cursor-pointer whitespace-nowrap shrink-0"
+                  className="linen-touch-compact inline-flex items-center justify-center min-h-[40px] px-4 py-2 rounded-xl bg-light-surface-container-low text-light-on-surface transition-colors duration-state-change hover:bg-light-surface-container focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-light-primary cursor-pointer whitespace-nowrap shrink-0"
                 >
-                  <span className="font-label text-label-md sm:text-label-md sm:hidden">存草稿</span>
-                  <span className="font-label text-label-md hidden sm:inline">存为草稿</span>
+                  <span className="font-label text-label-md">存为草稿</span>
                 </button>
 
                 <button
                   type="button"
                   onClick={() => setScheduleOpen((o) => !o)}
-                  className="linen-touch-compact inline-flex items-center justify-center gap-1 sm:gap-gutter-xs min-h-[42px] sm:min-h-[40px] px-3.5 sm:px-4 py-2 rounded-xl bg-light-surface-container-low text-light-on-surface transition-colors duration-state-change hover:bg-light-surface-container focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-light-primary cursor-pointer whitespace-nowrap shrink-0"
+                  className="linen-touch-compact inline-flex items-center justify-center gap-gutter-xs min-h-[40px] px-4 py-2 rounded-xl bg-light-surface-container-low text-light-on-surface transition-colors duration-state-change hover:bg-light-surface-container focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-light-primary cursor-pointer whitespace-nowrap shrink-0"
                 >
                   <span className="material-symbols-outlined text-title-md" aria-hidden="true">
                     schedule_send
                   </span>
-                  <span className="font-label text-label-md sm:hidden">定时</span>
-                  <span className="font-label text-label-md hidden sm:inline">定时发送</span>
+                  <span className="font-label text-label-md">定时发送</span>
                 </button>
               </div>
 
@@ -2030,7 +2206,7 @@ export const ComposeView: React.FC<ComposeViewProps> = ({
                 type="button"
                 disabled={sendingNow || Boolean(sentBannerInfo?.pendingUndo)}
                 onClick={handleSend}
-                className="linen-touch-compact inline-flex items-center justify-center gap-1.5 sm:gap-gutter-sm min-h-[42px] sm:min-h-[40px] px-4 sm:px-5 py-2 rounded-xl bg-light-primary text-light-on-primary transition-colors duration-state-change hover:bg-light-primary-container focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-light-primary focus-visible:ring-offset-2 cursor-pointer disabled:opacity-60 whitespace-nowrap shrink-0"
+                className="linen-touch-compact inline-flex items-center justify-center gap-gutter-sm min-h-[40px] px-5 py-2 rounded-xl bg-light-primary text-light-on-primary transition-colors duration-state-change hover:bg-light-primary-container focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-light-primary focus-visible:ring-offset-2 cursor-pointer disabled:opacity-60 whitespace-nowrap shrink-0"
               >
                 <span className="material-symbols-outlined text-title-md" aria-hidden="true">
                   send
@@ -2044,32 +2220,13 @@ export const ComposeView: React.FC<ComposeViewProps> = ({
                 </span>
               </button>
 
-              {/* Schedule Popover */}
+              {/* Desktop Schedule Popover */}
               {scheduleOpen && (
                 <div className="absolute right-0 bottom-12 w-64 bg-light-surface-container-lowest rounded-xl p-gutter-sm shadow-[0_16px_40px_-8px_rgba(35,25,20,0.16)] ring-1 ring-light-outline-variant/40 flex flex-col gap-gutter-xs z-30">
                   <span className="px-gutter-sm py-gutter-xs font-label text-label-md text-light-on-surface-variant">
                     选择发送时间
                   </span>
-                  {[
-                    {
-                      label: '1 小时后',
-                      time: new Date(Date.now() + 60 * 60 * 1000).toLocaleTimeString('zh-CN', {
-                        hour: '2-digit',
-                        minute: '2-digit',
-                      }),
-                      getDate: () => new Date(Date.now() + 60 * 60 * 1000),
-                    },
-                    {
-                      label: '明早工作时间',
-                      time: '09:00',
-                      getDate: () => {
-                        const d = new Date();
-                        d.setDate(d.getDate() + 1);
-                        d.setHours(9, 0, 0, 0);
-                        return d;
-                      },
-                    },
-                  ].map((opt) => (
+                  {scheduleOptions.map((opt) => (
                     <button
                       key={opt.label}
                       type="button"

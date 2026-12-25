@@ -72,6 +72,13 @@ interface ParsedSummaryPayload {
   deadline?: string | null;
 }
 
+export interface ReplyAllTargets {
+  to: string[];
+  cc: string[];
+  totalCount: number;
+  isMultiParty: boolean;
+}
+
 function stripReasoningTags(raw: string): string {
   return raw
     .replace(/<think>[\s\S]*?<\/think>/gi, '')
@@ -936,6 +943,118 @@ export class LinenStore {
     }
   }
 
+  private extractEmailsFromHeader(raw: string): string[] {
+    if (raw.trim().length === 0) {
+      return [];
+    }
+    const normalized: string = raw.replace(/[;，；]/g, ',');
+    const parts: string[] = normalized.split(',');
+    const result: string[] = [];
+    for (let i: number = 0; i < parts.length; i++) {
+      let token: string = parts[i].trim();
+      if (token.length === 0) {
+        continue;
+      }
+      const ltIdx: number = token.indexOf('<');
+      const gtIdx: number = token.indexOf('>');
+      if (ltIdx >= 0 && gtIdx > ltIdx) {
+        token = token.substring(ltIdx + 1, gtIdx).trim();
+      }
+      if (token.indexOf('@') > 0 && result.indexOf(token) < 0) {
+        result.push(token);
+      }
+    }
+    return result;
+  }
+
+  private getOwnEmailLowerList(): string[] {
+    const list: string[] = [];
+    for (let i: number = 0; i < this.accounts.length; i++) {
+      const addr: string = this.accounts[i].emailAddress.trim().toLowerCase();
+      if (addr.length > 0 && list.indexOf(addr) < 0) {
+        list.push(addr);
+      }
+    }
+    const primary: string = this.profile.primaryEmail.trim().toLowerCase();
+    if (primary.length > 0 && list.indexOf(primary) < 0) {
+      list.push(primary);
+    }
+    return list;
+  }
+
+  resolveReplyAllTargets(email: EmailItem): ReplyAllTargets {
+    const ownLower: string[] = this.getOwnEmailLowerList();
+    const senderEmails: string[] = this.extractEmailsFromHeader(email.emailAddress);
+    const toHeaderEmails: string[] = this.extractEmailsFromHeader(email.to);
+    const ccHeaderEmails: string[] = this.extractEmailsFromHeader(email.cc);
+
+    const toList: string[] = [];
+    const ccList: string[] = [];
+    const seenLower: string[] = [];
+
+    const isSentFolder: boolean = email.folder === 'sent';
+    if (isSentFolder) {
+      for (let i: number = 0; i < toHeaderEmails.length; i++) {
+        const addr: string = toHeaderEmails[i];
+        const lower: string = addr.toLowerCase();
+        if (ownLower.indexOf(lower) < 0 && seenLower.indexOf(lower) < 0) {
+          seenLower.push(lower);
+          toList.push(addr);
+        }
+      }
+      if (toList.length === 0) {
+        for (let i: number = 0; i < senderEmails.length; i++) {
+          const addr: string = senderEmails[i];
+          const lower: string = addr.toLowerCase();
+          if (seenLower.indexOf(lower) < 0) {
+            seenLower.push(lower);
+            toList.push(addr);
+          }
+        }
+      }
+    } else {
+      for (let i: number = 0; i < senderEmails.length; i++) {
+        const addr: string = senderEmails[i];
+        const lower: string = addr.toLowerCase();
+        if (ownLower.indexOf(lower) < 0 && seenLower.indexOf(lower) < 0) {
+          seenLower.push(lower);
+          toList.push(addr);
+        }
+      }
+      if (toList.length === 0 && senderEmails.length > 0) {
+        const fallback: string = senderEmails[0];
+        seenLower.push(fallback.toLowerCase());
+        toList.push(fallback);
+      }
+    }
+
+    for (let i: number = 0; i < toHeaderEmails.length; i++) {
+      const addr: string = toHeaderEmails[i];
+      const lower: string = addr.toLowerCase();
+      if (ownLower.indexOf(lower) < 0 && seenLower.indexOf(lower) < 0) {
+        seenLower.push(lower);
+        ccList.push(addr);
+      }
+    }
+    for (let i: number = 0; i < ccHeaderEmails.length; i++) {
+      const addr: string = ccHeaderEmails[i];
+      const lower: string = addr.toLowerCase();
+      if (ownLower.indexOf(lower) < 0 && seenLower.indexOf(lower) < 0) {
+        seenLower.push(lower);
+        ccList.push(addr);
+      }
+    }
+
+    const totalCount: number = toList.length + ccList.length;
+    const targets: ReplyAllTargets = {
+      to: toList,
+      cc: ccList,
+      totalCount: totalCount,
+      isMultiParty: totalCount > 1
+    };
+    return targets;
+  }
+
   prepareReply(email: EmailItem, draftBody?: string): void {
     this.composePrefill.reset();
     this.composePrefill.accountId = email.accountId;
@@ -958,6 +1077,67 @@ export class LinenStore {
     const lead: string = draftBody !== undefined && draftBody.trim().length > 0 ? draftBody.trim() : '';
     const quote: string = `\n\n—— 原邮件 ——\n${email.sender} 写道：\n${email.paragraphs.join('\n')}`;
     this.composePrefill.body = lead.length > 0 ? `${lead}${quote}` : quote;
+  }
+
+  prepareReplyAll(email: EmailItem, draftBody?: string): void {
+    this.composePrefill.reset();
+    const targets: ReplyAllTargets = this.resolveReplyAllTargets(email);
+    this.composePrefill.accountId = email.accountId;
+    this.composePrefill.recipients = targets.to.length > 0 ? targets.to.slice(0) : [email.emailAddress];
+    this.composePrefill.cc = targets.cc.join(', ');
+    // Strictly use RFC 5322 Message-ID; never substitute internal SQLite primary key.
+    this.composePrefill.inReplyToId = email.messageId.trim();
+    const refs: string[] = [];
+    for (let i: number = 0; i < email.references.length; i++) {
+      const r: string = email.references[i].trim();
+      if (r.length > 0 && refs.indexOf(r) < 0) {
+        refs.push(r);
+      }
+    }
+    if (this.composePrefill.inReplyToId.length > 0 && refs.indexOf(this.composePrefill.inReplyToId) < 0) {
+      refs.push(this.composePrefill.inReplyToId);
+    }
+    this.composePrefill.references = refs;
+    const subject: string = email.subject;
+    this.composePrefill.subject = subject.indexOf('回复：') === 0 ? subject : `回复：${subject}`;
+    const lead: string = draftBody !== undefined && draftBody.trim().length > 0 ? draftBody.trim() : '';
+    const quote: string = `\n\n—— 原邮件 ——\n${email.sender} 写道：\n${email.paragraphs.join('\n')}`;
+    this.composePrefill.body = lead.length > 0 ? `${lead}${quote}` : quote;
+  }
+
+  async sendQuickReplyNative(
+    email: EmailItem,
+    replyBody: string,
+    replyAll: boolean = false
+  ): Promise<string> {
+    const targets: ReplyAllTargets = this.resolveReplyAllTargets(email);
+    const useReplyAll: boolean = replyAll && targets.isMultiParty;
+    const recipients: string[] = useReplyAll
+      ? (targets.to.length > 0 ? targets.to.slice(0) : [email.emailAddress])
+      : [email.emailAddress];
+    const ccText: string = useReplyAll ? targets.cc.join(', ') : '';
+    const subject: string = email.subject.indexOf('回复：') === 0 ? email.subject : `回复：${email.subject}`;
+    const inReplyTo: string = email.messageId.trim();
+    const refs: string[] = [];
+    for (let i: number = 0; i < email.references.length; i++) {
+      const r: string = email.references[i].trim();
+      if (r.length > 0 && refs.indexOf(r) < 0) {
+        refs.push(r);
+      }
+    }
+    if (inReplyTo.length > 0 && refs.indexOf(inReplyTo) < 0) {
+      refs.push(inReplyTo);
+    }
+    return await this.sendEmailNative(
+      recipients,
+      ccText,
+      subject,
+      replyBody,
+      null,
+      inReplyTo.length > 0 ? inReplyTo : undefined,
+      refs,
+      email.accountId
+    );
   }
 
   prepareForward(email: EmailItem): void {

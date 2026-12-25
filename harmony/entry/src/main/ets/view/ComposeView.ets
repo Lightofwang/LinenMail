@@ -30,6 +30,7 @@ export struct ComposeView {
   @Local undoRemaining: number = 0;
   @Local activeSuggestField: string = '';
   @Local selectedAccountId: string = '';
+  @Local envelopeCollapsed: boolean = false;
 
   @Event onClose: () => void = () => {
   };
@@ -122,6 +123,65 @@ export struct ComposeView {
 
   get canSend(): boolean {
     return this.recipients.length > 0 || this.recipientInput.trim().length > 0;
+  }
+
+  private parseCcTokens(): string[] {
+    if (this.ccText.trim().length === 0) {
+      return [];
+    }
+    const normalized: string = this.ccText.replace(/[;，；]/g, ',');
+    const rawParts: string[] = normalized.split(',');
+    const list: string[] = [];
+    for (let i: number = 0; i < rawParts.length; i++) {
+      const token: string = rawParts[i].trim();
+      if (token.length > 0) {
+        list.push(token);
+      }
+    }
+    return list;
+  }
+
+  resolveShortRecipientLabel(address: string): string {
+    const trimmed: string = address.trim();
+    const lower: string = trimmed.toLowerCase();
+    for (let i: number = 0; i < this.store.contacts.length; i++) {
+      const contact: ContactItem = this.store.contacts[i];
+      if (contact.emailAddress.trim().toLowerCase() === lower && contact.name.trim().length > 0) {
+        return contact.name.trim();
+      }
+    }
+    const atIdx: number = trimmed.indexOf('@');
+    return atIdx > 0 ? trimmed.substring(0, atIdx) : trimmed;
+  }
+
+  get totalRecipientCount(): number {
+    return this.recipients.length + this.parseCcTokens().length;
+  }
+
+  get canCollapseEnvelope(): boolean {
+    return this.totalRecipientCount >= 3;
+  }
+
+  get isEnvelopeCollapsed(): boolean {
+    return this.envelopeCollapsed && this.canCollapseEnvelope;
+  }
+
+  get collapsedRecipientSummary(): string {
+    const parts: string[] = [];
+    if (this.recipients.length > 0) {
+      const names: string[] = [];
+      const limit: number = this.recipients.length > 2 ? 2 : this.recipients.length;
+      for (let i: number = 0; i < limit; i++) {
+        names.push(this.resolveShortRecipientLabel(this.recipients[i]));
+      }
+      const preview: string = names.join('、');
+      parts.push(this.recipients.length > 2 ? `${preview} 等 ${this.recipients.length} 人` : preview);
+    }
+    const ccCount: number = this.parseCcTokens().length;
+    if (ccCount > 0) {
+      parts.push(`抄送 ${ccCount} 人`);
+    }
+    return parts.length > 0 ? parts.join(' · ') : '未填写收件人';
   }
 
   hasRecipientEmail(email: string): boolean {
@@ -519,103 +579,151 @@ export struct ComposeView {
   @Builder
   recipientBlock() {
     Column({ space: 8 }) {
-      Row({ space: 6 }) {
-        Text('收件人')
-          .fontSize(12)
-          .fontColor(LinenColors.outline)
-          .width(38)
-        Flex({ wrap: FlexWrap.Wrap, alignItems: ItemAlign.Center }) {
-          ForEach(this.recipients, (address: string) => {
-            Row({ space: 4 }) {
-              Text(address)
-                .fontSize(11.5)
-                .fontColor(LinenColors.primary)
-                .maxLines(1)
-              LinenIcon({ iconName: 'close', iconSize: 11, iconColor: LinenColors.primary })
-            }
-            .padding({ left: 8, right: 6, top: 4, bottom: 4 })
-            .borderRadius(LinenRadii.chip)
-            .backgroundColor(LinenColors.surfaceContainer)
-            .margin({ right: 5, bottom: 4 })
-            .onClick(() => this.removeRecipient(address))
-          }, (address: string): string => address)
-
-          TextInput({ text: this.recipientInput, placeholder: this.recipients.length > 0 ? '添加收件人' : '输入姓名、拼音首字母或邮箱' })
-            .fontSize(13)
-            .fontColor(LinenColors.onSurface)
-            .placeholderColor(LinenColors.outline)
-            .backgroundColor(Color.Transparent)
-            .padding(0)
-            .height(28)
-            .flexGrow(1)
-            .constraintSize({ minWidth: 110 })
-            .onFocus(() => {
-              this.activeSuggestField = 'to';
-            })
-            .onClick(() => {
-              this.activeSuggestField = 'to';
-            })
-            .onChange((value: string) => {
-              if (this.recipientInput !== value) {
-                this.cancelUndoOnEdit();
-              }
-              this.activeSuggestField = 'to';
-              if (value.length > 0) {
-                const lastChar: string = value.charAt(value.length - 1);
-                if (lastChar === ',' || lastChar === ';' || lastChar === '，' || lastChar === '；') {
-                  const candidate: string = value.substring(0, value.length - 1).trim();
-                  if (candidate.length > 0 && candidate.indexOf('@') > 0) {
-                    this.addRecipientAddress(candidate);
-                    this.recipientInput = '';
-                    return;
-                  }
-                }
-              }
-              this.recipientInput = value;
-            })
-            .onSubmit((_enterKey: EnterKeyType) => {
-              this.addRecipient();
-              this.activeSuggestField = '';
-            })
-        }
-        .layoutWeight(1)
-      }
-      .width('100%')
-      .alignItems(VerticalAlign.Top)
-
-      if (this.showCc) {
+      if (this.isEnvelopeCollapsed) {
         Row({ space: 6 }) {
-          Text('抄送')
+          Text('收件人')
             .fontSize(12)
             .fontColor(LinenColors.outline)
             .width(38)
-          TextInput({ text: this.ccText, placeholder: '抄送邮箱或搜索联系人' })
+          Text(this.collapsedRecipientSummary)
             .fontSize(13)
             .fontColor(LinenColors.onSurface)
-            .placeholderColor(LinenColors.outline)
-            .backgroundColor(Color.Transparent)
-            .padding(0)
-            .height(28)
+            .maxLines(1)
+            .textOverflow({ overflow: TextOverflow.Ellipsis })
             .layoutWeight(1)
-            .onFocus(() => {
-              this.activeSuggestField = 'cc';
-            })
-            .onClick(() => {
-              this.activeSuggestField = 'cc';
-            })
-            .onChange((value: string) => {
-              if (this.ccText !== value) {
-                this.cancelUndoOnEdit();
-              }
-              this.ccText = value;
-              this.activeSuggestField = 'cc';
-            })
+          Row({ space: 2 }) {
+            Text('展开')
+              .fontSize(11.5)
+              .fontWeight(FontWeight.Medium)
+              .fontColor(LinenColors.primary)
+            LinenIcon({ iconName: 'chevronDown', iconSize: 13, iconColor: LinenColors.primary })
+          }
+          .padding({ left: 6, right: 2, top: 4, bottom: 4 })
         }
         .width('100%')
-      }
+        .height(36)
+        .alignItems(VerticalAlign.Center)
+        .onClick(() => {
+          this.envelopeCollapsed = false;
+        })
+      } else {
+        Row({ space: 6 }) {
+          Text('收件人')
+            .fontSize(12)
+            .fontColor(LinenColors.outline)
+            .width(38)
+            .padding({ top: 6 })
+          Flex({ wrap: FlexWrap.Wrap, alignItems: ItemAlign.Center }) {
+            ForEach(this.recipients, (address: string) => {
+              Row({ space: 4 }) {
+                Text(this.resolveShortRecipientLabel(address))
+                  .fontSize(12)
+                  .fontColor(LinenColors.onSurface)
+                  .maxLines(1)
+                  .textOverflow({ overflow: TextOverflow.Ellipsis })
+                  .constraintSize({ maxWidth: 128 })
+                LinenIcon({ iconName: 'close', iconSize: 11, iconColor: LinenColors.onSurfaceVariant })
+              }
+              .padding({ left: 8, right: 6, top: 4, bottom: 4 })
+              .borderRadius(LinenRadii.chip)
+              .backgroundColor(LinenColors.surfaceLow)
+              .border({ width: 0.5, color: LinenColors.outlineVariant })
+              .margin({ right: 5, bottom: 4 })
+              .onClick(() => this.removeRecipient(address))
+            }, (address: string): string => address)
 
-      if (this.activeSuggestField.length > 0 && this.currentSuggestions.length > 0) {
-        this.contactSuggestionCard()
+            TextInput({ text: this.recipientInput, placeholder: this.recipients.length > 0 ? '添加收件人' : '输入姓名、拼音首字母或邮箱' })
+              .fontSize(13)
+              .fontColor(LinenColors.onSurface)
+              .placeholderColor(LinenColors.outline)
+              .backgroundColor(Color.Transparent)
+              .padding(0)
+              .height(28)
+              .flexGrow(1)
+              .constraintSize({ minWidth: 110 })
+              .onFocus(() => {
+                this.activeSuggestField = 'to';
+              })
+              .onClick(() => {
+                this.activeSuggestField = 'to';
+              })
+              .onChange((value: string) => {
+                if (this.recipientInput !== value) {
+                  this.cancelUndoOnEdit();
+                }
+                this.activeSuggestField = 'to';
+                if (value.length > 0) {
+                  const lastChar: string = value.charAt(value.length - 1);
+                  if (lastChar === ',' || lastChar === ';' || lastChar === '，' || lastChar === '；') {
+                    const candidate: string = value.substring(0, value.length - 1).trim();
+                    if (candidate.length > 0 && candidate.indexOf('@') > 0) {
+                      this.addRecipientAddress(candidate);
+                      this.recipientInput = '';
+                      return;
+                    }
+                  }
+                }
+                this.recipientInput = value;
+              })
+              .onSubmit((_enterKey: EnterKeyType) => {
+                this.addRecipient();
+                this.activeSuggestField = '';
+              })
+          }
+          .layoutWeight(1)
+
+          if (this.canCollapseEnvelope) {
+            Stack() {
+              LinenIcon({ iconName: 'chevronUp', iconSize: 15, iconColor: LinenColors.onSurfaceVariant })
+            }
+            .width(26)
+            .height(26)
+            .borderRadius(LinenRadii.chip)
+            .onClick(() => {
+              this.activeSuggestField = '';
+              this.envelopeCollapsed = true;
+            })
+          }
+        }
+        .width('100%')
+        .alignItems(VerticalAlign.Top)
+
+        if (this.showCc) {
+          Row({ space: 6 }) {
+            Text('抄送')
+              .fontSize(12)
+              .fontColor(LinenColors.outline)
+              .width(38)
+              .padding({ top: 6 })
+            TextInput({ text: this.ccText, placeholder: '抄送邮箱或搜索联系人' })
+              .fontSize(13)
+              .fontColor(LinenColors.onSurface)
+              .placeholderColor(LinenColors.outline)
+              .backgroundColor(Color.Transparent)
+              .padding(0)
+              .height(28)
+              .layoutWeight(1)
+              .onFocus(() => {
+                this.activeSuggestField = 'cc';
+              })
+              .onClick(() => {
+                this.activeSuggestField = 'cc';
+              })
+              .onChange((value: string) => {
+                if (this.ccText !== value) {
+                  this.cancelUndoOnEdit();
+                }
+                this.ccText = value;
+                this.activeSuggestField = 'cc';
+              })
+          }
+          .width('100%')
+          .alignItems(VerticalAlign.Top)
+        }
+
+        if (this.activeSuggestField.length > 0 && this.currentSuggestions.length > 0) {
+          this.contactSuggestionCard()
+        }
       }
 
       Row({ space: 6 }) {
@@ -634,6 +742,9 @@ export struct ComposeView {
           .layoutWeight(1)
           .onFocus(() => {
             this.activeSuggestField = '';
+            if (this.canCollapseEnvelope) {
+              this.envelopeCollapsed = true;
+            }
           })
           .onChange((value: string) => {
             if (this.subjectText !== value) {
@@ -644,7 +755,7 @@ export struct ComposeView {
       }
       .width('100%')
 
-      if (!this.showCc) {
+      if (!this.showCc && !this.isEnvelopeCollapsed) {
         Row({ space: 4 }) {
           LinenIcon({ iconName: 'plus', iconSize: 12, iconColor: LinenColors.onSurfaceVariant })
           Text('添加抄送')
@@ -710,6 +821,9 @@ export struct ComposeView {
             .layoutWeight(1)
             .onFocus(() => {
               this.activeSuggestField = '';
+              if (this.canCollapseEnvelope) {
+                this.envelopeCollapsed = true;
+              }
             })
             .onChange((value: string) => {
               if (this.bodyText !== value) {

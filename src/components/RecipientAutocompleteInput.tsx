@@ -172,6 +172,16 @@ export const RecipientAutocompleteInput: React.FC<RecipientAutocompleteInputProp
     return email;
   };
 
+  const formatCompactChipLabel = (email: string) => {
+    const trimmed = email.trim();
+    const name = contactNameByEmail.get(trimmed.toLowerCase());
+    if (name) {
+      return name;
+    }
+    const atIdx = trimmed.indexOf('@');
+    return atIdx > 0 ? trimmed.slice(0, atIdx) : trimmed;
+  };
+
   return (
     <div ref={containerRef} className={`${fullWidthDropdown ? 'sm:relative' : 'relative'} flex-1 min-w-0`}>
       <div
@@ -182,10 +192,11 @@ export const RecipientAutocompleteInput: React.FC<RecipientAutocompleteInputProp
           <span
             key={email}
             title={email}
-            className="inline-flex items-center gap-1 pl-2.5 pr-1 py-0.5 rounded-lg bg-light-surface-container sm:bg-light-surface-container-low text-light-on-surface border border-light-outline-variant/35 sm:border-light-outline-variant/40 max-w-full"
+            className="inline-flex items-center gap-1 pl-2 sm:pl-2.5 pr-1 py-0.5 rounded-lg bg-light-surface-container-low text-light-on-surface border border-light-outline-variant/35 sm:border-light-outline-variant/40 max-w-full"
           >
-            <span className="font-label text-[12.5px] sm:text-label-md truncate max-w-[160px] sm:max-w-[260px]">
-              {formatChipLabel(email)}
+            <span className="font-label text-[12.5px] sm:text-label-md truncate max-w-[132px] sm:max-w-[260px]">
+              <span className="sm:hidden">{formatCompactChipLabel(email)}</span>
+              <span className="hidden sm:inline">{formatChipLabel(email)}</span>
             </span>
             <button
               type="button"
@@ -194,7 +205,7 @@ export const RecipientAutocompleteInput: React.FC<RecipientAutocompleteInputProp
                 ev.stopPropagation();
                 onChange(values.filter((item) => item !== email));
               }}
-              className="linen-touch-compact inline-flex items-center justify-center w-5 h-5 rounded-full sm:rounded-md hover:bg-light-surface-container-lowest transition-colors duration-state-change cursor-pointer shrink-0"
+              className="linen-touch-compact inline-flex items-center justify-center w-5 h-5 rounded-md hover:bg-light-surface-container-lowest transition-colors duration-state-change cursor-pointer shrink-0"
             >
               <span className="material-symbols-outlined text-body-sm" aria-hidden="true">
                 close

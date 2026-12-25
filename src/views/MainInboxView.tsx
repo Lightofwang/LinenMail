@@ -140,7 +140,12 @@ interface MainInboxViewProps {
     subject: string,
     body: string,
     accountId?: string | null,
-    threadHeaders?: { inReplyTo?: string | null; references?: string[] }
+    threadHeaders?: {
+      inReplyTo?: string | null;
+      references?: string[];
+      recipients?: string[];
+      cc?: string;
+    }
   ) => void;
   onReplyEmail?: (prefill: ComposePrefill) => void;
   onForwardEmail: (prefill: ComposePrefill) => void;
@@ -317,6 +322,7 @@ export const MainInboxView: React.FC<MainInboxViewProps> = ({
   const [currentFilter, setCurrentFilter] = useState<InboxFilter>('all');
   const [quickReply, setQuickReply] = useState('');
   const [mobileQuickReplyOpen, setMobileQuickReplyOpen] = useState(false);
+  const [quickReplyMode, setQuickReplyMode] = useState<'reply' | 'reply-all'>('reply');
   const [replyRecipientVisible, setReplyRecipientVisible] = useState(true);
   const [replyToast, setReplyToast] = useState<string | null>(null);
   const [readerNotice, setReaderNotice] = useState<string | null>(null);
@@ -667,6 +673,7 @@ export const MainInboxView: React.FC<MainInboxViewProps> = ({
     setTranslationError(null);
     setTranslating(false);
     setQuickReply('');
+    setQuickReplyMode('reply');
     if (activeMail && pendingQuickReplyMailIdRef.current === activeMail.id) {
       pendingQuickReplyMailIdRef.current = null;
       setMobileQuickReplyOpen(true);
@@ -1376,6 +1383,38 @@ export const MainInboxView: React.FC<MainInboxViewProps> = ({
     return targets.recipients[0] || quickReplySourceMail.email;
   }, [quickReplySourceMail, ownEmailsLower, isMailInSentFolder]);
 
+  const activeMailReplyAllTargets = useMemo(() => {
+    if (!quickReplySourceMail) {
+      return {
+        recipients: [] as string[],
+        cc: '',
+        ccList: [] as string[],
+        totalCount: 0,
+        isMulti: false,
+      };
+    }
+    const targets = buildReplyTargets(
+      quickReplySourceMail,
+      ownEmailsLower,
+      'reply-all',
+      isMailInSentFolder(quickReplySourceMail)
+    );
+    const ccList = targets.cc
+      ? targets.cc
+          .split(/[,;]+/)
+          .map((item) => item.trim())
+          .filter(Boolean)
+      : [];
+    const totalCount = targets.recipients.length + ccList.length;
+    return {
+      recipients: targets.recipients,
+      cc: targets.cc,
+      ccList,
+      totalCount,
+      isMulti: totalCount > 1,
+    };
+  }, [quickReplySourceMail, ownEmailsLower, isMailInSentFolder]);
+
   const activeMailCanReplyAll = useMemo(
     () => (quickReplySourceMail ? canReplyAllForMail(quickReplySourceMail) : false),
     [quickReplySourceMail, canReplyAllForMail]
@@ -1384,7 +1423,10 @@ export const MainInboxView: React.FC<MainInboxViewProps> = ({
   const handleSendReply = () => {
     const sourceMail = quickReplySourceMail;
     if (!sourceMail || !quickReply.trim() || !replyRecipientVisible) return;
-    const targetEmail = activeMailReplyTarget || sourceMail.email;
+    const isReplyAllActive = quickReplyMode === 'reply-all' && activeMailReplyAllTargets.isMulti;
+    const targetEmail = isReplyAllActive
+      ? activeMailReplyAllTargets.recipients[0] || activeMailReplyTarget || sourceMail.email
+      : activeMailReplyTarget || sourceMail.email;
     if (!targetEmail) return;
     const cleanSubject = cleanMailText(sourceMail.subject);
     const replySubject = REPLY_SUBJECT_RE.test(cleanSubject)
@@ -1396,14 +1438,23 @@ export const MainInboxView: React.FC<MainInboxViewProps> = ({
       replySubject,
       quickReply.trim(),
       sourceMail.accountId,
-      threadHeaders
+      isReplyAllActive
+        ? {
+            ...threadHeaders,
+            recipients:
+              activeMailReplyAllTargets.recipients.length > 0
+                ? activeMailReplyAllTargets.recipients
+                : [targetEmail],
+            cc: activeMailReplyAllTargets.cc,
+          }
+        : threadHeaders
     );
     setQuickReply('');
     if (quickReplyRef.current) {
       quickReplyRef.current.style.height = 'auto';
       quickReplyRef.current.style.overflowY = 'hidden';
     }
-    setReplyToast('已发送回复');
+    setReplyToast(isReplyAllActive ? '已回复全部' : '已发送回复');
     if (replyToastTimerRef.current !== null) {
       window.clearTimeout(replyToastTimerRef.current);
     }
@@ -2890,12 +2941,21 @@ export const MainInboxView: React.FC<MainInboxViewProps> = ({
               <div className="flex items-center gap-0.5 shrink-0">
                 <button
                   type="button"
-                  onClick={() => handleReplyMail(activeMail, 'reply', quickReply)}
-                  aria-label="回复邮件"
-                  className="inline-flex items-center justify-center w-11 h-11 rounded-full text-light-primary active:bg-light-surface-container-low cursor-pointer"
+                  onClick={() => handleToggleSummary()}
+                  disabled={summaryLoading}
+                  aria-label={showSummary ? '收起 AI 摘要' : 'AI 摘要'}
+                  title="AI 摘要"
+                  className={`inline-flex items-center justify-center w-10 h-10 rounded-lg transition-colors active:bg-light-surface-container-low cursor-pointer disabled:opacity-60 ${
+                    showSummary || summaryLoading
+                      ? 'bg-light-surface-container-low text-light-primary'
+                      : 'text-light-on-surface-variant'
+                  }`}
                 >
-                  <span className="material-symbols-outlined text-title-lg" aria-hidden="true">
-                    reply
+                  <span
+                    className={`material-symbols-outlined text-title-lg ${summaryLoading ? 'animate-spin' : ''}`}
+                    aria-hidden="true"
+                  >
+                    {summaryLoading ? 'progress_activity' : 'auto_awesome'}
                   </span>
                 </button>
 
@@ -2903,7 +2963,7 @@ export const MainInboxView: React.FC<MainInboxViewProps> = ({
                   type="button"
                   onClick={() => onToggleStar(activeMail.id)}
                   aria-label="标星"
-                  className={`inline-flex items-center justify-center w-11 h-11 rounded-full active:bg-light-surface-container-low cursor-pointer ${
+                  className={`inline-flex items-center justify-center w-10 h-10 rounded-lg active:bg-light-surface-container-low cursor-pointer ${
                     activeMail.starred ? 'text-light-primary' : 'text-light-on-surface-variant'
                   }`}
                 >
@@ -2924,7 +2984,7 @@ export const MainInboxView: React.FC<MainInboxViewProps> = ({
                     onCloseMobileDetail?.();
                   }}
                   aria-label={isEmailInTrash(activeMail, imapFolders) ? '彻底删除邮件' : '移入已删除'}
-                  className="inline-flex items-center justify-center w-11 h-11 rounded-full text-light-on-surface-variant active:bg-light-error-container active:text-light-on-error-container cursor-pointer"
+                  className="inline-flex items-center justify-center w-10 h-10 rounded-lg text-light-on-surface-variant active:bg-light-error-container active:text-light-on-error-container cursor-pointer"
                 >
                   <span className="material-symbols-outlined text-title-lg" aria-hidden="true">
                     {isEmailInTrash(activeMail, imapFolders) ? 'delete_forever' : 'delete_outline'}
@@ -2935,7 +2995,7 @@ export const MainInboxView: React.FC<MainInboxViewProps> = ({
                   type="button"
                   onClick={() => openMobileSheet(activeMail.id)}
                   aria-label="更多邮件操作"
-                  className="inline-flex items-center justify-center w-11 h-11 rounded-full text-light-on-surface-variant active:bg-light-surface-container-low cursor-pointer"
+                  className="inline-flex items-center justify-center w-10 h-10 rounded-lg text-light-on-surface-variant active:bg-light-surface-container-low cursor-pointer"
                 >
                   <span className="material-symbols-outlined text-title-lg" aria-hidden="true">
                     more_vert
@@ -3869,7 +3929,7 @@ export const MainInboxView: React.FC<MainInboxViewProps> = ({
                             const msg = await onDownloadAttachment(activeMail, att);
                             showNotice(msg);
                           }}
-                          className="linen-touch-compact inline-flex items-center gap-2 px-3 py-1.5 rounded-lg bg-light-surface-container-low/85 hover:bg-light-surface-container border border-light-outline-variant/25 transition-colors duration-state-change text-light-on-surface cursor-pointer text-left max-w-full"
+                          className="linen-touch-compact inline-flex items-center gap-2 px-3 py-1.5 rounded-xl bg-light-surface-container-low/85 hover:bg-light-surface-container border border-light-outline-variant/25 transition-colors duration-state-change text-light-on-surface cursor-pointer text-left max-w-full"
                         >
                           <span
                             className="material-symbols-outlined text-[17px] text-light-primary shrink-0"
@@ -3923,7 +3983,7 @@ export const MainInboxView: React.FC<MainInboxViewProps> = ({
               <div className="w-full max-w-[840px] mx-auto pointer-events-auto rounded-[18px] bg-white/90 backdrop-blur-xl border border-light-outline-variant/45 shadow-[0_8px_24px_rgba(45,34,29,0.08)] p-2 md:p-0 md:rounded-none md:bg-transparent md:backdrop-blur-none md:border-0 md:shadow-none">
                 {/* Mobile Collapsed Action Strip (< md when !mobileQuickReplyOpen) */}
                 {!mobileQuickReplyOpen && (
-                  <div className="flex md:hidden items-center gap-1.5 min-h-[40px]">
+                  <div className="flex md:hidden items-center gap-1 min-h-[40px]">
                     <button
                       type="button"
                       onClick={() => focusQuickReplyInput(true)}
@@ -3938,11 +3998,31 @@ export const MainInboxView: React.FC<MainInboxViewProps> = ({
                           : `快速回复 ${(quickReplySourceMail || activeMail).sender.replace('我 → ', '')}…`}
                       </span>
                     </button>
+                    {activeMailReplyAllTargets.isMulti && (
+                      <button
+                        type="button"
+                        onClick={() =>
+                          handleReplyMail(quickReplySourceMail || activeMail, 'reply-all', quickReply)
+                        }
+                        aria-label={`回复全部 (${activeMailReplyAllTargets.totalCount}人)`}
+                        title="回复全部"
+                        className="linen-touch-compact inline-flex items-center justify-center w-10 h-10 rounded-lg bg-light-surface-container-low/90 text-light-primary active:bg-light-surface-container shrink-0 cursor-pointer"
+                      >
+                        <span className="material-symbols-outlined text-[21px]" aria-hidden="true">
+                          reply_all
+                        </span>
+                      </button>
+                    )}
                     <button
                       type="button"
                       onClick={() => handleReplyMail(quickReplySourceMail || activeMail, 'reply', quickReply)}
                       aria-label="在完整信纸中回复"
-                      className="linen-touch-compact inline-flex items-center justify-center w-10 h-10 rounded-lg text-light-primary active:bg-light-surface-container-low shrink-0 cursor-pointer"
+                      title="回复"
+                      className={`linen-touch-compact inline-flex items-center justify-center w-10 h-10 rounded-lg active:bg-light-surface-container-low shrink-0 cursor-pointer ${
+                        activeMailReplyAllTargets.isMulti
+                          ? 'text-light-on-surface-variant'
+                          : 'text-light-primary'
+                      }`}
                     >
                       <span className="material-symbols-outlined text-[21px]" aria-hidden="true">
                         reply
@@ -3952,6 +4032,7 @@ export const MainInboxView: React.FC<MainInboxViewProps> = ({
                       type="button"
                       onClick={() => handleForwardMail(quickReplySourceMail || activeMail)}
                       aria-label="转发邮件"
+                      title="转发"
                       className="linen-touch-compact inline-flex items-center justify-center w-10 h-10 rounded-lg text-light-on-surface-variant active:bg-light-surface-container-low shrink-0 cursor-pointer"
                     >
                       <span className="material-symbols-outlined text-[21px]" aria-hidden="true">
@@ -3967,16 +4048,58 @@ export const MainInboxView: React.FC<MainInboxViewProps> = ({
                     mobileQuickReplyOpen ? 'flex' : 'hidden md:flex'
                   } bg-light-surface-container-low/80 border border-light-outline-variant/25 focus-within:border-light-primary/40 rounded-xl px-3 py-2.5 md:p-gutter-md flex-col gap-2 md:gap-gutter-sm transition-colors`}
                 >
+                  {/* Mobile Reply / Reply-All Mode Switcher (< md, multi-recipient only) */}
+                  {activeMailReplyAllTargets.isMulti && (
+                    <div className="flex md:hidden items-center gap-1.5">
+                      <button
+                        type="button"
+                        onClick={() => setQuickReplyMode('reply')}
+                        className={`linen-touch-compact h-7 px-2.5 rounded-lg font-label text-[12px] transition-colors cursor-pointer whitespace-nowrap ${
+                          quickReplyMode === 'reply'
+                            ? 'bg-light-surface-container-lowest text-light-primary font-semibold border border-light-primary/30 shadow-[0_1px_2px_rgba(45,34,29,0.06)]'
+                            : 'text-light-on-surface-variant hover:bg-light-surface-container'
+                        }`}
+                      >
+                        仅回复发件人
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setQuickReplyMode('reply-all')}
+                        className={`linen-touch-compact h-7 px-2.5 rounded-lg font-label text-[12px] transition-colors cursor-pointer whitespace-nowrap ${
+                          quickReplyMode === 'reply-all'
+                            ? 'bg-light-surface-container-lowest text-light-primary font-semibold border border-light-primary/30 shadow-[0_1px_2px_rgba(45,34,29,0.06)]'
+                            : 'text-light-on-surface-variant hover:bg-light-surface-container'
+                        }`}
+                      >
+                        回复全部 ({activeMailReplyAllTargets.totalCount}人)
+                      </button>
+                    </div>
+                  )}
+
                   <div className="flex items-center justify-between gap-2 min-h-[26px] max-h-[32px]">
                     <div className="flex items-center gap-1.5 md:gap-gutter-sm min-w-0 flex-1">
                       <span className="font-label text-label-sm md:text-label-md text-light-on-surface-variant shrink-0">
-                        回复
+                        <span className="md:hidden">
+                          {quickReplyMode === 'reply-all' && activeMailReplyAllTargets.isMulti
+                            ? '全员'
+                            : '回复'}
+                        </span>
+                        <span className="hidden md:inline">回复</span>
                       </span>
                       {activeMailReplyTarget ? (
                         replyRecipientVisible ? (
                           <span className="inline-flex items-center gap-1 pl-2 pr-1 h-[26px] rounded-lg bg-light-surface-container-lowest border border-light-outline-variant/40 text-light-on-surface max-w-full min-w-0">
                             <span className="font-label text-label-sm truncate">
-                              {activeMailReplyTarget}
+                              <span className="md:hidden">
+                                {quickReplyMode === 'reply-all' && activeMailReplyAllTargets.isMulti
+                                  ? `${activeMailReplyAllTargets.recipients.join(', ')}${
+                                      activeMailReplyAllTargets.ccList.length > 0
+                                        ? ` · 抄送 ${activeMailReplyAllTargets.ccList.length} 人`
+                                        : ''
+                                    }`
+                                  : activeMailReplyTarget}
+                              </span>
+                              <span className="hidden md:inline">{activeMailReplyTarget}</span>
                             </span>
                             <button
                               type="button"
@@ -4016,7 +4139,15 @@ export const MainInboxView: React.FC<MainInboxViewProps> = ({
                         type="button"
                         aria-label="展开全屏写信页"
                         title="展开全屏写信页"
-                        onClick={() => handleReplyMail(quickReplySourceMail || activeMail, 'reply', quickReply)}
+                        onClick={() =>
+                          handleReplyMail(
+                            quickReplySourceMail || activeMail,
+                            quickReplyMode === 'reply-all' && activeMailReplyAllTargets.isMulti
+                              ? 'reply-all'
+                              : 'reply',
+                            quickReply
+                          )
+                        }
                         className="linen-touch-compact inline-flex md:hidden items-center justify-center w-7 h-7 rounded-lg text-light-on-surface-variant active:bg-light-surface-container cursor-pointer"
                       >
                         <span className="material-symbols-outlined text-[18px]" aria-hidden="true">
@@ -4078,7 +4209,12 @@ export const MainInboxView: React.FC<MainInboxViewProps> = ({
                       onClick={handleSendReply}
                       className="linen-touch-compact inline-flex items-center justify-center h-9 md:h-9 px-4 md:px-5 rounded-xl bg-light-primary text-light-on-primary transition-colors duration-state-change ease-state-change hover:bg-light-primary-container focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-light-primary focus-visible:ring-offset-2 disabled:opacity-50 cursor-pointer whitespace-nowrap"
                     >
-                      <span className="font-label text-label-md">发送回复</span>
+                      <span className="font-label text-label-md md:hidden">
+                        {quickReplyMode === 'reply-all' && activeMailReplyAllTargets.isMulti
+                          ? '回复全部'
+                          : '发送回复'}
+                      </span>
+                      <span className="font-label text-label-md hidden md:inline">发送回复</span>
                     </button>
                   </div>
                 </div>
