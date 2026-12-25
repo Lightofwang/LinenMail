@@ -153,6 +153,8 @@ export struct LinenIcon {
       this.iconImage($r('app.media.ic_upload'))
     } else if (this.iconName === 'cloud') {
       this.iconImage($r('app.media.ic_cloud'))
+    } else if (this.iconName === 'arrowUp') {
+      this.iconImage($r('app.media.ic_arrow_up'))
     } else {
       this.iconImage($r('app.media.ic_info'))
     }

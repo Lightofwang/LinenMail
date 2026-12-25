@@ -3178,6 +3178,103 @@ impl Database {
         Ok(())
     }
 
+    pub fn get_email_hydration_state(
+        &self,
+        email_id: &str,
+    ) -> Result<Option<(Option<String>, bool)>, String> {
+        let res = self
+            .conn
+            .query_row(
+                "SELECT body_html, COALESCE(paragraphs_json, '[]') FROM emails WHERE id = ?1",
+                params![email_id],
+                |row| {
+                    let body_html: Option<String> = row.get(0)?;
+                    let paragraphs_json: String = row.get(1)?;
+                    Ok((body_html, paragraphs_json))
+                },
+            )
+            .optional()
+            .map_err(|e| format!("查询邮件水合状态失败: {}", e))?;
+
+        Ok(res.map(|(body_html, paragraphs_json)| {
+            let trimmed_paras = paragraphs_json.trim();
+            let has_paras = !trimmed_paras.is_empty() && trimmed_paras != "[]";
+            let is_hydrated = match body_html.as_deref() {
+                Some(h) if !h.is_empty() => true,
+                Some(_) => has_paras,
+                None => false,
+            };
+            (body_html, !is_hydrated)
+        }))
+    }
+
+    pub fn hydrate_email_content(
+        &self,
+        email_id: &str,
+        preview: &str,
+        paragraphs: &[String],
+        body_html: &str,
+        signoff: &str,
+        attachments: &[EmailAttachment],
+    ) -> Result<(), String> {
+        let paragraphs_json =
+            serde_json::to_string(paragraphs).unwrap_or_else(|_| "[]".into());
+        let tx = self
+            .conn
+            .unchecked_transaction()
+            .map_err(|e| format!("开启邮件水合事务失败: {}", e))?;
+
+        tx.execute(
+            "UPDATE emails
+             SET preview = ?1, paragraphs_json = ?2, body_html = ?3, signoff = ?4
+             WHERE id = ?5",
+            params![preview, paragraphs_json, body_html, signoff, email_id],
+        )
+        .map_err(|e| format!("更新邮件正文水合内容失败: {}", e))?;
+
+        let existing_att_count: i64 = tx
+            .query_row(
+                "SELECT COUNT(*) FROM attachments WHERE email_id = ?1",
+                params![email_id],
+                |row| row.get(0),
+            )
+            .unwrap_or(0);
+
+        if existing_att_count == 0 && !attachments.is_empty() {
+            for (idx, att) in attachments.iter().enumerate() {
+                let att_id = if att.id.is_empty() {
+                    format!("att-{}", Uuid::new_v4())
+                } else {
+                    att.id.clone()
+                };
+                tx.execute(
+                    "INSERT OR REPLACE INTO attachments
+                     (id, email_id, name, mime_type, size_bytes, size_label, cache_rel_path, part_index)
+                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
+                    params![
+                        att_id,
+                        email_id,
+                        sanitize_filename(&att.name),
+                        if att.mime_type.is_empty() {
+                            "application/octet-stream"
+                        } else {
+                            &att.mime_type
+                        },
+                        att.size_bytes,
+                        att.size,
+                        att.local_path,
+                        idx as i64
+                    ],
+                )
+                .map_err(|e| format!("水合写入附件元数据失败: {}", e))?;
+            }
+        }
+
+        tx.commit()
+            .map_err(|e| format!("提交邮件水合事务失败: {}", e))?;
+        Ok(())
+    }
+
     pub fn replace_account_imap_folders(
         &self,
         account_id: &str,

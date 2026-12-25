@@ -388,6 +388,7 @@ export interface SyncSummary {
 export interface LoadOlderResult {
   fetchedCount: number;
   hasMore: boolean;
+  remainingCount?: number | null;
   errors: string[];
 }
 

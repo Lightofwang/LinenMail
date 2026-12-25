@@ -188,7 +188,17 @@ export default function App() {
   const [portableMode, setPortableMode] = useState<boolean>(false);
   const [syncing, setSyncing] = useState<boolean>(false);
   const [loadingOlder, setLoadingOlder] = useState<boolean>(false);
+  const [loadingAllOlder, setLoadingAllOlder] = useState<boolean>(false);
+  const [loadAllProgress, setLoadAllProgress] = useState<{
+    fetched: number;
+    remaining: number | null;
+    folderKey: string;
+  } | null>(null);
   const [hasMoreOlderByFolder, setHasMoreOlderByFolder] = useState<Record<string, boolean>>({});
+  const [remainingOlderByFolder, setRemainingOlderByFolder] = useState<
+    Record<string, number | null>
+  >({});
+  const cancelLoadAllRef = useRef<boolean>(false);
   const [lastSyncText, setLastSyncText] = useState<string>('刚刚');
   const [syncNotice, setSyncNotice] = useState<string | null>(null);
 
@@ -943,8 +953,19 @@ export default function App() {
     return [];
   }, [activeFolder, scopedImapFolders]);
 
+  // Auto-stop any active Load-All loop whenever the user switches folder/account or unmounts
+  useEffect(() => {
+    return () => {
+      cancelLoadAllRef.current = true;
+    };
+  }, [activeFolder, selectedAccountId]);
+
+  const handleStopLoadAllOlder = useCallback(() => {
+    cancelLoadAllRef.current = true;
+  }, []);
+
   const handleLoadOlderEmails = useCallback(async () => {
-    if (loadingOlder || syncing || syncingFolder) return;
+    if (loadingOlder || loadingAllOlder || syncing || syncingFolder) return;
     const targetFolder = activeFolder;
     const cacheKey = `${selectedAccountId}:${targetFolder}`;
     const localFolderCount = scopedEmails.filter((e) =>
@@ -953,10 +974,13 @@ export default function App() {
     setLoadingOlder(true);
     try {
       const res = await mailService.loadOlderEmails(
-        30,
+        100,
         targetFolder,
         selectedAccountId === 'all' ? null : selectedAccountId
       );
+      if (typeof res.remainingCount === 'number') {
+        setRemainingOlderByFolder((prev) => ({ ...prev, [cacheKey]: res.remainingCount ?? null }));
+      }
       if (res.errors.length > 0) {
         // Never lock hasMore to false on transient network/timeout errors so the user can retry.
         setHasMoreOlderByFolder((prev) => ({ ...prev, [cacheKey]: true }));
@@ -965,17 +989,24 @@ export default function App() {
         }
         setSyncNotice(
           res.fetchedCount > 0
-            ? `已加载 ${res.fetchedCount} 封，部分账户提醒：${res.errors[0]}`
+            ? `已极速加载 ${res.fetchedCount} 封，部分账户提醒：${res.errors[0]}`
             : `历史拉取提醒：${res.errors[0]}`
         );
         setTimeout(() => setSyncNotice(null), 5000);
       } else {
         setHasMoreOlderByFolder((prev) => ({ ...prev, [cacheKey]: res.hasMore }));
+        if (!res.hasMore) {
+          setRemainingOlderByFolder((prev) => ({ ...prev, [cacheKey]: 0 }));
+        }
         if (mailService.isDesktop()) {
           await refreshFromSqlite();
         }
         if (res.fetchedCount > 0) {
-          setSyncNotice(`已静默加载 ${res.fetchedCount} 封更早邮件`);
+          const remHint =
+            typeof res.remainingCount === 'number' && res.remainingCount > 0
+              ? `（剩余约 ${res.remainingCount} 封）`
+              : '';
+          setSyncNotice(`已极速加载 ${res.fetchedCount} 封更早邮件${remHint}`);
           setTimeout(() => setSyncNotice(null), 4000);
         } else if (!res.hasMore && localFolderCount <= 35) {
           setSyncNotice(
@@ -996,12 +1027,107 @@ export default function App() {
     }
   }, [
     loadingOlder,
+    loadingAllOlder,
     syncing,
     syncingFolder,
     activeFolder,
     selectedAccountId,
     scopedEmails,
     scopedImapFolders,
+    refreshFromSqlite,
+  ]);
+
+  const handleLoadAllOlderEmails = useCallback(async () => {
+    if (loadingOlder || loadingAllOlder || syncing || syncingFolder) return;
+    const targetFolder = activeFolder;
+    const targetAccountId = selectedAccountId === 'all' ? null : selectedAccountId;
+    const cacheKey = `${selectedAccountId}:${targetFolder}`;
+
+    cancelLoadAllRef.current = false;
+    setLoadingAllOlder(true);
+    let totalFetched = 0;
+    let lastRemaining: number | null = remainingOlderByFolder[cacheKey] ?? null;
+    let encounteredError: string | null = null;
+    setLoadAllProgress({
+      fetched: 0,
+      remaining: lastRemaining,
+      folderKey: targetFolder,
+    });
+
+    try {
+      while (!cancelLoadAllRef.current) {
+        const res = await mailService.loadOlderEmails(100, targetFolder, targetAccountId);
+        totalFetched += res.fetchedCount;
+        if (typeof res.remainingCount === 'number') {
+          lastRemaining = res.remainingCount;
+          setRemainingOlderByFolder((prev) => ({ ...prev, [cacheKey]: res.remainingCount ?? null }));
+        } else if (!res.hasMore) {
+          lastRemaining = 0;
+          setRemainingOlderByFolder((prev) => ({ ...prev, [cacheKey]: 0 }));
+        }
+
+        setLoadAllProgress({
+          fetched: totalFetched,
+          remaining: lastRemaining,
+          folderKey: targetFolder,
+        });
+
+        if (res.fetchedCount > 0 && mailService.isDesktop()) {
+          await refreshFromSqlite();
+        }
+
+        if (res.errors.length > 0) {
+          encounteredError = res.errors[0];
+          setHasMoreOlderByFolder((prev) => ({ ...prev, [cacheKey]: true }));
+          break;
+        }
+
+        setHasMoreOlderByFolder((prev) => ({ ...prev, [cacheKey]: res.hasMore }));
+        if (!res.hasMore || res.fetchedCount === 0) {
+          break;
+        }
+
+        // Yield briefly to keep UI scrolling and Stop button 60fps responsive
+        await new Promise<void>((resolve) => window.setTimeout(resolve, 80));
+      }
+    } catch (e) {
+      encounteredError = String(e);
+      setHasMoreOlderByFolder((prev) => ({ ...prev, [cacheKey]: true }));
+    } finally {
+      const wasCancelled = cancelLoadAllRef.current;
+      setLoadingAllOlder(false);
+      setLoadAllProgress(null);
+
+      if (encounteredError) {
+        setSyncNotice(
+          totalFetched > 0
+            ? `已加载 ${totalFetched} 封，部分账户提醒：${encounteredError}`
+            : `历史拉取提醒：${encounteredError}`
+        );
+        setTimeout(() => setSyncNotice(null), 5000);
+      } else if (wasCancelled) {
+        setSyncNotice(
+          totalFetched > 0
+            ? `已停止加载，本次新增 ${totalFetched} 封历史邮件`
+            : '已停止加载历史邮件'
+        );
+        setTimeout(() => setSyncNotice(null), 4000);
+      } else if (totalFetched > 0) {
+        setSyncNotice(`已加载全部历史邮件（本次新增 ${totalFetched} 封）`);
+        setTimeout(() => setSyncNotice(null), 4500);
+      } else {
+        setSyncNotice('已加载全部历史邮件');
+        setTimeout(() => setSyncNotice(null), 4000);
+      }
+    }
+  }, [
+    loadingOlder,
+    loadingAllOlder,
+    syncing,
+    syncingFolder,
+    activeFolder,
+    selectedAccountId,
+    remainingOlderByFolder,
     refreshFromSqlite,
   ]);
 
@@ -1592,12 +1718,22 @@ export default function App() {
   };
 
   const handleFetchEmailHtml = async (emailId: string): Promise<string | null> => {
+    const existing = emails.find((m) => m.id === emailId);
+    const needsFullHydration = Boolean(
+      existing &&
+        existing.paragraphs.length === 0 &&
+        (existing.bodyHtml === undefined || existing.bodyHtml === null)
+    );
     try {
       const html = await mailService.fetchEmailHtml(emailId);
       if (html !== null) {
-        setEmails((prev) =>
-          prev.map((m) => (m.id === emailId ? { ...m, bodyHtml: html } : m))
-        );
+        if (needsFullHydration && mailService.isDesktop()) {
+          await refreshFromSqlite();
+        } else {
+          setEmails((prev) =>
+            prev.map((m) => (m.id === emailId ? { ...m, bodyHtml: html } : m))
+          );
+        }
       }
       return html;
     } catch {
@@ -2368,6 +2504,11 @@ export default function App() {
           syncing={syncing}
           syncingFolder={syncingFolder}
           loadingOlder={loadingOlder}
+          loadingAllOlder={loadingAllOlder}
+          loadAllProgress={loadAllProgress}
+          remainingOlderCount={
+            remainingOlderByFolder[`${selectedAccountId}:${activeFolder}`] ?? null
+          }
           hasMoreOlder={
             (hasMoreOlderByFolder[`${selectedAccountId}:${activeFolder}`] ??
               mailService.isDesktop()) &&
@@ -2395,6 +2536,8 @@ export default function App() {
               : undefined
           }
           onLoadOlderEmails={() => void handleLoadOlderEmails()}
+          onLoadAllOlderEmails={() => void handleLoadAllOlderEmails()}
+          onStopLoadAllOlder={handleStopLoadAllOlder}
           onSelectAccount={handleSelectAccount}
           onManageAccounts={() => setActiveRoute('account')}
           onSelectFolder={(folder) => {

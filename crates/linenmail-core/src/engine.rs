@@ -3,7 +3,7 @@ use crate::crypto;
 use crate::db::{format_bytes, sanitize_filename, ConfigBackupPayload, Database};
 use crate::mail_protocol::{
     create_imap_folder_blocking, expunge_email_from_imap_blocking, expunge_emails_batch_blocking,
-    fetch_email_html_blocking, load_older_emails_blocking, move_email_to_folder_blocking,
+    fetch_email_full_content_blocking, load_older_emails_blocking, move_email_to_folder_blocking,
     move_emails_to_folder_batch_blocking, refetch_attachment_blocking,
     refresh_imap_folders_blocking, send_email_blocking, sync_account_blocking,
     sync_flag_to_imap_blocking, sync_imap_folder_blocking, test_connection_blocking,
@@ -248,7 +248,7 @@ impl MailEngine {
         folder_key: Option<String>,
         account_id: Option<String>,
     ) -> Result<LoadOlderResult, String> {
-        let limit = batch_size.unwrap_or(50).clamp(10, 100);
+        let limit = batch_size.unwrap_or(100).clamp(10, 200);
         let target_key = folder_key
             .map(|s| s.trim().to_string())
             .filter(|s| !s.is_empty())
@@ -283,6 +283,7 @@ impl MailEngine {
                 let db_for_task = Arc::clone(&self.db);
                 return tokio::task::spawn_blocking(move || -> Result<LoadOlderResult, String> {
                     let mut total_fetched = 0usize;
+                    let mut total_remaining = 0usize;
                     let mut any_more = false;
                     let mut errors = Vec::new();
                     for (acc, folder) in folder_accounts {
@@ -293,8 +294,9 @@ impl MailEngine {
                             &folder.folder_key,
                             &folder.raw_name,
                         ) {
-                            Ok((fetched, has_more)) => {
+                            Ok((fetched, has_more, remaining)) => {
                                 total_fetched += fetched;
+                                total_remaining += remaining;
                                 if has_more {
                                     any_more = true;
                                 }
@@ -306,6 +308,7 @@ impl MailEngine {
                         fetched_count: total_fetched,
                         has_more: any_more,
                         errors,
+                        remaining_count: Some(total_remaining),
                     })
                 })
                 .await
@@ -326,10 +329,11 @@ impl MailEngine {
                     fetched_count: 0,
                     has_more: false,
                     errors: vec![],
+                    remaining_count: Some(0),
                 });
             };
             let db_for_task = Arc::clone(&self.db);
-            let (fetched_count, has_more) = tokio::task::spawn_blocking(move || {
+            let (fetched_count, has_more, remaining_count) = tokio::task::spawn_blocking(move || {
                 load_older_emails_blocking(
                     &db_for_task,
                     &acc,
@@ -345,6 +349,7 @@ impl MailEngine {
                 fetched_count,
                 has_more,
                 errors: vec![],
+                remaining_count: Some(remaining_count),
             });
         }
 
@@ -354,8 +359,9 @@ impl MailEngine {
         };
 
         let db_for_task = Arc::clone(&self.db);
-        let (fetched_count, has_more, errors) = tokio::task::spawn_blocking(move || {
+        let (fetched_count, has_more, remaining_count, errors) = tokio::task::spawn_blocking(move || {
             let mut total_fetched = 0usize;
+            let mut total_remaining = 0usize;
             let mut any_has_more = false;
             let mut errs = Vec::new();
 
@@ -369,8 +375,9 @@ impl MailEngine {
                     }
                 }
                 match load_older_emails_blocking(&db_for_task, &acc, limit, "inbox", "INBOX") {
-                    Ok((cnt, more)) => {
+                    Ok((cnt, more, remaining)) => {
                         total_fetched += cnt;
+                        total_remaining += remaining;
                         if more {
                             any_has_more = true;
                         }
@@ -378,7 +385,7 @@ impl MailEngine {
                     Err(e) => errs.push(format!("{}: {}", acc.account.email, e)),
                 }
             }
-            (total_fetched, any_has_more, errs)
+            (total_fetched, any_has_more, total_remaining, errs)
         })
         .await
         .map_err(|e| format!("加载历史邮件任务中断: {}", e))?;
@@ -387,6 +394,7 @@ impl MailEngine {
             fetched_count,
             has_more,
             errors,
+            remaining_count: Some(remaining_count),
         })
     }
 
@@ -785,17 +793,19 @@ impl MailEngine {
     pub async fn fetch_email_html(&self, email_id: String) -> Result<Option<String>, String> {
         let (cached, remote_info) = {
             let db = self.db.lock().map_err(|_| "数据库锁异常".to_string())?;
-            if let Some(existing) = db.get_email_html(&email_id)? {
-                (Some(existing), None)
-            } else {
-                let remote = if let Some((aid, uid, mailbox)) = db.get_email_remote_ref(&email_id)?
-                {
-                    db.get_account_with_secret(Some(&aid))?
-                        .map(|acc| (acc, mailbox, uid))
-                } else {
-                    None
-                };
-                (None, remote)
+            match db.get_email_hydration_state(&email_id)? {
+                Some((Some(existing), false)) => (Some(existing), None),
+                _ => {
+                    let remote = if let Some((aid, uid, mailbox)) =
+                        db.get_email_remote_ref(&email_id)?
+                    {
+                        db.get_account_with_secret(Some(&aid))?
+                            .map(|acc| (acc, mailbox, uid))
+                    } else {
+                        None
+                    };
+                    (None, remote)
+                }
             }
         };
 
@@ -807,17 +817,26 @@ impl MailEngine {
             return Ok(None);
         };
 
-        let html =
-            tokio::task::spawn_blocking(move || fetch_email_html_blocking(&acc, &mailbox, uid))
-                .await
-                .map_err(|e| format!("拉取富文本正文任务中断: {}", e))??;
+        let db_for_task = Arc::clone(&self.db);
+        let hydrated = tokio::task::spawn_blocking(move || {
+            fetch_email_full_content_blocking(&db_for_task, &acc, &mailbox, uid)
+        })
+        .await
+        .map_err(|e| format!("按需水合邮件正文任务中断: {}", e))??;
 
         {
             let db = self.db.lock().map_err(|_| "数据库锁异常".to_string())?;
-            let _ = db.update_email_html(&email_id, &html);
+            db.hydrate_email_content(
+                &email_id,
+                &hydrated.preview,
+                &hydrated.paragraphs,
+                &hydrated.body_html,
+                &hydrated.signoff,
+                &hydrated.attachments,
+            )?;
         }
 
-        Ok(Some(html))
+        Ok(Some(hydrated.body_html))
     }
 
     // -------------------------------------------------------------------------

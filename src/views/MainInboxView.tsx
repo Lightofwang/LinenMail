@@ -109,12 +109,21 @@ interface MainInboxViewProps {
   syncing?: boolean;
   syncingFolder?: boolean;
   loadingOlder?: boolean;
+  loadingAllOlder?: boolean;
+  loadAllProgress?: {
+    fetched: number;
+    remaining: number | null;
+    folderKey: string;
+  } | null;
+  remainingOlderCount?: number | null;
   hasMoreOlder?: boolean;
   lastSyncText?: string;
   syncNotice?: string | null;
   onSyncNow?: () => void;
   onSyncActiveFolder?: () => void;
   onLoadOlderEmails?: () => void;
+  onLoadAllOlderEmails?: () => void;
+  onStopLoadAllOlder?: () => void;
   onSelectFolder: (folder: MailFolder) => void;
   onSelectDrafts: () => void;
   onSelectImapFolder: (folder: ImapFolderItem) => void;
@@ -282,12 +291,17 @@ export const MainInboxView: React.FC<MainInboxViewProps> = ({
   syncing = false,
   syncingFolder = false,
   loadingOlder = false,
+  loadingAllOlder = false,
+  loadAllProgress = null,
+  remainingOlderCount = null,
   hasMoreOlder = false,
   lastSyncText = '刚刚',
   syncNotice,
   onSyncNow,
   onSyncActiveFolder,
   onLoadOlderEmails,
+  onLoadAllOlderEmails,
+  onStopLoadAllOlder,
   onSelectFolder,
   onSelectDrafts,
   onSelectImapFolder,
@@ -391,6 +405,57 @@ export const MainInboxView: React.FC<MainInboxViewProps> = ({
   const [mobileNavOpen, setMobileNavOpen] = useState(false);
   const [mobileSearchOpen, setMobileSearchOpen] = useState(false);
   const mobileSearchInputRef = useRef<HTMLInputElement>(null);
+  const mailListRef = useRef<HTMLUListElement>(null);
+  const [showScrollTopBtn, setShowScrollTopBtn] = useState(false);
+  const [renderLimit, setRenderLimit] = useState(120);
+  const lastHeaderTapRef = useRef<number>(0);
+  const headerSingleTapTimerRef = useRef<number | null>(null);
+
+  const handleScrollListToTop = useCallback(() => {
+    mailListRef.current?.scrollTo({ top: 0, behavior: 'smooth' });
+  }, []);
+
+  const handleMobileHeaderTitleTap = useCallback(() => {
+    const now = Date.now();
+    const isScrolledDown = (mailListRef.current?.scrollTop ?? 0) > 40;
+    if (now - lastHeaderTapRef.current < 320) {
+      if (headerSingleTapTimerRef.current !== null) {
+        window.clearTimeout(headerSingleTapTimerRef.current);
+        headerSingleTapTimerRef.current = null;
+      }
+      lastHeaderTapRef.current = 0;
+      handleScrollListToTop();
+      return;
+    }
+    lastHeaderTapRef.current = now;
+    if (!isScrolledDown) {
+      setMobileNavOpen(true);
+      return;
+    }
+    if (headerSingleTapTimerRef.current !== null) {
+      window.clearTimeout(headerSingleTapTimerRef.current);
+    }
+    headerSingleTapTimerRef.current = window.setTimeout(() => {
+      headerSingleTapTimerRef.current = null;
+      setMobileNavOpen(true);
+    }, 240);
+  }, [handleScrollListToTop]);
+
+  useEffect(() => {
+    setShowScrollTopBtn(false);
+    setRenderLimit(120);
+    if (mailListRef.current) {
+      mailListRef.current.scrollTop = 0;
+    }
+  }, [activeFolder, currentFilter, searchQuery, tagFilter, selectedAccountId]);
+
+  useEffect(() => {
+    return () => {
+      if (headerSingleTapTimerRef.current !== null) {
+        window.clearTimeout(headerSingleTapTimerRef.current);
+      }
+    };
+  }, []);
 
   useEffect(() => {
     if (!mobileSearchOpen) return;
@@ -906,6 +971,32 @@ export const MainInboxView: React.FC<MainInboxViewProps> = ({
     }
     return emailThreads[0] || null;
   }, [threadingActive, emailThreads, activeMail]);
+
+  const renderedThreads = useMemo(
+    () => (emailThreads.length > 150 ? emailThreads.slice(0, renderLimit) : emailThreads),
+    [emailThreads, renderLimit]
+  );
+
+  const renderedFilteredEmails = useMemo(
+    () => (filteredEmails.length > 150 ? filteredEmails.slice(0, renderLimit) : filteredEmails),
+    [filteredEmails, renderLimit]
+  );
+
+  const hasMoreLocalRender = threadingActive
+    ? renderedThreads.length < emailThreads.length
+    : renderedFilteredEmails.length < filteredEmails.length;
+
+  const handleMailListScroll = useCallback(
+    (e: React.UIEvent<HTMLUListElement>) => {
+      const el = e.currentTarget;
+      const shouldShowTop = el.scrollTop > 420;
+      setShowScrollTopBtn((prev) => (prev === shouldShowTop ? prev : shouldShowTop));
+      if (hasMoreLocalRender && el.scrollHeight - el.scrollTop - el.clientHeight < 600) {
+        setRenderLimit((prev) => prev + 120);
+      }
+    },
+    [hasMoreLocalRender]
+  );
 
   const isMultiMessageThreadView = Boolean(
     threadingActive && activeThread && activeThread.messageCount >= 2
@@ -1752,12 +1843,15 @@ export const MainInboxView: React.FC<MainInboxViewProps> = ({
               </button>
             </div>
           ) : (
-            <div className="h-11 flex items-center justify-between gap-2">
+            <div
+              className="h-11 flex items-center justify-between gap-2"
+              onDoubleClick={handleScrollListToTop}
+            >
               <button
                 type="button"
                 aria-expanded={mobileNavOpen}
-                aria-label="切换邮箱账户或文件夹"
-                onClick={() => setMobileNavOpen(true)}
+                aria-label="切换邮箱账户或文件夹（双击回到顶部）"
+                onClick={handleMobileHeaderTitleTap}
                 className="linen-touch-compact flex-1 min-w-0 h-10 -ml-1.5 px-1.5 rounded-xl flex items-center gap-2 text-left active:bg-light-surface-container-low transition-colors cursor-pointer"
               >
                 <span
@@ -2169,6 +2263,8 @@ export const MainInboxView: React.FC<MainInboxViewProps> = ({
 
         {/* Email Rows Container */}
         <ul
+          ref={mailListRef}
+          onScroll={handleMailListScroll}
           className="flex-1 min-h-0 overflow-y-auto pr-0.5 md:pr-1.5 pb-[120px] md:pb-6 linen-scroll flex flex-col gap-1 md:gap-1.5"
           role="listbox"
           aria-label="邮件列表"
@@ -2250,7 +2346,7 @@ export const MainInboxView: React.FC<MainInboxViewProps> = ({
                 )}
             </li>
           ) : threadingActive ? (
-            emailThreads.map((thread) => {
+            renderedThreads.map((thread) => {
               const item = thread.displayMessage;
               const latest = thread.latestMessage;
               const isMulti = thread.messageCount >= 2;
@@ -2525,7 +2621,7 @@ export const MainInboxView: React.FC<MainInboxViewProps> = ({
               );
             })
           ) : (
-            filteredEmails.map((item) => {
+            renderedFilteredEmails.map((item) => {
               const isActive = item.id === activeMail?.id;
               const searchMatch = isSearching ? activeSearchMatchesById[item.id] : undefined;
               const crossFolderLabel =
@@ -2784,7 +2880,27 @@ export const MainInboxView: React.FC<MainInboxViewProps> = ({
             })
           )}
 
-          {/* Silent Batch Load Older Emails Footer */}
+          {/* Progressive local render expansion when list has > 150 items */}
+          {hasMoreLocalRender && (
+            <li className="pt-1 pb-1 flex justify-center">
+              <button
+                type="button"
+                onClick={() => setRenderLimit((prev) => prev + 120)}
+                className="w-full inline-flex items-center justify-center gap-1.5 px-3 py-2 rounded-xl bg-light-surface-container-low/75 hover:bg-light-surface-container text-light-on-surface-variant hover:text-light-on-surface font-label text-label-sm transition-colors cursor-pointer"
+              >
+                <span className="material-symbols-outlined text-[16px]" aria-hidden="true">
+                  expand_more
+                </span>
+                <span>
+                  继续展开本地邮件（已显示{' '}
+                  {threadingActive ? renderedThreads.length : renderedFilteredEmails.length} /{' '}
+                  {threadingActive ? emailThreads.length : filteredEmails.length}）
+                </span>
+              </button>
+            </li>
+          )}
+
+          {/* Fast Header-Only Batch Load Older & Load-All Footer (strict 12px rounded-xl, zero pills) */}
           {(activeFolder === 'inbox' ||
             activeFolder.startsWith('imap:') ||
             ((activeFolder === 'sent' ||
@@ -2796,28 +2912,84 @@ export const MainInboxView: React.FC<MainInboxViewProps> = ({
             !tagFilter &&
             folderEmails.length > 0 &&
             onLoadOlderEmails && (
-              <li className="pt-2 pb-1 flex justify-center">
-                {hasMoreOlder ? (
-                  <button
-                    type="button"
-                    disabled={loadingOlder || syncing || syncingFolder}
-                    onClick={onLoadOlderEmails}
-                    className="w-full inline-flex items-center justify-center gap-gutter-xs px-gutter-md py-2.5 rounded-lg bg-light-surface-container-low/80 hover:bg-light-surface-container text-light-on-surface-variant hover:text-light-on-surface font-label text-label-md transition-colors duration-state-change cursor-pointer disabled:opacity-60"
-                  >
-                    <span
-                      className={`material-symbols-outlined text-title-md ${loadingOlder ? 'animate-spin' : ''}`}
-                      aria-hidden="true"
+              <li className="pt-2 pb-1">
+                {loadingAllOlder ? (
+                  <div className="w-full p-2.5 rounded-xl bg-light-surface-container-low/90 border border-light-outline-variant/40 flex flex-col gap-2">
+                    <div className="flex items-center justify-between gap-2">
+                      <div className="flex items-center gap-1.5 min-w-0">
+                        <span
+                          className="material-symbols-outlined text-[17px] text-light-primary animate-spin shrink-0"
+                          aria-hidden="true"
+                        >
+                          sync
+                        </span>
+                        <span className="font-label text-label-sm text-light-on-surface truncate">
+                          正在极速加载历史… 已新增 +{loadAllProgress?.fetched ?? 0} 封
+                          {typeof loadAllProgress?.remaining === 'number' &&
+                          loadAllProgress.remaining > 0
+                            ? `（剩余约 ${loadAllProgress.remaining} 封）`
+                            : ''}
+                        </span>
+                      </div>
+                    </div>
+                    {onStopLoadAllOlder && (
+                      <button
+                        type="button"
+                        onClick={onStopLoadAllOlder}
+                        className="w-full h-9 inline-flex items-center justify-center gap-1.5 px-3 rounded-xl bg-light-error-container/75 hover:bg-light-error-container text-light-on-error-container font-label text-label-md font-medium transition-colors cursor-pointer"
+                      >
+                        <span className="material-symbols-outlined text-[17px]" aria-hidden="true">
+                          stop_circle
+                        </span>
+                        <span>停止加载</span>
+                      </button>
+                    )}
+                  </div>
+                ) : hasMoreOlder ? (
+                  <div className="w-full flex items-center gap-2">
+                    <button
+                      type="button"
+                      disabled={loadingOlder || syncing || syncingFolder}
+                      onClick={onLoadOlderEmails}
+                      className="flex-1 min-w-0 h-10 inline-flex items-center justify-center gap-1.5 px-3 rounded-xl bg-light-surface-container-low/85 hover:bg-light-surface-container text-light-on-surface-variant hover:text-light-on-surface font-label text-label-sm font-medium transition-colors duration-state-change cursor-pointer disabled:opacity-60"
                     >
-                      {loadingOlder ? 'sync' : 'history'}
-                    </span>
-                    <span>
-                      {loadingOlder ? '正在静默加载更早邮件...' : '加载更早邮件（每次 30 封）'}
-                    </span>
-                  </button>
+                      <span
+                        className={`material-symbols-outlined text-[17px] shrink-0 ${
+                          loadingOlder ? 'animate-spin text-light-primary' : ''
+                        }`}
+                        aria-hidden="true"
+                      >
+                        {loadingOlder ? 'sync' : 'history'}
+                      </span>
+                      <span className="truncate">
+                        {loadingOlder ? '极速加载中...' : '加载更多（100 封）'}
+                      </span>
+                    </button>
+                    {onLoadAllOlderEmails && (
+                      <button
+                        type="button"
+                        disabled={loadingOlder || syncing || syncingFolder}
+                        onClick={onLoadAllOlderEmails}
+                        className="shrink-0 h-10 inline-flex items-center justify-center gap-1 px-3.5 rounded-xl bg-light-primary/10 hover:bg-light-primary/15 border border-light-primary/20 text-light-primary font-label text-label-sm font-medium transition-colors duration-state-change cursor-pointer disabled:opacity-60"
+                      >
+                        <span className="material-symbols-outlined text-[17px]" aria-hidden="true">
+                          cloud_download
+                        </span>
+                        <span className="whitespace-nowrap">
+                          加载全部
+                          {typeof remainingOlderCount === 'number' && remainingOlderCount > 0
+                            ? ` (${remainingOlderCount})`
+                            : ''}
+                        </span>
+                      </button>
+                    )}
+                  </div>
                 ) : (
-                  <span className="py-2 font-label text-label-sm text-light-on-surface-variant/75">
-                    已加载全部历史邮件
-                  </span>
+                  <div className="flex justify-center">
+                    <span className="py-2 font-label text-label-sm text-light-on-surface-variant/75">
+                      已加载全部历史邮件
+                    </span>
+                  </div>
                 )}
               </li>
             )}
@@ -5039,6 +5211,29 @@ export const MainInboxView: React.FC<MainInboxViewProps> = ({
           </div>
         </div>
       )}
+
+      {/* Mobile Floating Back-to-Top Button (12px above Compose FAB, < md list view only) */}
+      {showScrollTopBtn &&
+        !mobileDetailOpen &&
+        !mobileNavOpen &&
+        !mobileSearchOpen &&
+        !isSearching &&
+        mobileSheetId === null &&
+        !emptyTrashConfirmOpen &&
+        !mobileQuickReplyOpen &&
+        !tagPickerOpen && (
+          <button
+            type="button"
+            onClick={handleScrollListToTop}
+            aria-label="回到顶部"
+            title="回到顶部"
+            className="md:hidden fixed right-4 bottom-[calc(env(safe-area-inset-bottom,0px)+144px)] z-40 w-[42px] h-[42px] rounded-xl bg-white/90 backdrop-blur-md border border-light-outline-variant/45 shadow-[0_6px_16px_rgba(35,25,20,0.12)] text-light-on-surface flex items-center justify-center active:scale-95 transition-all cursor-pointer"
+          >
+            <span className="material-symbols-outlined text-[20px]" aria-hidden="true">
+              arrow_upward
+            </span>
+          </button>
+        )}
 
       {/* Mobile Floating Compose FAB (< md list view only) */}
       {onCompose &&

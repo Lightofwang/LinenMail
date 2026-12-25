@@ -693,7 +693,7 @@ export const mailService = {
   },
 
   async loadOlderEmails(
-    batchSize = 50,
+    batchSize = 100,
     folderKey?: string,
     accountId?: string | null
   ): Promise<LoadOlderResult> {
@@ -707,6 +707,7 @@ export const mailService = {
     return {
       fetchedCount: 0,
       hasMore: false,
+      remainingCount: 0,
       errors: [],
     };
   },

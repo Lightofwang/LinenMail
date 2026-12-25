@@ -853,9 +853,9 @@ pub fn select_older_uids_batch(
     existing_uids: &std::collections::HashSet<u32>,
     oldest_local_uid: Option<u32>,
     limit: usize,
-) -> (Vec<u32>, bool) {
+) -> (Vec<u32>, usize) {
     if limit == 0 {
-        return (Vec::new(), false);
+        return (Vec::new(), 0);
     }
     let mut missing: Vec<u32> = server_uids
         .iter()
@@ -865,8 +865,9 @@ pub fn select_older_uids_batch(
     missing.sort_unstable();
     missing.dedup();
 
-    if missing.is_empty() {
-        return (Vec::new(), false);
+    let total_missing = missing.len();
+    if total_missing == 0 {
+        return (Vec::new(), 0);
     }
 
     let older_pool: Vec<u32> = match oldest_local_uid {
@@ -879,32 +880,54 @@ pub fn select_older_uids_batch(
         missing
     };
 
-    let has_more = selected_pool.len() > limit;
-    let mut batch = if has_more {
+    let mut batch = if selected_pool.len() > limit {
         selected_pool.split_off(selected_pool.len() - limit)
     } else {
         selected_pool
     };
     // Reverse to descending order so chunked fetch grabs most-recent older emails first.
     batch.reverse();
-    (batch, has_more)
+    let remaining_after_batch = total_missing.saturating_sub(batch.len());
+    (batch, remaining_after_batch)
+}
+
+fn prepare_header_bytes_for_parser(raw_header: &[u8]) -> Vec<u8> {
+    let repaired = repair_raw_mime_cesu8(raw_header);
+    let mut buf = repaired.into_owned();
+    if !buf.ends_with(b"\r\n\r\n") && !buf.ends_with(b"\n\n") {
+        if buf.ends_with(b"\r\n") {
+            buf.extend_from_slice(b"\r\n");
+        } else if buf.ends_with(b"\n") {
+            buf.push(b'\n');
+        } else {
+            buf.extend_from_slice(b"\r\n\r\n");
+        }
+    }
+    buf
+}
+
+fn header_indicates_attachment(header_bytes: &[u8]) -> bool {
+    let lower = String::from_utf8_lossy(header_bytes).to_ascii_lowercase();
+    lower.contains("multipart/mixed")
+        || lower.contains("multipart/related")
+        || lower.contains("content-disposition: attachment")
 }
 
 /// Silently loads one batch of older historical emails for this account & folder using
 /// `UID SEARCH ALL` (with `UID 1:N` fallback), local UID set-difference pagination, and
-/// 10-mail chunked persistence so transient mobile timeouts never discard fetched emails.
-/// Never triggers desktop notifications.
+/// fast 50-mail header-only (`BODY.PEEK[HEADER]`) chunked indexing. Full bodies and
+/// attachments are hydrated on-demand when an email is opened. Never triggers notifications.
 pub fn load_older_emails_blocking(
     db_mutex: &Mutex<Database>,
     rec: &AccountSecretRecord,
     batch_size: usize,
     folder_key: &str,
     mailbox_name: &str,
-) -> Result<(usize, bool), String> {
+) -> Result<(usize, bool, usize), String> {
     let host = rec.account.imap_host.as_deref().unwrap_or("").trim();
     let port = rec.account.imap_port.unwrap_or(993);
     if host.is_empty() || rec.auth_code.is_empty() {
-        return Ok((0, false));
+        return Ok((0, false, 0));
     }
 
     let (oldest_uid, existing_uids) = {
@@ -937,35 +960,28 @@ pub fn load_older_emails_blocking(
         }
     };
 
-    let limit = batch_size.clamp(10, 100);
-    let (batch_uids, has_more) =
+    let limit = batch_size.clamp(10, 200);
+    let (batch_uids, remaining_after_batch) =
         select_older_uids_batch(&server_uids, &existing_uids, oldest_uid, limit);
 
     if batch_uids.is_empty() {
         let _ = session.logout();
-        return Ok((0, false));
+        return Ok((0, false, 0));
     }
 
-    // Fetch & persist in 10-mail chunks (newest-older -> oldest) to avoid 30s timeout loss.
+    // Fetch & persist header-only metadata in 50-mail chunks (~75 KB/chunk) for 10-30x speed.
     let mut total_fetched = 0usize;
-    for chunk in batch_uids.chunks(10) {
-        // Always silent: collect_notifications = false
-        match fetch_and_store_uids(
-            &mut session,
-            db_mutex,
-            rec,
-            chunk,
-            rec.last_uid,
-            folder_key,
-            false,
-        ) {
-            Ok((fetched, _max_uid, _notifs)) => {
+    for chunk in batch_uids.chunks(50) {
+        match fetch_and_store_headers_uids(&mut session, db_mutex, rec, chunk, folder_key) {
+            Ok(fetched) => {
                 total_fetched += fetched;
             }
             Err(err) => {
                 let _ = session.logout();
                 if total_fetched > 0 {
-                    return Ok((total_fetched, true));
+                    let unretrieved = batch_uids.len().saturating_sub(total_fetched);
+                    let remaining_est = remaining_after_batch.saturating_add(unretrieved);
+                    return Ok((total_fetched, true, remaining_est));
                 }
                 return Err(err);
             }
@@ -973,7 +989,251 @@ pub fn load_older_emails_blocking(
     }
 
     let _ = session.logout();
-    Ok((total_fetched, has_more))
+    Ok((total_fetched, remaining_after_batch > 0, remaining_after_batch))
+}
+
+fn fetch_and_store_headers_uids<T: std::io::Read + std::io::Write>(
+    session: &mut imap::Session<T>,
+    db_mutex: &Mutex<Database>,
+    rec: &AccountSecretRecord,
+    uids: &[u32],
+    folder_key: &str,
+) -> Result<usize, String> {
+    let uid_set = uids
+        .iter()
+        .map(|u| u.to_string())
+        .collect::<Vec<_>>()
+        .join(",");
+
+    let fetches = session
+        .uid_fetch(&uid_set, "(UID FLAGS INTERNALDATE BODY.PEEK[HEADER])")
+        .map_err(|e| format!("批量拉取历史邮件信头失败: {}", e))?;
+
+    let mut fetched_count = 0usize;
+    let mut pending_imap_moves: Vec<(u32, String)> = Vec::new();
+    let parser = MessageParser::default();
+
+    for fetch in fetches.iter() {
+        let uid = match fetch.uid {
+            Some(u) => u,
+            None => continue,
+        };
+        let Some(raw_header) = fetch.header().or_else(|| fetch.body()) else {
+            continue;
+        };
+        let header_buf = prepare_header_bytes_for_parser(raw_header);
+        let Some(parsed) = parser.parse(&header_buf) else {
+            continue;
+        };
+
+        let msg_id = parsed.message_id().and_then(normalize_message_id);
+        let in_reply_to = extract_raw_header_message_ids(&header_buf, "in-reply-to")
+            .into_iter()
+            .next();
+        let references = extract_raw_header_message_ids(&header_buf, "references");
+        let is_seen = fetch.flags().iter().any(|f| matches!(f, Flag::Seen));
+        let is_flagged = fetch.flags().iter().any(|f| matches!(f, Flag::Flagged));
+
+        let (sender_name, sender_email) = parsed
+            .from()
+            .and_then(|a| a.first())
+            .map(|addr| {
+                let email_addr = addr.address().unwrap_or("unknown@unknown").to_string();
+                let name = addr
+                    .name()
+                    .map(|n| n.trim().to_string())
+                    .filter(|n| !n.is_empty())
+                    .unwrap_or_else(|| email_addr.split('@').next().unwrap_or("发件人").to_string());
+                (name, email_addr)
+            })
+            .unwrap_or_else(|| ("未知发件人".into(), "unknown@unknown".into()));
+
+        let mut harvested_contacts: Vec<DirectoryContact> = Vec::new();
+        let now_contact_ts = Local::now().format("%Y-%m-%d %H:%M").to_string();
+        if sender_email.contains('@') && sender_email != "unknown@unknown" {
+            harvested_contacts.push(DirectoryContact {
+                email: sender_email.to_lowercase(),
+                name: sender_name.clone(),
+                role: String::new(),
+                department: String::new(),
+                source: "email".into(),
+                updated_at: now_contact_ts.clone(),
+            });
+        }
+
+        let mut to_emails: Vec<String> = Vec::new();
+        if let Some(to_field) = parsed.to() {
+            for addr in to_field.iter() {
+                if let Some(email_addr) = addr.address() {
+                    let clean_email = email_addr.trim().to_lowercase();
+                    if clean_email.contains('@') {
+                        to_emails.push(clean_email.clone());
+                        let name = addr
+                            .name()
+                            .map(|n| decode_html_entities(n.trim()))
+                            .filter(|n| !n.is_empty())
+                            .unwrap_or_default();
+                        harvested_contacts.push(DirectoryContact {
+                            email: clean_email,
+                            name,
+                            role: String::new(),
+                            department: String::new(),
+                            source: "email".into(),
+                            updated_at: now_contact_ts.clone(),
+                        });
+                    }
+                }
+            }
+        }
+        let recipient_str = if to_emails.is_empty() {
+            rec.account.email.clone()
+        } else {
+            to_emails.join(", ")
+        };
+
+        let mut cc_emails: Vec<String> = Vec::new();
+        if let Some(cc_field) = parsed.cc() {
+            for addr in cc_field.iter() {
+                if let Some(email_addr) = addr.address() {
+                    let clean_email = email_addr.trim().to_lowercase();
+                    if clean_email.contains('@') {
+                        cc_emails.push(clean_email.clone());
+                        let name = addr
+                            .name()
+                            .map(|n| decode_html_entities(n.trim()))
+                            .filter(|n| !n.is_empty())
+                            .unwrap_or_default();
+                        harvested_contacts.push(DirectoryContact {
+                            email: clean_email,
+                            name,
+                            role: String::new(),
+                            department: String::new(),
+                            source: "email".into(),
+                            updated_at: now_contact_ts.clone(),
+                        });
+                    }
+                }
+            }
+        }
+        let cc_opt = if cc_emails.is_empty() {
+            None
+        } else {
+            Some(cc_emails.join(", "))
+        };
+
+        let subject = parsed
+            .subject()
+            .map(|s| decode_html_entities(s.trim()))
+            .filter(|s| !s.is_empty())
+            .unwrap_or_else(|| "（无主题）".into());
+
+        let ts_ms = parsed
+            .date()
+            .map(|d| d.to_timestamp() * 1000)
+            .or_else(|| fetch.internal_date().map(|dt| dt.timestamp_millis()))
+            .unwrap_or_else(|| Local::now().timestamp_millis());
+
+        let has_attachment_hint = header_indicates_attachment(&header_buf);
+        let preview = if has_attachment_hint {
+            "含附件".to_string()
+        } else {
+            String::new()
+        };
+
+        let initials = sender_name
+            .chars()
+            .next()
+            .map(|c| c.to_uppercase().to_string())
+            .unwrap_or_else(|| "邮".into());
+
+        let email_id = if folder_key == "inbox" {
+            format!("mail-imap-{}-{}", rec.account.id, uid)
+        } else {
+            format!("mail-imap-{}-{:x}-{}", rec.account.id, fnv1a_hash(folder_key), uid)
+        };
+
+        let db = db_mutex.lock().map_err(|_| "数据库锁异常".to_string())?;
+        if db.has_email_by_uid_or_msgid(&rec.account.id, folder_key, uid, msg_id.as_deref()) {
+            continue;
+        }
+        if folder_key != "inbox"
+            && db.link_local_sent_if_matching(
+                &rec.account.id,
+                folder_key,
+                uid,
+                msg_id.as_deref(),
+                &subject,
+                ts_ms,
+            )
+        {
+            continue;
+        }
+
+        let mut mail = EmailItem {
+            id: email_id,
+            account_id: Some(rec.account.id.clone()),
+            remote_uid: Some(uid),
+            sender: sender_name,
+            email: sender_email,
+            recipient: Some(recipient_str),
+            cc: cc_opt,
+            avatar_img: None,
+            initials,
+            subject: subject.clone(),
+            preview,
+            time: format_short_time(ts_ms),
+            full_time: format_full_time(ts_ms),
+            timestamp_ms: ts_ms,
+            unread: !is_seen,
+            starred: is_flagged,
+            archived: false,
+            folder: folder_key.to_string(),
+            tag: infer_default_tag(&subject),
+            attachment: None,
+            attachments: Vec::new(),
+            paragraphs: Vec::new(),
+            body_html: None,
+            signoff: String::new(),
+            message_id: msg_id.clone(),
+            in_reply_to,
+            references,
+        };
+
+        if folder_key == "inbox" {
+            let outcome = db.evaluate_incoming_email(&mut mail);
+            if outcome.blocked {
+                continue;
+            }
+            if mail.folder.starts_with("imap:") {
+                if let Ok(Some(target_folder)) = db.get_imap_folder(&mail.folder) {
+                    if target_folder.account_id == rec.account.id {
+                        pending_imap_moves.push((uid, target_folder.raw_name));
+                        mail.remote_uid = None;
+                    }
+                }
+            }
+        }
+
+        db.insert_email(&mail, msg_id.as_deref())?;
+        let _ = db.upsert_directory_contacts_batch(&harvested_contacts);
+        fetched_count += 1;
+    }
+
+    if !pending_imap_moves.is_empty() {
+        let mut expunge_needed = false;
+        for (move_uid, target_raw) in pending_imap_moves {
+            let uid_str = move_uid.to_string();
+            if session.uid_copy(&uid_str, &target_raw).is_ok() {
+                let _ = session.uid_store(&uid_str, "+FLAGS.SILENT (\\Deleted)");
+                expunge_needed = true;
+            }
+        }
+        if expunge_needed {
+            let _ = session.expunge();
+        }
+    }
+
+    Ok(fetched_count)
 }
 
 fn fetch_and_store_uids<T: std::io::Read + std::io::Write>(
@@ -1448,6 +1708,111 @@ pub fn fetch_email_html_blocking(
     let html = extract_clean_body_html(&parsed).unwrap_or_default();
     let _ = session.logout();
     Ok(html)
+}
+
+pub struct HydratedEmailContent {
+    pub preview: String,
+    pub paragraphs: Vec<String>,
+    pub body_html: String,
+    pub signoff: String,
+    pub attachments: Vec<EmailAttachment>,
+}
+
+pub fn fetch_email_full_content_blocking(
+    db_mutex: &Mutex<Database>,
+    rec: &AccountSecretRecord,
+    mailbox_name: &str,
+    remote_uid: u32,
+) -> Result<HydratedEmailContent, String> {
+    let host = rec.account.imap_host.as_deref().unwrap_or("").trim();
+    let port = rec.account.imap_port.unwrap_or(993);
+    if host.is_empty() || rec.auth_code.is_empty() {
+        return Err("账户缺少 IMAP 凭证，无法拉取完整邮件正文".into());
+    }
+    let mut session = login_imap_session(host, port, &rec.account.email, &rec.auth_code)?;
+    session
+        .select(mailbox_name)
+        .map_err(|e| format!("打开文件夹失败: {}", e))?;
+
+    let fetches = session
+        .uid_fetch(remote_uid.to_string(), "BODY.PEEK[]")
+        .map_err(|e| format!("拉取原邮件失败: {}", e))?;
+    let raw = fetches
+        .iter()
+        .next()
+        .and_then(|f| f.body())
+        .ok_or_else(|| "服务器上已找不到该邮件".to_string())?;
+    let repaired_raw = repair_raw_mime_cesu8(raw);
+    let parsed = MessageParser::default()
+        .parse(&*repaired_raw)
+        .ok_or_else(|| "解析邮件 MIME 失败".to_string())?;
+
+    let plain_body = extract_clean_body_text(&parsed);
+    let body_html = extract_clean_body_html(&parsed).unwrap_or_default();
+
+    let mut paragraphs: Vec<String> = plain_body
+        .lines()
+        .map(|l| l.trim())
+        .filter(|l| !l.is_empty() && !looks_like_css_or_html_line(l))
+        .map(|l| l.to_string())
+        .collect();
+
+    if paragraphs.is_empty() {
+        paragraphs.push("（此邮件暂无纯文本正文）".into());
+    }
+
+    let preview: String = paragraphs
+        .iter()
+        .take(3)
+        .map(|s| s.as_str())
+        .collect::<Vec<_>>()
+        .join(" ")
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ")
+        .chars()
+        .take(110)
+        .collect();
+
+    let mut att_list = Vec::new();
+    {
+        let db = db_mutex.lock().map_err(|_| "数据库锁异常".to_string())?;
+        for att_part in parsed.attachments() {
+            let att_id = format!("att-{}", Uuid::new_v4());
+            let raw_name = att_part.attachment_name().unwrap_or("attachment.bin");
+            let clean_name = sanitize_filename(raw_name);
+            let bytes = att_part.contents();
+            let mime = att_part
+                .content_type()
+                .map(|ct| match ct.subtype() {
+                    Some(sub) => format!("{}/{}", ct.ctype(), sub),
+                    None => ct.ctype().to_string(),
+                })
+                .unwrap_or_else(|| "application/octet-stream".into());
+
+            let rel_path = db.write_attachment_to_cache(&att_id, &clean_name, bytes).ok();
+            let size_bytes = bytes.len() as i64;
+            att_list.push(EmailAttachment {
+                id: att_id,
+                name: clean_name,
+                size: format_bytes(size_bytes),
+                size_bytes,
+                mime_type: mime,
+                local_path: rel_path.clone(),
+                cached: rel_path.is_some(),
+                content_base64: None,
+            });
+        }
+    }
+
+    let _ = session.logout();
+    Ok(HydratedEmailContent {
+        preview,
+        paragraphs,
+        body_html,
+        signoff: String::new(),
+        attachments: att_list,
+    })
 }
 
 const MAX_SINGLE_INLINE_IMAGE_BYTES: usize = 2 * 1024 * 1024;
@@ -4170,8 +4535,8 @@ mod compose_mime_tests {
         let server_uids: Vec<u32> = (1..=120).collect();
         let mut existing: std::collections::HashSet<u32> = (91..=120).collect();
 
-        let (batch1, has_more1) = select_older_uids_batch(&server_uids, &existing, Some(91), 50);
-        assert!(has_more1);
+        let (batch1, remaining1) = select_older_uids_batch(&server_uids, &existing, Some(91), 50);
+        assert_eq!(remaining1, 40);
         assert_eq!(batch1.len(), 50);
         assert_eq!(batch1.first().copied(), Some(90));
         assert_eq!(batch1.last().copied(), Some(41));
@@ -4179,8 +4544,8 @@ mod compose_mime_tests {
         for uid in &batch1 {
             existing.insert(*uid);
         }
-        let (batch2, has_more2) = select_older_uids_batch(&server_uids, &existing, Some(41), 50);
-        assert!(!has_more2);
+        let (batch2, remaining2) = select_older_uids_batch(&server_uids, &existing, Some(41), 50);
+        assert_eq!(remaining2, 0);
         assert_eq!(batch2.len(), 40);
         assert_eq!(batch2.first().copied(), Some(40));
         assert_eq!(batch2.last().copied(), Some(1));
@@ -4193,8 +4558,8 @@ mod compose_mime_tests {
         // Outlier ancient UID=1 already exists locally, making MIN(remote_uid) == Some(1)
         existing.insert(1);
 
-        let (batch1, has_more1) = select_older_uids_batch(&server_uids, &existing, Some(1), 50);
-        assert!(has_more1);
+        let (batch1, remaining1) = select_older_uids_batch(&server_uids, &existing, Some(1), 50);
+        assert_eq!(remaining1, 39);
         assert_eq!(batch1.len(), 50);
         assert_eq!(batch1.first().copied(), Some(90));
         assert_eq!(batch1.last().copied(), Some(41));
@@ -4202,8 +4567,8 @@ mod compose_mime_tests {
         for uid in &batch1 {
             existing.insert(*uid);
         }
-        let (batch2, has_more2) = select_older_uids_batch(&server_uids, &existing, Some(1), 50);
-        assert!(!has_more2);
+        let (batch2, remaining2) = select_older_uids_batch(&server_uids, &existing, Some(1), 50);
+        assert_eq!(remaining2, 0);
         assert_eq!(batch2.len(), 39);
         assert_eq!(batch2.first().copied(), Some(40));
         assert_eq!(batch2.last().copied(), Some(2));
@@ -4214,9 +4579,34 @@ mod compose_mime_tests {
         let server_uids: Vec<u32> = (1..=30).collect();
         let existing: std::collections::HashSet<u32> = (1..=30).collect();
 
-        let (batch, has_more) = select_older_uids_batch(&server_uids, &existing, Some(1), 30);
+        let (batch, remaining) = select_older_uids_batch(&server_uids, &existing, Some(1), 30);
         assert!(batch.is_empty());
-        assert!(!has_more);
+        assert_eq!(remaining, 0);
+    }
+
+    #[test]
+    fn parse_header_only_bytes_appends_crlf_and_never_panics() {
+        // Header block without trailing blank line and without Date header
+        let raw_header = concat!(
+            "From: =?UTF-8?B?546L55m955+z?= <boss@example.com>\r\n",
+            "To: team@example.com\r\n",
+            "Subject: =?UTF-8?B?5Y6G5Y+y5L+h5aS05rWL6K+V?=\r\n",
+            "Message-ID: <hdr-only-1@example.com>\r\n",
+            "Content-Type: multipart/mixed; boundary=\"abc123\""
+        )
+        .as_bytes();
+
+        let prepared = prepare_header_bytes_for_parser(raw_header);
+        assert!(prepared.ends_with(b"\r\n\r\n"));
+        assert!(header_indicates_attachment(&prepared));
+
+        let parsed = MessageParser::default().parse(&prepared);
+        assert!(parsed.is_some());
+        if let Some(msg) = parsed {
+            assert_eq!(msg.subject(), Some("历史信头测试"));
+            assert_eq!(msg.message_id(), Some("hdr-only-1@example.com"));
+            assert!(msg.date().is_none());
+        }
     }
 }
 

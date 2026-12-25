@@ -278,6 +278,7 @@ export interface SyncOutcomeDto {
 export interface LoadOlderResultDto {
   fetchedCount: number;
   hasMore: boolean;
+  remainingCount?: number | null;
   errors: string[];
 }
 

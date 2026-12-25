@@ -113,6 +113,11 @@ export struct InboxView {
   @Local pendingEmail: EmailItem | null = null;
   @Local newFolderName: string = '';
   @Local creatingFolder: boolean = false;
+  @Local showBackToTop: boolean = false;
+  private mailListScroller: Scroller = new Scroller();
+  private currentFirstVisibleIndex: number = 0;
+  private lastTitleTapMs: number = 0;
+  private titleSingleTapTimer: number = -1;
 
   @Event onOpenEmail: (emailId: string) => void = () => {
   };
@@ -167,6 +172,42 @@ export struct InboxView {
 
   aboutToDisappear(): void {
     this.store.setHideBottomDock(false);
+    this.store.stopLoadAllOlder();
+    if (this.titleSingleTapTimer !== -1) {
+      clearTimeout(this.titleSingleTapTimer);
+      this.titleSingleTapTimer = -1;
+    }
+  }
+
+  scrollToListTop(): void {
+    this.mailListScroller.scrollToIndex(0, true);
+    this.showBackToTop = false;
+    this.currentFirstVisibleIndex = 0;
+  }
+
+  handleTitleBarTap(): void {
+    const now: number = Date.now();
+    if (now - this.lastTitleTapMs < 320) {
+      if (this.titleSingleTapTimer !== -1) {
+        clearTimeout(this.titleSingleTapTimer);
+        this.titleSingleTapTimer = -1;
+      }
+      this.lastTitleTapMs = 0;
+      this.scrollToListTop();
+      return;
+    }
+    this.lastTitleTapMs = now;
+    if (this.currentFirstVisibleIndex <= 0 && !this.showBackToTop) {
+      this.openWorkspaceSheet();
+      return;
+    }
+    if (this.titleSingleTapTimer !== -1) {
+      clearTimeout(this.titleSingleTapTimer);
+    }
+    this.titleSingleTapTimer = setTimeout(() => {
+      this.titleSingleTapTimer = -1;
+      this.openWorkspaceSheet();
+    }, 240);
   }
 
   setSheetVisible(open: boolean): void {
@@ -207,7 +248,7 @@ export struct InboxView {
   }
 
   runLoadOlder(): void {
-    if (this.store.loadingOlder || this.store.syncing) {
+    if (this.store.loadingOlder || this.store.loadingAllOlder || this.store.syncing) {
       return;
     }
     this.store.loadOlderEmailsNative(this.store.activeFolder, this.store.activeAccountId).then((msg: string) => {
@@ -217,6 +258,23 @@ export struct InboxView {
     }).catch((err: Object) => {
       this.petShowToast(extractErrorMessage(err, '加载更早邮件失败'));
     });
+  }
+
+  runLoadAllOlder(): void {
+    if (this.store.loadingOlder || this.store.loadingAllOlder || this.store.syncing) {
+      return;
+    }
+    this.store.loadAllOlderEmailsNative(this.store.activeFolder, this.store.activeAccountId).then((msg: string) => {
+      if (msg.length > 0) {
+        showLinenToast(this.getUIContext(), msg, msg.length > 26 ? 3200 : 2200);
+      }
+    }).catch((err: Object) => {
+      this.petShowToast(extractErrorMessage(err, '加载全部历史邮件失败'));
+    });
+  }
+
+  runStopLoadAllOlder(): void {
+    this.store.stopLoadAllOlder();
   }
 
   runRefreshFolders(): void {
@@ -402,6 +460,8 @@ export struct InboxView {
         .backgroundColor(this.store.activeAccountId === 'all' ? LinenColors.surfaceLow : Color.Transparent)
         .onClick(() => {
           this.store.setAccount('all');
+          this.showBackToTop = false;
+          this.currentFirstVisibleIndex = 0;
           this.setSheetVisible(false);
         })
 
@@ -438,6 +498,8 @@ export struct InboxView {
           .backgroundColor(this.store.activeAccountId === account.id ? LinenColors.surfaceLow : Color.Transparent)
           .onClick(() => {
             this.store.setAccount(account.id);
+            this.showBackToTop = false;
+            this.currentFirstVisibleIndex = 0;
             this.setSheetVisible(false);
           })
         }, (account: AccountItem): string => account.id)
@@ -504,6 +566,8 @@ export struct InboxView {
           .onClick(() => {
             this.store.setFolder(folderKey);
             this.currentFilter = 'all';
+            this.showBackToTop = false;
+            this.currentFirstVisibleIndex = 0;
             this.setSheetVisible(false);
           })
         }, (folderKey: string): string => folderKey)
@@ -563,6 +627,8 @@ export struct InboxView {
             .onClick(() => {
               this.store.setFolder(folderItem.folderKey);
               this.currentFilter = 'all';
+              this.showBackToTop = false;
+              this.currentFirstVisibleIndex = 0;
               this.setSheetVisible(false);
             })
           }, (folderItem: ImapFolderItemDto): string => folderItem.id)
@@ -687,6 +753,8 @@ export struct InboxView {
         : { radius: 0, color: Color.Transparent, offsetX: 0, offsetY: 0 })
       .onClick(() => {
         this.currentFilter = key;
+        this.showBackToTop = false;
+        this.currentFirstVisibleIndex = 0;
       })
   }
 
@@ -792,7 +860,7 @@ export struct InboxView {
           .layoutWeight(1)
           .height(44)
           .alignItems(VerticalAlign.Center)
-          .onClick(() => this.openWorkspaceSheet())
+          .onClick(() => this.handleTitleBarTap())
 
           LinenIconButton({
             buttonIcon: 'search',
@@ -904,7 +972,7 @@ export struct InboxView {
             emptyHint: this.searchOpen ? '试试更换关键字，支持发件人、主题、正文与附件名' : '同步完成后，新邮件会出现在这里'
           })
         } else {
-          List({ space: 4 }) {
+          List({ space: 4, scroller: this.mailListScroller }) {
             ForEach(this.visibleEmails, (email: EmailItem, index: number) => {
               ListItem() {
                 EmailListRow({
@@ -937,26 +1005,97 @@ export struct InboxView {
               if (!this.searchOpen && this.currentFilter === 'all' &&
                 this.store.canLoadOlderFor(this.store.activeFolder)) {
                 Column() {
-                  if (this.store.hasMoreOlderFor(this.store.activeFolder, this.store.activeAccountId)) {
-                    Row({ space: 6 }) {
-                      LinenIcon({
-                        iconName: 'sync',
-                        iconSize: 15,
-                        iconColor: this.store.loadingOlder ? LinenColors.primary : LinenColors.onSurfaceVariant
-                      })
-                      Text(this.store.loadingOlder ? '正在静默加载更早邮件...' : '加载更早邮件（每次 30 封）')
+                  if (this.store.loadingAllOlder) {
+                    Column({ space: 8 }) {
+                      Row({ space: 6 }) {
+                        LinenIcon({
+                          iconName: 'sync',
+                          iconSize: 15,
+                          iconColor: LinenColors.primary
+                        })
+                        Text(
+                          this.store.loadAllRemaining > 0
+                            ? `正在极速加载历史… 已新增 +${this.store.loadAllFetched} 封（剩余约 ${this.store.loadAllRemaining} 封）`
+                            : `正在极速加载历史… 已新增 +${this.store.loadAllFetched} 封`
+                        )
+                          .fontSize(12.5)
+                          .fontWeight(FontWeight.Medium)
+                          .fontColor(LinenColors.onSurface)
+                          .maxLines(1)
+                          .textOverflow({ overflow: TextOverflow.Ellipsis })
+                          .layoutWeight(1)
+                      }
+                      .width('100%')
+                      .alignItems(VerticalAlign.Center)
+
+                      Text('停止加载')
                         .fontSize(13)
                         .fontWeight(FontWeight.Medium)
-                        .fontColor(this.store.loadingOlder ? LinenColors.primary : LinenColors.onSurfaceVariant)
+                        .fontColor(LinenColors.error)
+                        .textAlign(TextAlign.Center)
+                        .width('100%')
+                        .height(38)
+                        .borderRadius(LinenRadii.button)
+                        .backgroundColor('#FDECEC')
+                        .onClick(() => this.runStopLoadAllOlder())
                     }
                     .width('100%')
-                    .height(42)
-                    .justifyContent(FlexAlign.Center)
-                    .alignItems(VerticalAlign.Center)
-                    .borderRadius(12)
+                    .padding(10)
+                    .borderRadius(LinenRadii.button)
                     .backgroundColor(LinenColors.surfaceLow)
-                    .opacity(this.store.loadingOlder || this.store.syncing ? 0.65 : 1)
-                    .onClick(() => this.runLoadOlder())
+                    .border({ width: 0.5, color: LinenColors.outlineVariant })
+                  } else if (this.store.hasMoreOlderFor(this.store.activeFolder, this.store.activeAccountId)) {
+                    Row({ space: 8 }) {
+                      Row({ space: 5 }) {
+                        LinenIcon({
+                          iconName: 'sync',
+                          iconSize: 15,
+                          iconColor: this.store.loadingOlder ? LinenColors.primary : LinenColors.onSurfaceVariant
+                        })
+                        Text(this.store.loadingOlder ? '极速加载中...' : '加载更多（100 封）')
+                          .fontSize(13)
+                          .fontWeight(FontWeight.Medium)
+                          .fontColor(this.store.loadingOlder ? LinenColors.primary : LinenColors.onSurfaceVariant)
+                          .maxLines(1)
+                          .textOverflow({ overflow: TextOverflow.Ellipsis })
+                      }
+                      .layoutWeight(1)
+                      .height(42)
+                      .padding({ left: 10, right: 10 })
+                      .justifyContent(FlexAlign.Center)
+                      .alignItems(VerticalAlign.Center)
+                      .borderRadius(LinenRadii.button)
+                      .backgroundColor(LinenColors.surfaceLow)
+                      .opacity(this.store.loadingOlder || this.store.syncing ? 0.65 : 1)
+                      .onClick(() => this.runLoadOlder())
+
+                      Row({ space: 4 }) {
+                        LinenIcon({
+                          iconName: 'download',
+                          iconSize: 15,
+                          iconColor: LinenColors.primary
+                        })
+                        Text(
+                          this.store.remainingOlderFor(this.store.activeFolder, this.store.activeAccountId) > 0
+                            ? `加载全部 (${this.store.remainingOlderFor(this.store.activeFolder, this.store.activeAccountId)})`
+                            : '加载全部'
+                        )
+                          .fontSize(13)
+                          .fontWeight(FontWeight.Medium)
+                          .fontColor(LinenColors.primary)
+                          .maxLines(1)
+                      }
+                      .height(42)
+                      .padding({ left: 14, right: 14 })
+                      .justifyContent(FlexAlign.Center)
+                      .alignItems(VerticalAlign.Center)
+                      .borderRadius(LinenRadii.button)
+                      .backgroundColor('#FFF1EB')
+                      .border({ width: 0.8, color: '#33903F00' })
+                      .opacity(this.store.loadingOlder || this.store.syncing ? 0.65 : 1)
+                      .onClick(() => this.runLoadAllOlder())
+                    }
+                    .width('100%')
                   } else {
                     Text('已加载全部历史邮件')
                       .fontSize(12)
@@ -983,10 +1122,35 @@ export struct InboxView {
           .padding({ left: 10, right: 10, top: 2 })
           .scrollBar(BarState.Off)
           .edgeEffect(EdgeEffect.Spring)
+          .onScrollIndex((firstIndex: number) => {
+            this.currentFirstVisibleIndex = firstIndex;
+            this.showBackToTop = firstIndex >= 6;
+          })
         }
       }
       .width('100%')
       .height('100%')
+
+      // Floating Back-to-Top Button (42x42 12vp rounded-square floating 12vp above Compose FAB)
+      if (this.showBackToTop && !this.searchOpen && !this.sheetOpen) {
+        Stack() {
+          LinenIcon({ iconName: 'arrowUp', iconSize: 19, iconColor: LinenColors.onSurface })
+        }
+        .width(42)
+        .height(42)
+        .borderRadius(LinenRadii.button)
+        .backgroundColor('#E6FFFFFF')
+        .backgroundBlurStyle(BlurStyle.Thin)
+        .border({ width: 0.5, color: LinenColors.outlineVariant })
+        .shadow({
+          radius: 14,
+          color: 'rgba(35,25,20,0.12)',
+          offsetX: 0,
+          offsetY: 4
+        })
+        .margin({ right: 20, bottom: this.store.bottomSafeAreaVp + 142 })
+        .onClick(() => this.scrollToListTop())
+      }
 
       // Floating Compose FAB (50x50 16vp rounded-square floating above Bottom Dock)
       if (!this.searchOpen && !this.sheetOpen) {

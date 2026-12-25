@@ -202,6 +202,9 @@ export class LinenStore {
   @Trace composePrefill: ComposePrefill = new ComposePrefill();
   @Trace syncing: boolean = false;
   @Trace loadingOlder: boolean = false;
+  @Trace loadingAllOlder: boolean = false;
+  @Trace loadAllFetched: number = 0;
+  @Trace loadAllRemaining: number = -1;
   @Trace olderStateVersion: number = 0;
   @Trace lastSyncLabel: string = '尚未同步';
   @Trace selectedContactId: string = '';
@@ -209,6 +212,8 @@ export class LinenStore {
   @Trace bottomSafeAreaVp: number = 22;
   @Trace hideBottomDock: boolean = false;
   private hasMoreOlderMap: Map<string, boolean> = new Map<string, boolean>();
+  private remainingOlderMap: Map<string, number> = new Map<string, number>();
+  private cancelLoadAllFlag: boolean = false;
 
   private constructor() {
     this.profile.displayName = '我的邮箱';
@@ -608,6 +613,7 @@ export class LinenStore {
 
   resetHasMoreOlderCache(): void {
     this.hasMoreOlderMap.clear();
+    this.remainingOlderMap.clear();
     this.olderStateVersion += 1;
   }
 
@@ -619,6 +625,20 @@ export class LinenStore {
     const cacheKey: string = `${accountId}:${folderKey}`;
     const cached: boolean | undefined = this.hasMoreOlderMap.get(cacheKey);
     return cached !== undefined ? cached : true;
+  }
+
+  remainingOlderFor(folderKey: string, accountId: string): number {
+    const versionGuard: number = this.olderStateVersion;
+    if (versionGuard < 0) {
+      return -1;
+    }
+    const cacheKey: string = `${accountId}:${folderKey}`;
+    const cached: number | undefined = this.remainingOlderMap.get(cacheKey);
+    return cached !== undefined ? cached : -1;
+  }
+
+  stopLoadAllOlder(): void {
+    this.cancelLoadAllFlag = true;
   }
 
   canLoadOlderFor(folderKey: string): boolean {
@@ -636,7 +656,7 @@ export class LinenStore {
   }
 
   async loadOlderEmailsNative(folderKey: string, accountId: string): Promise<string> {
-    if (this.loadingOlder || this.syncing) {
+    if (this.loadingOlder || this.loadingAllOlder || this.syncing) {
       return '正在同步或加载中...';
     }
     if (!this.nativeReady) {
@@ -650,10 +670,15 @@ export class LinenStore {
     this.loadingOlder = true;
     try {
       const res: LoadOlderResultDto = await LinenNativeBridge.loadOlderEmails(
-        30,
+        100,
         folderKey === 'inbox' ? undefined : folderKey,
         accountId === 'all' ? undefined : accountId
       );
+      if (typeof res.remainingCount === 'number') {
+        this.remainingOlderMap.set(cacheKey, res.remainingCount);
+      } else if (!res.hasMore) {
+        this.remainingOlderMap.set(cacheKey, 0);
+      }
       if (res.fetchedCount > 0) {
         await this.reloadWorkspace();
       }
@@ -662,14 +687,21 @@ export class LinenStore {
         this.olderStateVersion += 1;
         this.lastError = res.errors[0];
         if (res.fetchedCount > 0) {
-          return `已加载 ${res.fetchedCount} 封，部分账户提醒：${res.errors[0]}`;
+          return `已极速加载 ${res.fetchedCount} 封，部分账户提醒：${res.errors[0]}`;
         }
         return `历史拉取提醒：${res.errors[0]}`;
       }
       this.hasMoreOlderMap.set(cacheKey, res.hasMore);
+      if (!res.hasMore) {
+        this.remainingOlderMap.set(cacheKey, 0);
+      }
       this.olderStateVersion += 1;
       if (res.fetchedCount > 0) {
-        return `已静默加载 ${res.fetchedCount} 封更早邮件`;
+        const remText: string =
+          typeof res.remainingCount === 'number' && res.remainingCount > 0
+            ? `（剩余约 ${res.remainingCount} 封）`
+            : '';
+        return `已极速加载 ${res.fetchedCount} 封更早邮件${remText}`;
       }
       if (!res.hasMore && localCountBefore <= 35) {
         return '服务端已无更多可见历史邮件（若仍有更早邮件，请检查邮箱网页端 IMAP 收取范围设置）';
@@ -684,6 +716,99 @@ export class LinenStore {
     } finally {
       this.loadingOlder = false;
     }
+  }
+
+  async loadAllOlderEmailsNative(folderKey: string, accountId: string): Promise<string> {
+    if (this.loadingOlder || this.loadingAllOlder || this.syncing) {
+      return '正在同步或加载中...';
+    }
+    if (!this.nativeReady) {
+      return '预览模式 · 本地示例数据已是最新';
+    }
+    if (this.accounts.length === 0) {
+      return '请先添加邮箱账户';
+    }
+    const cacheKey: string = `${accountId}:${folderKey}`;
+    this.cancelLoadAllFlag = false;
+    this.loadingAllOlder = true;
+    this.loadAllFetched = 0;
+    this.loadAllRemaining = this.remainingOlderFor(folderKey, accountId);
+
+    let totalFetched: number = 0;
+    let encounteredError: string = '';
+
+    try {
+      while (!this.cancelLoadAllFlag) {
+        const res: LoadOlderResultDto = await LinenNativeBridge.loadOlderEmails(
+          100,
+          folderKey === 'inbox' ? undefined : folderKey,
+          accountId === 'all' ? undefined : accountId
+        );
+        totalFetched += res.fetchedCount;
+        this.loadAllFetched = totalFetched;
+
+        if (typeof res.remainingCount === 'number') {
+          this.remainingOlderMap.set(cacheKey, res.remainingCount);
+          this.loadAllRemaining = res.remainingCount;
+        } else if (!res.hasMore) {
+          this.remainingOlderMap.set(cacheKey, 0);
+          this.loadAllRemaining = 0;
+        }
+
+        if (res.fetchedCount > 0) {
+          await this.reloadWorkspace();
+        }
+
+        if (res.errors.length > 0) {
+          this.hasMoreOlderMap.set(cacheKey, true);
+          this.olderStateVersion += 1;
+          encounteredError = res.errors[0];
+          this.lastError = res.errors[0];
+          break;
+        }
+
+        this.hasMoreOlderMap.set(cacheKey, res.hasMore);
+        if (!res.hasMore) {
+          this.remainingOlderMap.set(cacheKey, 0);
+          this.loadAllRemaining = 0;
+        }
+        this.olderStateVersion += 1;
+
+        if (!res.hasMore || res.fetchedCount === 0) {
+          break;
+        }
+
+        await new Promise<void>((resolve: () => void) => {
+          setTimeout(() => {
+            resolve();
+          }, 60);
+        });
+      }
+    } catch (err) {
+      this.hasMoreOlderMap.set(cacheKey, true);
+      this.olderStateVersion += 1;
+      encounteredError = extractErrorMessage(err as Object, '网络或服务器超时');
+      this.lastError = encounteredError;
+    } finally {
+      this.loadingAllOlder = false;
+      this.loadAllFetched = 0;
+      this.loadAllRemaining = -1;
+    }
+
+    if (encounteredError.length > 0) {
+      return totalFetched > 0
+        ? `已加载 ${totalFetched} 封，部分账户提醒：${encounteredError}`
+        : `历史拉取提醒：${encounteredError}`;
+    }
+    if (this.cancelLoadAllFlag) {
+      return totalFetched > 0
+        ? `已停止加载，本次新增 ${totalFetched} 封历史邮件`
+        : '已停止加载历史邮件';
+    }
+    if (totalFetched > 0) {
+      return `已加载全部历史邮件（本次新增 ${totalFetched} 封）`;
+    }
+    return '已加载全部历史邮件';
   }
 
   async refreshFoldersNative(): Promise<string> {
@@ -881,11 +1006,19 @@ export class LinenStore {
     if (!this.nativeReady) {
       return '';
     }
+    const needsFullHydration: boolean = item !== null && item.paragraphs.length === 0;
     try {
       const fetched: string | null = await LinenNativeBridge.fetchEmailHtml(emailId);
-      if (fetched !== null && fetched.length > 0 && item !== null) {
-        item.bodyHtml = fetched;
-        return fetched;
+      if (fetched !== null) {
+        if (needsFullHydration) {
+          await this.reloadWorkspace();
+          const refreshed = this.getEmailById(emailId);
+          return refreshed !== null && refreshed.bodyHtml.length > 0 ? refreshed.bodyHtml : fetched;
+        }
+        if (fetched.length > 0 && item !== null) {
+          item.bodyHtml = fetched;
+          return fetched;
+        }
       }
     } catch (err) {
       hilog.warn(LOG_DOMAIN, LOG_TAG, 'fetchEmailHtml skipped: %{public}s', String(err));
@@ -902,10 +1035,16 @@ export class LinenStore {
   }
 
   setAccount(accountId: string): void {
+    if (this.activeAccountId !== accountId) {
+      this.stopLoadAllOlder();
+    }
     this.activeAccountId = accountId;
   }
 
   setFolder(folder: string): void {
+    if (this.activeFolder !== folder) {
+      this.stopLoadAllOlder();
+    }
     this.activeFolder = folder;
   }
 

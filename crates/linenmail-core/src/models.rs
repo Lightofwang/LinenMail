@@ -435,6 +435,8 @@ pub struct LoadOlderResult {
     pub fetched_count: usize,
     pub has_more: bool,
     pub errors: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub remaining_count: Option<usize>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
