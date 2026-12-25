@@ -3326,3 +3326,105 @@ LinenMail/                                # 唯一 Git 仓库
 ### 给施工 AI 的分批执行总提示
 > 每次仅领取**一个批次**（先执行 **批次 M1**，验收通过后再执行 **M2**，最后执行 **M3**），严禁跨批次一次性修改全部文件。施工前必须先完整阅读 `GEMINI.md`、`docs/DESIGN_MOBILE.md` 与对应批次规格书。
 
+---
+
+## 架构重构规格书：PC 桌面端视觉同源统一重构总纲 (Desktop UI Unification — D1 / D2)
+
+> **制定日期**：2026-12-25
+> **唯一桌面端设计宪章**：`docs/DESIGN_DESKTOP.md`（对应已定稿的 Google Stitch 11 屏 PC 桌面端蓝图：`https://stitch.google.com/projects/17034992097848577919`）
+> **涉及平台**：仅限主仓桌面端视图（`src/` 中 `>= md` 断点与桌面分支）
+> **绝对红线**：
+> 1. **移动端 `< md` 与鸿蒙端 `harmony/` 100% 零回归**：严禁修改 `MobileBottomNav.tsx`、`MobileSystemSettings.tsx`、`MobileAccountCenter.tsx` 及 `harmony/` 下任何文件；
+> 2. **零后端与零窗口拖拽回归**：严禁修改 `crates/`、`src-tauri/` 或 SQLite Schema；严禁破坏 `DesktopTitleBar.tsx` 既有 Tauri 无边框拖拽、双击最大化与双屏还原逻辑；
+> 3. **全站零文字药丸 + 严格单层侧栏**：所有桌面端文字按钮、顶栏导航、筛选条、收件人块、下拉选择器、状态徽标彻底告别 `rounded-full` 大胶囊；非邮件页面（写信/联系人/设置/账户）严禁出现多余邮箱文件夹侧栏；
+> 4. **分两批稳步施工**：**批次 D1（桌面顶栏壳层 + 收件箱/写信/联系人核心三视图）→ 批次 D2（桌面系统设置 + 账户中心 + 全部 5 类三级弹窗）**，每批独立编译并通过 `/guard b` 验收后再推进下一批。
+
+---
+
+### 批次 D1：PC 桌面壳层顶栏与核心三视图同源重构（对应定稿第 1 / 2 / 3 屏）
+
+#### 一、桌面一体式无边框顶栏重构（`src/components/AppHeader.tsx` + `src/components/DesktopTitleBar.tsx` + `src/App.tsx`）
+1. **`src/components/AppHeader.tsx`（仅改造 `>= md` 桌面端，`< md` 保持无损）**：
+   - 废除桌面端厚重的独立纯白浮卡（`bg-light-surface-container-lowest rounded-xl shadow-[...]`），改为与暖纸画布自然融合的清透无边框导航带（`md:bg-transparent md:rounded-none md:shadow-none md:border-b md:border-light-outline-variant/25 md:px-4 md:py-2`）；
+   - **左侧 4 模块一级导航**：统一呈现 `邮件`（附 `6px` `rounded-md` 未读计数微标）、`联系人`、`系统设置`、`账户与同步`；彻底去除旧版 `rounded-full` 导航胶囊，改为 **`rounded-lg`（`8px`）浅暖柔底 `#FFF1EB` + 赤陶 `#903F00` SemiBold 图标文字** 选中态；
+   - **中间命令搜索栏**：改为克制的 **`rounded-[10px]`** 柔暖搜索框（附极淡 `6px` `Ctrl K` 微标）；当处于 `compose` / `system-settings` / `account` 路由时，在桌面端自动隐藏搜索栏保持清爽留白（避免在设置与写信页出现无关邮件搜索框）；
+   - **右侧工具区**：移除桌面顶栏旧版笨重的 `rounded-full` 赤陶「写邮件」大药丸（写信入口收口至邮件工作区左侧栏顶部的 `12px` 全宽主钮，或仅在非邮件页需要时保留轻量 `rounded-xl` 入口），保留简洁同步状态（绿点 + 上次同步）、`8px` 轻同步图标按钮与圆形账户头像。
+2. **`src/components/DesktopTitleBar.tsx`**：
+   - 保持无边框拖拽与最大化/还原逻辑 **100% 无损**，仅微调视觉为更轻薄的暖纸一体化质感（与 `AppHeader` 无缝衔接，无多余硬边与色差）。
+
+#### 二、邮件主工作区三栏重构（`src/components/MailFolderStrip.tsx` + `src/views/MainInboxView.tsx`）
+1. **`src/components/MailFolderStrip.tsx`（仅 `layout="sidebar"` 桌面侧栏模式）**：
+   - 去除厚重独立白盒套框感，融入暖纸 `#FFF8F6` 左侧边栏（约 `220px` 宽，支持保留既有折叠功能）；
+   - 顶部新增（或承接来自 `MainInboxView` 的）全宽 `40px` **`rounded-xl`（`12px`）** 赤陶主按钮「写新邮件」（绝非 `rounded-full` 药丸！）；
+   - 文件夹选中行改用 **`rounded-lg`（`8px`）** 浅暖柔底 `#FFF1EB` + `#903F00` 文字图标，未读计数改 **`rounded-md`（`6px`）** 微标；
+   - 个人标签列表融入侧栏下方（色点 + 标签名 + 计数 + 右上角轻巧 `+` 跳转）。
+2. **`src/views/MainInboxView.tsx`（仅 `>= md` 桌面端分支，`< md` 移动端 100% 不动！）**：
+   - **中列邮件列表（`340px`）**：
+     - 顶部标题行与未读/账户徽标全部改用 **`rounded-md`（`6px`）**；
+     - 筛选条彻底去除旧版 `rounded-full` 筛选胶囊，改为与移动端完全同源的原生 **Segmented Control**（`rounded-[10px] bg-[#F5E5DD] p-[3px]` + 选中项 `rounded-lg bg-white text-light-primary font-semibold shadow-xs`：`全部 / 未读 / 星标 / 附件`）；
+     - 邮件行选中态采用柔和暖底 `bg-light-surface-container-low` + `rounded-xl`（`12px`），去掉杂乱硬边。
+   - **右列纯白信纸阅读区**：
+     - 外层容器采用 **`md:rounded-2xl`（`16px`）** 纯白纸面 + `0.5px` 极细暖边框 + 极柔和暖影；
+     - 顶部阅读工具栏（AI 摘要、翻译、转发、归档、标签、星标、删除）按钮全部去除 `rounded-full`，统一 **`rounded-lg`（`8px`）** 轻盈图标按钮；
+     - 底部快捷回复面板：输入框 **`rounded-xl`（`12px`）**，操作按钮「发送回复」由 `md:rounded-full` 改为 **`rounded-xl`（`12px`）** 赤陶主按钮，回复收件人芯片保持 `rounded-lg`（`8px`）。
+
+#### 三、写新邮件工作台 & 联系人纯净双栏（`src/views/ComposeView.tsx` + `src/components/RecipientAutocompleteInput.tsx` + `src/views/ContactsView.tsx`）
+1. **`src/views/ComposeView.tsx` & `src/components/RecipientAutocompleteInput.tsx`（仅 `sm:` / `md:` 桌面端，`< sm` 保持无损）**：
+   - 保持无多余邮箱侧栏的居中单纸面沉浸工作台（`max-w-[980px] mx-auto`），外层纸面采用 **`sm:rounded-2xl`（`16px`）** 纯白卡片 + `0.5px` 极细暖边框；
+   - 彻底清除所有 `sm:rounded-full` 胶囊按钮：顶栏「返回收件箱」、丢弃草稿、抄送/密送、富文本工具条按钮、落款签名编辑/隐藏均改为 **`rounded-lg`（`8px`）**；底部「存为草稿」「定时发送」「发送邮件」统一改为 **`rounded-xl`（`12px`）**；
+   - `RecipientAutocompleteInput.tsx` 桌面端收件人地址块统一 **`rounded-lg`（`8px`）** 暖柔底（去掉旧版青绿胶囊感）。
+2. **`src/views/ContactsView.tsx`（仅 `>= md` 桌面端，`< md` 保持无损）**：
+   - 保持无邮箱侧栏、无顶部导入/同步按钮的纯净双栏（左侧 `360px` 联系人列表 + 右侧 `16px` 纯白详情纸面）；
+   - 桌面端列表顶部分组筛选彻底去除 `rounded-full` 胶囊，改为 **`rounded-lg`（`8px`）** 轻选项卡；
+   - 右侧详情页：`md:rounded-full` 的部门徽标改为 **`rounded-md`（`6px`）**、「写邮件」主按钮改为 **`rounded-xl`（`12px`）**、「往来邮件 / 共享附件」切换改为原生 **Segmented Control**（`rounded-[10px] bg-[#F5E5DD]` + `rounded-lg bg-white`）。
+
+#### 四、D1 批次改动文件范围（零 Rust / SQLite / 鸿蒙 / 移动端组件改动）
+- `src/components/DesktopTitleBar.tsx`
+- `src/components/AppHeader.tsx`
+- `src/components/MailFolderStrip.tsx`
+- `src/components/RecipientAutocompleteInput.tsx`
+- `src/views/MainInboxView.tsx`
+- `src/views/ComposeView.tsx`
+- `src/views/ContactsView.tsx`
+- `src/App.tsx`（如需向 `AppHeader` / `MainInboxView` 透传少量状态）
+
+---
+
+### 批次 D2：PC 桌面端「系统设置」「账户中心」与全套 5 类三级弹窗重构（对应定稿第 4 / 5 / 6 / 7 / 8 / 9 / 10 / 11 屏）
+
+> **前置条件**：批次 D1 验收 `[PASS]` 后启动。
+
+#### 一、统一桌面弹窗基座（`src/components/ResponsiveFormSheet.tsx`，仅 `md:` 桌面端）
+- 遮罩升级为暖黑磨砂 `md:bg-light-on-surface/28 md:backdrop-blur-[2px]`；
+- 弹窗卡片升级为 **`md:rounded-2xl`（`16px`）** + `md:border md:border-light-outline-variant/45` + 轻盈暖影；
+- 右上角关闭按钮由 `rounded-full` 改为 **`rounded-lg`（`8px`）**，底部操作栏提供清晰暖分隔线。
+
+#### 二、桌面系统设置双栏与三级弹窗重构（`src/views/SystemSettingsView.tsx` 仅 `hidden md:flex` 容器内，严禁碰 `MobileSystemSettings.tsx`）
+1. **清爽单层双栏（去重套框）**：
+   - 去掉顶部多余的大块白色上下文 Banner 套框，改为清爽的左 `220px` 暖纸分组目录（`8px` 浅暖柔底选中态：`过滤与拦截` [合并规则+黑名单]、`个人标签`、`AI 大模型配置`、`同步与桌面通知`、`关于素笺与更新`）+ 右侧居中 `max-w-[780px]` 的 **`16px`** 纯白分组卡片流；
+   - 各卡片右上角新建入口统一改为 **`32×32px` 浅暖柔底圆形 `+` 图标钮**（`w-8 h-8 rounded-full bg-light-surface-container-low text-light-primary`）；
+   - 「过滤与拦截」内使用原生 **Segmented Control** 切换「自动过滤规则 / 黑名单管理」；
+   - 「AI 大模型配置」中默认翻译语言改 **`rounded-lg`（`8px`）** 轻选块，状态标改 **`rounded-md`（`6px`）**，所有操作钮改 `rounded-lg` / `rounded-xl`；
+   - 「关于素笺与版本更新」中更新日志卡片与「下载并安装新版 / 手动下载」全部统一为 **`rounded-xl`（`12px`）** 主次按钮，全文件桌面区 **0 文字药丸**。
+2. **三大设置三级弹窗精准对齐定稿第 7 / 8 / 9 屏**：
+   - **第 7 屏 · 新建/编辑过滤规则弹窗**：
+     - 匹配逻辑：`rounded-[10px]` 槽 + `rounded-lg` 纯白滑块的原生 `Segmented Control`；
+     - **多行匹配条件严格固定列宽 Grid 对齐**：`grid grid-cols-[126px_84px_minmax(0,1fr)_32px] items-center gap-2`，字段下拉（`126px`）与运算符下拉（`84px`）设 `w-full justify-between` + `rounded-lg`，同行关键词输入框统一 `rounded-lg`，确保多行上下完全垂直对齐；
+     - **执行动作 5 项全员样式统一**：统一收纳进与「匹配条件」同款、左右边缘 100% 对齐的柔暖外容器（`rounded-xl bg-light-surface/70 border border-light-outline-variant/30 p-3`），内部上排 2 列（添加标签 / 移动至文件夹）+ 下排 3 列（星标重点 / 自动标为已读 / 自动归档）全部采用统一的纯白 `rounded-lg` 微圆角小卡片（已勾选带轻淡赤陶细描边 `border-primary/40`）；
+     - **Windows 桌面提醒三态**：原生 `Segmented Control`（`默认 / 跟随标签色` | `专属醒目样式` | `静默免打扰`）+ `8px` 色块与卡片造型选择 + 右侧实时微缩预览卡；
+     - 底部三钮（`发送测试弹窗` / `取消` / `保存规则`）统一 **`rounded-xl`（`12px`）**。
+   - **第 8 屏 · 添加/编辑 AI 模型弹窗**：顶部服务商快捷预设改 `rounded-lg`（`8px`）轻选块，协议格式改原生 `Segmented Control`，能力开关分组清爽，底部 `测试连接 / 取消 / 保存模型` 统一 **`rounded-xl`（`12px`）**。
+   - **第 9 屏 · 新建/编辑个人标签弹窗**：`max-w-[440px]` 精致居中弹窗 + 6 色圆形色盘 + `6px` 实时邮件标签预览 + 底部并排 **`rounded-xl`（`12px`）** `取消 / 保存标签` 双矩形按钮。
+
+#### 三、桌面账户中心与三级弹窗重构（`src/views/AccountSettingsView.tsx` 仅 `hidden md:flex` 容器内，严禁碰 `MobileAccountCenter.tsx`）
+1. **清爽单层双栏**：左侧 `220px` 账户目录（`8px` 选中态）+ 右侧居中 `max-w-[780px]` 的 **`16px`** 纯白分组卡片（关联邮箱带 `32×32` 圆形 `+` 钮与 `6px` `默认` 微标、CardDAV / VCF 通讯录同步 `12px` 双钮、`.linenbackup` 加密备份青碧说明卡 + `6px` 统计微标 + `12px` 双钮、发信落款签名与本地便携目录说明）；全区 **0 文字药丸**。
+2. **两大账户三级弹窗精准对齐定稿第 10 / 11 屏**：
+   - **第 10 屏 · 添加邮箱账户弹窗**：2×3 常见邮箱服务商 **`rounded-xl`（`12px`）** 轻白卡网格 + 折叠式 IMAP/SMTP 高级配置 + 底部 `12px` `测试连接 / 取消 / 保存并连接账户`（关闭/提交清空授权码）；
+   - **第 11 屏 · 导出与恢复加密配置弹窗**：统一或对齐原生 `Segmented Control` + AES-256-GCM 青碧说明卡 + `6px` 统计微标 + 口令显隐与强度条 + 底部 **`rounded-xl`（`12px`）** 主次矩形按钮（关闭/提交清空口令）。
+
+#### 四、D2 批次改动文件范围（零 Rust / SQLite / 鸿蒙 / 移动端组件改动）
+- `src/components/ResponsiveFormSheet.tsx`
+- `src/views/SystemSettingsView.tsx`
+- `src/views/AccountSettingsView.tsx`
+
+
