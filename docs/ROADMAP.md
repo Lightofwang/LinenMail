@@ -3642,3 +3642,101 @@ LinenMail/                                # 唯一 Git 仓库
 
 
 
+
+---
+
+## 功能规格书：全局圆角刻度与青碧色板校准 + 桌面顶栏与双栏零跳变统一 (Global Radius Token Fix, Soft Teal Palette & Unified Desktop Header Spec)
+
+> **制定日期**：2026-12-25
+> **架构基线**：`fba60f7`（v1.1.8 之后）
+> **涉及平台**：主仓前端（`src/`，纯 CSS Token + React 视图层；零 Rust / SQLite / 鸿蒙代码变更）
+
+---
+
+### 1. 真机截图实证根因（一次挖出全站大药丸与顶栏跳变的真正元凶）
+
+1. **全站“明明写了 `rounded-md / rounded-lg / rounded-xl`，渲染却全是巨型大药丸”的全局元凶**：
+   - 源码实证：`src/index.css:48-52` 的 Tailwind v4 `@theme` 中，历史遗留配置把标准圆角刻度整体**膨胀了 2 倍**：
+     ```css
+     --radius-sm: 4px;
+     --radius-md: 12px;   /* 标准应为 6px —— 20px 高小徽章全部撑成纯圆药丸！ */
+     --radius-lg: 16px;   /* 标准应为 8px —— 32px 高顶栏导航/侧栏菜单/小按钮全部撑成药丸！ */
+     --radius-xl: 24px;   /* 标准应为 12px —— 40px 高主次按钮（同步企业通讯录/导出加密备份等）全部撑成巨型大药丸！ */
+     --radius-full: 9999px;
+     ```
+   - 这直接导致了「账户与同步」和「系统设置」页内几乎所有文字按钮、导航选中态、分段器与计数徽章全部呈现出巨型药丸观感，违背 `DESIGN_DESKTOP.md` 与 `DESIGN_MOBILE.md` 的「全站零文字药丸（微徽章 6px / 导航与轻钮 8px / 主次按钮 12px / 卡片与弹窗 16px）」宪章！
+2. **切换至「账户与同步」页时，顶栏图标、字号、副标题与双栏宽度整体跳变**：
+   - **窗口标题栏旧文案**：`src/App.tsx:2126` 仍写 `<DesktopTitleBar subtitle="账户与外观" />`（应统一为 `"账户与同步"`）；
+   - **顶栏「联系人」图标跳变**：`AppHeader.tsx:249` 与 `SystemSettingsView.tsx:1541` 使用 **`group`**（双人图标），而 `AccountSettingsView.tsx:1405` 仍为旧图标 **`contacts`**（通讯录本）；
+   - **顶栏字号、分割线、品牌字重、头像字体与外层高度不对齐**：
+     - `AppHeader.tsx` 与 `SystemSettingsView.tsx`：顶栏导航字号 `text-label-md`、内边距 `px-2.5 lg:px-3 py-1.5`、分割线 `h-4`、应用图标带阴影、右侧头像 `font-label text-label-sm font-semibold`；
+     - `AccountSettingsView.tsx:1368-1445`：顶栏导航字号竟是 `text-label-lg`（比其他页大一号导致切页瞬间整排文字放大跳动！）、内边距 `px-3`、分割线 `h-5`、`素笺` 多加了 `font-semibold`、右侧头像字体为 `font-headline text-label-lg`；
+   - **双栏主内容容器宽度不一致导致左右偏移**：`SystemSettingsView.tsx:1590` 为 `max-w-[1140px]`，而 `AccountSettingsView.tsx:1453` 为 `max-w-[1200px]`，切页时整页左右平移 30px！
+3. **刺眼荧光薄荷绿 `bg-light-secondary-container`（`#86F2E4`）残留**：
+   - 源码实证：`src/index.css:15-16` 定义 `--color-light-secondary-container: #86F2E4;`（高饱和刺眼荧光青绿），导致「跨端加密配置备份」整张 AES-256-GCM 卡片、`默认` 徽章、`OpenAI / Claude 兼容` 徽章、`已命中 101 封` 徽章在暖纸页面上异常突兀，与宪章规定的温润纸感青碧柔底（`#E4F4F1` + 深青墨 `#005A52`）严重偏离。
+
+---
+
+### 2. 精确改造方案（纯前端 CSS Token 与视图收口，零业务逻辑改动）
+
+#### 一、全局校准设计 Token：圆角刻度 + 温润青碧柔底（`src/index.css`）
+1. **校准 `@theme` 圆角刻度（`src/index.css:48-52`）**：
+   ```css
+   --radius-sm: 4px;
+   --radius-md: 6px;
+   --radius-lg: 8px;
+   --radius-xl: 12px;
+   --radius-2xl: 16px;
+   --radius-3xl: 24px;
+   --radius-full: 9999px;
+   ```
+   - 校准后，全站所有写着 `rounded-md`（6px 微徽章）、`rounded-lg`（8px 导航/小按钮）、`rounded-xl`（12px 主次按钮/输入框/内嵌面板）、`rounded-2xl`（16px 白色主卡片/桌面居中弹窗）将立即与 `DESIGN_DESKTOP.md`、`DESIGN_MOBILE.md` 及鸿蒙 `LinenRadii` 达成 100% 像素级统一！
+   - 校验：移动端悬浮底栏（`MobileBottomNav.tsx` 使用 `rounded-[22px]`）与桌面弹窗（`ResponsiveFormSheet.tsx` 使用 `md:rounded-2xl` = `16px`）均天然吻合规范，不受负面影响。
+2. **校准青碧浅底 Token（`src/index.css:15-16`）**：
+   ```css
+   --color-light-secondary-container: #E4F4F1;
+   --color-light-on-secondary-container: #005A52;
+   ```
+   - 一次性消除「账户与同步」AES-256-GCM 加密大卡、`默认` 徽章、以及「系统设置」`OpenAI / Claude 兼容` / `已命中 N 封` 等处的刺眼荧光青绿，升级为温润柔和的暖纸青碧调性。
+
+#### 二、桌面顶栏 4 模块零跳变完全同源统一（`src/App.tsx` + `src/views/AccountSettingsView.tsx` + `src/views/SystemSettingsView.tsx`）
+1. **修正桌面窗口标题栏副标题（`src/App.tsx:2126`）**：
+   - `<DesktopTitleBar subtitle="账户与外观" />` → `<DesktopTitleBar subtitle="账户与同步" />`。
+2. **彻底对齐 `AccountSettingsView.tsx` 桌面顶栏与 `AppHeader.tsx` / `SystemSettingsView.tsx`（1 像素都不差！）**：
+   - 外层 `<header>` 统一为：`shrink-0 w-full bg-light-surface border-b border-light-outline-variant/35 px-6 py-2 z-20`（内部 `w-full max-w-[1720px] mx-auto flex items-center justify-between gap-4`）；
+   - 品牌区统一：`w-8 h-8 rounded-lg object-cover shrink-0 shadow-[0_2px_8px_-2px_rgba(144,63,0,0.28)]` + `<span className="font-headline text-title-lg text-light-on-surface tracking-tight whitespace-nowrap">素笺</span>`；
+   - 分割线统一：`h-4 w-px bg-light-outline-variant/45 shrink-0`；
+   - 4 个主导航项完全复用同一套图标、字号、间距与圆角：
+     - 图标严格统一：**`mail`（邮件） / `group`（联系人） / `tune`（系统设置） / `manage_accounts`（账户与同步）**；
+     - 样式严格统一：`folder-tab shrink-0 whitespace-nowrap inline-flex items-center gap-1.5 px-2.5 lg:px-3 py-1.5 rounded-lg font-label text-label-md transition-colors duration-state-change focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-light-primary cursor-pointer`（选中态加 `bg-light-surface-container-low text-light-primary font-semibold` 且图标加 `material-symbols-filled`）；
+   - 右侧状态与头像统一：`更改自动生效` 轻提示 + `w-8 h-8 rounded-full bg-light-primary-container text-light-on-primary-container flex items-center justify-center` 内文字统一 `font-label text-label-sm font-semibold`；
+   - **可选更优架构**：可直接抽一个轻量共享组件 `src/components/DesktopSubpageHeader.tsx` 供 `SystemSettingsView.tsx` 与 `AccountSettingsView.tsx` 共同复用（传入 `activeRoute: 'system-settings' | 'account'`、`profile`、`onBackToInbox`、`onNavigate`），从根源彻底杜绝两页顶栏再次漂移！
+3. **统一「系统设置」与「账户与同步」双栏容器宽度与图标按钮风格**：
+   - 将 `AccountSettingsView.tsx:1453` 的 `<main>` 最大宽度由 `max-w-[1200px]` 统一改为 **`max-w-[1140px]`**（并补 `min-w-0 pb-12`），与 `SystemSettingsView.tsx:1590` 完全重合，两页切换时左侧 220px 目录和右侧 780px 白色卡片流纹丝不动；
+   - 将 `AccountSettingsView.tsx:1507` 左侧目录项字号统一为与 `SystemSettingsView.tsx` 一致的 `text-label-md`；
+   - 将 `AccountSettingsView.tsx:1571` 与 `SystemSettingsView.tsx:1694, 2021, 2146` 卡片右上角的 `+` 按钮由 `rounded-full` 统一改为 **`rounded-lg`**（8px 轻圆角方形，与全站微圆角体系 100% 呼应）；
+   - 将 `ResponsiveFormSheet.tsx:72` 移动端顶栏返回按钮的 `rounded-full` 改为 **`rounded-lg`**，消灭最后一处残留文字药丸。
+
+---
+
+### 3. QA 排雷与验收清单
+1. **全局圆角回归核验**：修改 `src/index.css` 的 `--radius-*` 后，核验桌面端「邮件 / 联系人 / 写信 / 系统设置 / 账户与同步」与移动端（`< md`）全部视图：
+   - 所有主/次按钮为 `12px` 微圆角（绝无大药丸）；
+   - 所有顶栏 Tab、左侧导航选中态、工具栏图标钮为 `8px` 微圆角；
+   - 所有状态微徽章（`默认`、`1 个账户`、`OpenAI / Claude 兼容`、`已命中 N 封`、`.linenbackup`、`1 邮箱`）为 `6px` 轻方标；
+   - 所有白色主卡片与桌面弹窗保持 `16px`（`rounded-2xl`），移动端悬浮底栏保持 `22px`（`rounded-[22px]`），圆形头像与状态小点保持正圆 `rounded-full`。
+2. **顶栏零跳变核验**：在「邮件 ↔ 联系人 ↔ 系统设置 ↔ 账户与同步」4 个主标签之间切换时，顶栏高度、Logo、分割线、4 个图标（`mail` / `group` / `tune` / `manage_accounts`）、文字字号与窗口标题副标题完全统一、无抖动。
+3. **全绿构建**：`fnm exec --using=22 cmd /c "npx tsc --noEmit && npm run build"` 退出码 `0`，零 TypeScript 错误。
+
+---
+
+### 4. 改动文件范围（纯前端，零 Rust / SQLite / 鸿蒙变更）
+- `src/index.css`（校准 `@theme` 圆角刻度 `--radius-md/lg/xl/2xl/3xl` 与柔和青碧色板 `--color-light-secondary-container / on-secondary-container`）
+- `src/App.tsx`（修正窗口标题栏 `subtitle="账户与同步"`）
+- `src/components/DesktopSubpageHeader.tsx`（推荐新增：统一「系统设置」与「账户与同步」共享桌面顶栏，100% 对齐 `AppHeader.tsx` 图标与字号）
+- `src/views/AccountSettingsView.tsx`（接入统一顶栏、`max-w-[1140px]` 与左侧目录字号对齐、`+` 按钮改 `rounded-lg`）
+- `src/views/SystemSettingsView.tsx`（接入统一顶栏、`+` 按钮改 `rounded-lg`）
+- `src/components/ResponsiveFormSheet.tsx`（移动端返回文字钮 `rounded-full` → `rounded-lg`）
+
+### 5. 给施工 AI 的可直接复制指令
+> 请严格参照本规格书第 1–4 节及仓库根目录 `GEMINI.md` 施工，完整 Prompt 见本次架构师对话输出《AI Studio 施工专用 Prompt》。
