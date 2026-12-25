@@ -1,5 +1,5 @@
 import React, { useEffect, useRef, useState } from 'react';
-import appIconImg from '../assets/images/linenmail_app_icon_1796396538004.jpg';
+import { DesktopSubpageHeader } from '../components/DesktopSubpageHeader';
 import {
   MOBILE_PROVIDER_PRESETS,
   MobileAccountCenter,
@@ -1359,98 +1359,17 @@ export const AccountSettingsView: React.FC<AccountSettingsViewProps> = ({
 
       {/* Desktop >= md Layout (Stitch Unified Warm-Paper Shell — Zero Text Pills) */}
       <div className="hidden md:flex md:flex-col flex-1 min-h-0 w-full overflow-hidden bg-light-surface">
-        {/* Seamless Warm-Paper Top Bar (Aligned with D1 AppHeader) */}
-        <header
-          className={`shrink-0 z-20 w-full bg-light-surface border-b border-light-outline-variant/35 px-6 ${
-            hasTopBanner ? 'py-2' : 'py-2'
-          }`}
-        >
-          <div className="w-full max-w-[1720px] mx-auto min-h-[42px] flex items-center justify-between gap-4">
-            <div className="flex items-center gap-4 min-w-0">
-              <button
-                type="button"
-                onClick={onBackToInbox}
-                className="flex items-center gap-2.5 shrink-0 rounded-lg py-1 pr-1.5 hover:bg-light-surface-container-low/70 transition-colors cursor-pointer"
-                title="返回收件箱"
-              >
-                <img
-                  src={appIconImg}
-                  alt="素笺"
-                  className="w-8 h-8 rounded-lg object-cover shadow-xs shrink-0"
-                />
-                <span className="font-headline text-title-lg font-semibold text-light-on-surface tracking-tight">
-                  素笺
-                </span>
-              </button>
-
-              <span className="h-5 w-px bg-light-outline-variant/45 shrink-0" aria-hidden="true" />
-
-              <nav className="flex items-center gap-1" aria-label="主工作区切换">
-                <button
-                  type="button"
-                  onClick={onBackToInbox}
-                  className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg font-label text-label-lg text-light-on-surface-variant hover:text-light-on-surface hover:bg-light-surface-container-low/75 transition-colors duration-state-change whitespace-nowrap cursor-pointer"
-                >
-                  <span className="material-symbols-outlined text-[18px]" aria-hidden="true">
-                    mail
-                  </span>
-                  <span>邮件</span>
-                </button>
-                <button
-                  type="button"
-                  onClick={() => onNavigate('contacts')}
-                  className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg font-label text-label-lg text-light-on-surface-variant hover:text-light-on-surface hover:bg-light-surface-container-low/75 transition-colors duration-state-change whitespace-nowrap cursor-pointer"
-                >
-                  <span className="material-symbols-outlined text-[18px]" aria-hidden="true">
-                    contacts
-                  </span>
-                  <span>联系人</span>
-                </button>
-                <button
-                  type="button"
-                  onClick={() => onNavigate('system-settings')}
-                  className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg font-label text-label-lg text-light-on-surface-variant hover:text-light-on-surface hover:bg-light-surface-container-low/75 transition-colors duration-state-change whitespace-nowrap cursor-pointer"
-                >
-                  <span className="material-symbols-outlined text-[18px]" aria-hidden="true">
-                    tune
-                  </span>
-                  <span>系统设置</span>
-                </button>
-                <button
-                  type="button"
-                  aria-current="page"
-                  className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-light-surface-container-low text-light-primary font-label text-label-lg font-semibold transition-colors duration-state-change whitespace-nowrap cursor-pointer"
-                >
-                  <span
-                    className="material-symbols-outlined text-[18px] material-symbols-filled"
-                    aria-hidden="true"
-                  >
-                    manage_accounts
-                  </span>
-                  <span>账户与同步</span>
-                </button>
-              </nav>
-            </div>
-
-            <div className="flex items-center gap-3 shrink-0">
-              <span className="inline-flex items-center gap-1.5 font-label text-label-sm text-light-on-surface-variant whitespace-nowrap">
-                <span className="w-1.5 h-1.5 rounded-full bg-light-secondary shrink-0" aria-hidden="true" />
-                <span>更改自动生效</span>
-              </span>
-              <div
-                className="w-8 h-8 rounded-full bg-light-primary-container text-light-on-primary-container flex items-center justify-center font-headline text-label-lg shrink-0 select-none"
-                title={profile.name}
-                aria-hidden="true"
-              >
-                {profile.initial}
-              </div>
-            </div>
-          </div>
-        </header>
+        {/* Seamless Warm-Paper Top Bar (shared across desktop subpages, pixel-aligned with AppHeader) */}
+        <DesktopSubpageHeader
+          activeRoute="account"
+          profile={profile}
+          onBackToInbox={onBackToInbox}
+          onNavigate={onNavigate}
+        />
 
         {/* Main 2-Column Account & Sync Center (Left 220px Warm-Paper Directory + Centered 780px White Card Stream) */}
         <div className="flex-1 min-h-0 w-full overflow-y-auto overflow-x-clip linen-scroll">
-          <main className="w-full max-w-[1200px] mx-auto px-6 py-6 flex items-start gap-8">
+          <main className="w-full max-w-[1140px] mx-auto min-w-0 flex items-start gap-8 px-6 py-6 pb-12">
             {/* Left 220px Single-Layer Warm-Paper Directory */}
             <aside className="w-[220px] shrink-0 sticky top-6 flex flex-col gap-4">
               {/* Compact Identity Block */}
@@ -1504,7 +1423,7 @@ export const AccountSettingsView: React.FC<AccountSettingsViewProps> = ({
                       key={item.id}
                       type="button"
                       onClick={() => scrollToSection(item.id)}
-                      className={`flex items-center gap-2.5 px-3 py-2 rounded-lg font-label text-label-lg transition-colors duration-state-change text-left cursor-pointer ${
+                      className={`flex items-center gap-2.5 px-3 py-2 rounded-lg font-label text-label-md transition-colors duration-state-change text-left cursor-pointer ${
                         active
                           ? 'bg-light-surface-container-low text-light-primary font-semibold'
                           : 'text-light-on-surface-variant hover:text-light-on-surface hover:bg-light-surface-container-low/65'
@@ -1568,7 +1487,7 @@ export const AccountSettingsView: React.FC<AccountSettingsViewProps> = ({
                         setShowDesktopAdvancedMail(false);
                         setAccountModalOpen(true);
                       }}
-                      className="w-8 h-8 rounded-full bg-light-surface-container-low text-light-primary hover:bg-light-surface-container inline-flex items-center justify-center transition-colors duration-state-change shrink-0 cursor-pointer"
+                      className="w-8 h-8 rounded-lg bg-light-surface-container-low text-light-primary hover:bg-light-surface-container inline-flex items-center justify-center transition-colors duration-state-change shrink-0 cursor-pointer"
                     >
                       <span className="material-symbols-outlined text-[20px]" aria-hidden="true">
                         add

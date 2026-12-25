@@ -1,5 +1,5 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
-import appIconImg from '../assets/images/linenmail_app_icon_1796396538004.jpg';
+import { DesktopSubpageHeader } from '../components/DesktopSubpageHeader';
 import { FilterToastCard } from '../components/FilterToastCard';
 import {
   MobileSettingsSubPage,
@@ -1498,92 +1498,13 @@ export const SystemSettingsView: React.FC<SystemSettingsViewProps> = ({
 
       {/* Desktop 2-Column Settings Layout & Modals (>= md only; < md handled by MobileSystemSettings) */}
       <div className="hidden md:flex md:flex-col flex-1 min-h-0 w-full overflow-hidden">
-        {/* Seamless Warm-Paper Top Bar (aligned with D1 AppHeader) */}
-        <header className="shrink-0 w-full bg-light-surface border-b border-light-outline-variant/35 px-6 py-2 z-20">
-          <div className="flex items-center justify-between gap-4 min-h-[42px]">
-            <div className="flex items-center gap-3 lg:gap-4 min-w-0 shrink-0">
-              <button
-                type="button"
-                onClick={onBackToInbox}
-                className="flex items-center gap-2 text-light-on-surface focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-light-primary rounded-lg px-1 py-0.5 shrink-0 cursor-pointer"
-              >
-                <img
-                  src={appIconImg}
-                  alt=""
-                  aria-hidden="true"
-                  referrerPolicy="no-referrer"
-                  className="w-8 h-8 rounded-lg object-cover shrink-0 shadow-[0_2px_8px_-2px_rgba(144,63,0,0.28)]"
-                />
-                <span className="font-headline text-title-lg text-light-on-surface tracking-tight whitespace-nowrap">
-                  素笺
-                </span>
-              </button>
-
-              <span className="h-4 w-px bg-light-outline-variant/45 shrink-0" aria-hidden="true" />
-
-              <nav aria-label="主导航" className="flex items-center gap-1 shrink-0">
-                <button
-                  type="button"
-                  onClick={onBackToInbox}
-                  className="folder-tab shrink-0 whitespace-nowrap inline-flex items-center gap-1.5 px-2.5 lg:px-3 py-1.5 rounded-lg font-label text-label-md text-light-on-surface-variant hover:bg-light-surface-container-low/75 hover:text-light-on-surface transition-colors duration-state-change focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-light-primary cursor-pointer"
-                >
-                  <span className="material-symbols-outlined text-[18px]" aria-hidden="true">
-                    mail
-                  </span>
-                  <span>邮件</span>
-                </button>
-                <button
-                  type="button"
-                  onClick={() => onNavigate('contacts')}
-                  className="folder-tab shrink-0 whitespace-nowrap inline-flex items-center gap-1.5 px-2.5 lg:px-3 py-1.5 rounded-lg font-label text-label-md text-light-on-surface-variant hover:bg-light-surface-container-low/75 hover:text-light-on-surface transition-colors duration-state-change focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-light-primary cursor-pointer"
-                >
-                  <span className="material-symbols-outlined text-[18px]" aria-hidden="true">
-                    group
-                  </span>
-                  <span>联系人</span>
-                </button>
-                <button
-                  type="button"
-                  aria-current="page"
-                  className="folder-tab shrink-0 whitespace-nowrap inline-flex items-center gap-1.5 px-2.5 lg:px-3 py-1.5 rounded-lg font-label text-label-md bg-light-surface-container-low text-light-primary font-semibold transition-colors duration-state-change focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-light-primary cursor-pointer"
-                >
-                  <span className="material-symbols-outlined text-[18px] material-symbols-filled" aria-hidden="true">
-                    tune
-                  </span>
-                  <span>系统设置</span>
-                </button>
-                <button
-                  type="button"
-                  onClick={() => onNavigate('account')}
-                  className="folder-tab shrink-0 whitespace-nowrap inline-flex items-center gap-1.5 px-2.5 lg:px-3 py-1.5 rounded-lg font-label text-label-md text-light-on-surface-variant hover:bg-light-surface-container-low/75 hover:text-light-on-surface transition-colors duration-state-change focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-light-primary cursor-pointer"
-                >
-                  <span className="material-symbols-outlined text-[18px]" aria-hidden="true">
-                    manage_accounts
-                  </span>
-                  <span>账户与同步</span>
-                </button>
-              </nav>
-            </div>
-
-            <div className="flex items-center gap-3 shrink-0">
-              <span className="inline-flex items-center gap-1.5 font-label text-label-sm text-light-on-surface-variant whitespace-nowrap select-none">
-                <span className="w-1.5 h-1.5 rounded-full bg-light-secondary shrink-0" aria-hidden="true" />
-                <span>更改自动生效</span>
-              </span>
-              {profile && (
-                <button
-                  type="button"
-                  onClick={() => onNavigate('account')}
-                  aria-label={`个人账户 ${profile.name}`}
-                  title={`${profile.name} (${profile.primaryEmail})`}
-                  className="w-8 h-8 rounded-full bg-light-primary-container text-light-on-primary-container flex items-center justify-center hover:opacity-90 transition-opacity cursor-pointer shrink-0"
-                >
-                  <span className="font-label text-label-sm font-semibold">{profile.initial}</span>
-                </button>
-              )}
-            </div>
-          </div>
-        </header>
+        {/* Seamless Warm-Paper Top Bar (shared across desktop subpages, pixel-aligned with AppHeader) */}
+        <DesktopSubpageHeader
+          activeRoute="system-settings"
+          profile={profile}
+          onBackToInbox={onBackToInbox}
+          onNavigate={onNavigate}
+        />
 
         {/* Main 2-Column Settings Workspace (Left 220px Single-Layer Directory + Centered 780px Card Stream) */}
         <div className="flex-1 min-h-0 w-full overflow-y-auto overflow-x-clip linen-scroll">
@@ -1691,7 +1612,7 @@ export const SystemSettingsView: React.FC<SystemSettingsViewProps> = ({
                       onClick={() => openNewRuleModal()}
                       title="新建自动过滤规则"
                       aria-label="新建自动过滤规则"
-                      className="w-8 h-8 rounded-full bg-light-surface-container-low text-light-primary hover:bg-light-primary/14 inline-flex items-center justify-center transition-colors duration-state-change shrink-0 cursor-pointer"
+                      className="w-8 h-8 rounded-lg bg-light-surface-container-low text-light-primary hover:bg-light-primary/14 inline-flex items-center justify-center transition-colors duration-state-change shrink-0 cursor-pointer"
                     >
                       <span className="material-symbols-outlined text-[20px]" aria-hidden="true">
                         add
@@ -2018,7 +1939,7 @@ export const SystemSettingsView: React.FC<SystemSettingsViewProps> = ({
                       setLabelFormError(null);
                       setLabelModalOpen(true);
                     }}
-                    className="w-8 h-8 rounded-full bg-light-surface-container-low text-light-primary hover:bg-light-primary/14 inline-flex items-center justify-center transition-colors duration-state-change shrink-0 cursor-pointer"
+                    className="w-8 h-8 rounded-lg bg-light-surface-container-low text-light-primary hover:bg-light-primary/14 inline-flex items-center justify-center transition-colors duration-state-change shrink-0 cursor-pointer"
                   >
                     <span className="material-symbols-outlined text-[20px]" aria-hidden="true">
                       add
@@ -2143,7 +2064,7 @@ export const SystemSettingsView: React.FC<SystemSettingsViewProps> = ({
                     onClick={openCreateLlmModal}
                     title="添加自定义 AI 模型"
                     aria-label="添加自定义 AI 模型"
-                    className="w-8 h-8 rounded-full bg-light-surface-container-low text-light-primary hover:bg-light-primary/14 inline-flex items-center justify-center transition-colors duration-state-change shrink-0 cursor-pointer"
+                    className="w-8 h-8 rounded-lg bg-light-surface-container-low text-light-primary hover:bg-light-primary/14 inline-flex items-center justify-center transition-colors duration-state-change shrink-0 cursor-pointer"
                   >
                     <span className="material-symbols-outlined text-[20px]" aria-hidden="true">
                       add

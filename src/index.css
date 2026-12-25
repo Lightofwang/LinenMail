@@ -11,8 +11,8 @@
   --color-light-on-primary-container: #FFF1EB;
   --color-light-secondary: #006A61;
   --color-light-on-secondary: #FFFFFF;
-  --color-light-secondary-container: #86F2E4;
-  --color-light-on-secondary-container: #006F66;
+  --color-light-secondary-container: #E4F4F1;
+  --color-light-on-secondary-container: #005A52;
   --color-light-tertiary: #005998;
   --color-light-on-tertiary: #FFFFFF;
   --color-light-tertiary-container: #0072C0;
@@ -43,9 +43,11 @@
   --color-light-scrim: #000000;
 
   --radius-sm: 4px;
-  --radius-md: 12px;
-  --radius-lg: 16px;
-  --radius-xl: 24px;
+  --radius-md: 6px;
+  --radius-lg: 8px;
+  --radius-xl: 12px;
+  --radius-2xl: 16px;
+  --radius-3xl: 24px;
   --radius-full: 9999px;
 
   --spacing-gutter-xs: 4px;

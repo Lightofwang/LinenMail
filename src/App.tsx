@@ -2123,7 +2123,7 @@ export default function App() {
   if (activeRoute === 'account') {
     return (
       <div className={`h-[100dvh] w-full flex flex-col overflow-hidden bg-light-surface ${MOBILE_TOUCH_LAYOUT_CLASS}`}>
-        {showDesktopTitleBar && <DesktopTitleBar subtitle="账户与外观" />}
+        {showDesktopTitleBar && <DesktopTitleBar subtitle="账户与同步" />}
         {showUpdateBanner && availableUpdate && (
           <div className="shrink-0 px-3 pt-[calc(0.25rem+env(safe-area-inset-top,0px))] md:px-6 md:pt-2">
             <UpdateNoticeBanner

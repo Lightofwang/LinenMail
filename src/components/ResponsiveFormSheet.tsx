@@ -69,7 +69,7 @@ export const ResponsiveFormSheet: React.FC<ResponsiveFormSheetProps> = ({
             type="button"
             onClick={onClose}
             aria-label="返回上一页"
-            className="inline-flex items-center gap-1 min-h-[44px] px-2.5 rounded-full text-light-on-surface active:bg-light-surface-container-low font-label text-label-lg shrink-0 whitespace-nowrap cursor-pointer"
+            className="inline-flex items-center gap-1 min-h-[44px] px-2.5 rounded-lg text-light-on-surface active:bg-light-surface-container-low font-label text-label-lg shrink-0 whitespace-nowrap cursor-pointer"
           >
             <span className="material-symbols-outlined text-title-lg" aria-hidden="true">
               arrow_back
