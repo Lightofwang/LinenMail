@@ -52,7 +52,7 @@ export const ResponsiveFormSheet: React.FC<ResponsiveFormSheetProps> = ({
 
   return (
     <div
-      className="fixed inset-0 z-50 flex flex-col md:flex-row md:items-center md:justify-center bg-light-surface-container-lowest md:bg-light-scrim/35 md:p-gutter-lg overflow-hidden"
+      className="fixed inset-0 z-50 flex flex-col md:flex-row md:items-center md:justify-center bg-light-surface-container-lowest md:bg-light-on-surface/28 md:backdrop-blur-[2px] md:p-gutter-lg overflow-hidden"
       role="dialog"
       aria-modal="true"
       aria-labelledby={titleId}
@@ -61,7 +61,7 @@ export const ResponsiveFormSheet: React.FC<ResponsiveFormSheetProps> = ({
     >
       <div
         onClick={(e) => e.stopPropagation()}
-        className={`w-full ${maxWidthClass} h-[100dvh] md:h-auto md:max-h-[90dvh] bg-light-surface-container-lowest md:rounded-xl md:shadow-[0_24px_60px_-12px_rgba(35,25,20,0.22)] flex flex-col overflow-hidden`}
+        className={`w-full ${maxWidthClass} h-[100dvh] md:h-auto md:max-h-[90dvh] bg-light-surface-container-lowest md:rounded-2xl md:border md:border-light-outline-variant/45 md:shadow-[0_20px_56px_-12px_rgba(35,25,20,0.18)] flex flex-col overflow-hidden`}
       >
         {/* Mobile Native Subpage Sticky Top Bar (< md) */}
         <header className="flex md:hidden shrink-0 items-center gap-2 px-2 pt-[calc(0.5rem+env(safe-area-inset-top,0px))] pb-2.5 border-b border-light-surface-container-high bg-light-surface-container-lowest">
@@ -87,12 +87,12 @@ export const ResponsiveFormSheet: React.FC<ResponsiveFormSheetProps> = ({
         </header>
 
         {/* Desktop Modal Header (>= md) */}
-        <div className="hidden md:flex shrink-0 items-start justify-between gap-gutter-md px-gutter-xl pt-gutter-xl pb-gutter-md">
-          <div className="flex flex-col gap-gutter-xs min-w-0">
-            <div className="flex items-center gap-gutter-sm flex-wrap">
+        <div className="hidden md:flex shrink-0 items-start justify-between gap-gutter-md px-6 pt-5 pb-4 border-b border-light-outline-variant/25">
+          <div className="flex flex-col gap-1 min-w-0">
+            <div className="flex items-center gap-2.5 flex-wrap">
               <h2
                 id={titleId ? `${titleId}-desktop` : undefined}
-                className="font-headline text-headline-md text-light-on-surface"
+                className="font-headline text-title-lg text-light-on-surface font-semibold"
               >
                 {title}
               </h2>
@@ -108,16 +108,16 @@ export const ResponsiveFormSheet: React.FC<ResponsiveFormSheetProps> = ({
             type="button"
             aria-label="关闭弹窗"
             onClick={onClose}
-            className="inline-flex items-center justify-center w-9 h-9 rounded-full text-light-on-surface-variant hover:bg-light-surface-container hover:text-light-on-surface transition-colors duration-state-change shrink-0 cursor-pointer"
+            className="inline-flex items-center justify-center w-8 h-8 rounded-lg text-light-on-surface-variant hover:bg-light-surface-container-low hover:text-light-on-surface transition-colors duration-state-change shrink-0 cursor-pointer"
           >
-            <span className="material-symbols-outlined text-title-lg" aria-hidden="true">
+            <span className="material-symbols-outlined text-[20px]" aria-hidden="true">
               close
             </span>
           </button>
         </div>
 
         {/* Independently Scrollable Form Content */}
-        <div className="flex-1 min-h-0 min-w-0 overflow-y-auto overflow-x-hidden overscroll-contain linen-scroll px-4 py-4 md:px-gutter-xl md:py-2 flex flex-col gap-4 md:gap-gutter-md">
+        <div className="flex-1 min-h-0 min-w-0 overflow-y-auto overflow-x-hidden overscroll-contain linen-scroll px-4 py-4 md:px-6 md:py-5 flex flex-col gap-4 md:gap-4">
           {(subtitle || badge) && (
             <div className="flex md:hidden flex-col gap-1.5 min-w-0">
               {badge && <div className="flex items-center flex-wrap">{badge}</div>}
@@ -131,9 +131,9 @@ export const ResponsiveFormSheet: React.FC<ResponsiveFormSheetProps> = ({
           {children}
         </div>
 
-        {/* Sticky Bottom Action Bar (mobile safe-area padded, desktop clean footer) */}
+        {/* Sticky Bottom Action Bar (mobile safe-area padded, desktop clean hairline divider footer) */}
         {footer && (
-          <div className="shrink-0 min-w-0 overflow-hidden border-t border-light-surface-container-high md:border-t-0 bg-light-surface-container-lowest px-4 pt-3 pb-[calc(0.75rem+env(safe-area-inset-bottom,0px))] md:px-gutter-xl md:pt-gutter-md md:pb-gutter-xl">
+          <div className="shrink-0 min-w-0 overflow-hidden border-t border-light-surface-container-high md:border-light-outline-variant/35 bg-light-surface-container-lowest px-4 pt-3 pb-[calc(0.75rem+env(safe-area-inset-bottom,0px))] md:px-6 md:py-4">
             {footer}
           </div>
         )}

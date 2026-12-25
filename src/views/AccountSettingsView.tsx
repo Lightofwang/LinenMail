@@ -1,4 +1,5 @@
 import React, { useEffect, useRef, useState } from 'react';
+import appIconImg from '../assets/images/linenmail_app_icon_1796396538004.jpg';
 import {
   MOBILE_PROVIDER_PRESETS,
   MobileAccountCenter,
@@ -85,6 +86,58 @@ function formatBackupTimestamp(raw?: string): string {
   return `${y}-${m}-${d} ${hh}:${mm}`;
 }
 
+function evaluateDesktopPassphraseStrength(pass: string): {
+  level: 0 | 1 | 2 | 3;
+  label: string;
+  textClass: string;
+  barClass: string;
+} {
+  if (!pass) {
+    return {
+      level: 0,
+      label: '至少 6 位口令',
+      textClass: 'text-light-on-surface-variant',
+      barClass: 'bg-light-outline-variant/40',
+    };
+  }
+  const len = Array.from(pass).length;
+  if (len < BACKUP_MIN_PASSPHRASE_CHARS) {
+    return {
+      level: 1,
+      label: '口令过短',
+      textClass: 'text-light-error',
+      barClass: 'bg-light-error',
+    };
+  }
+  let kinds = 0;
+  if (/[a-z]/.test(pass)) kinds += 1;
+  if (/[A-Z]/.test(pass)) kinds += 1;
+  if (/\d/.test(pass)) kinds += 1;
+  if (/[^A-Za-z0-9]/.test(pass)) kinds += 1;
+  if (len >= 12 && kinds >= 3) {
+    return {
+      level: 3,
+      label: '强口令',
+      textClass: 'text-light-secondary',
+      barClass: 'bg-light-secondary',
+    };
+  }
+  if (len >= 8 && kinds >= 2) {
+    return {
+      level: 2,
+      label: '中等强度',
+      textClass: 'text-amber-700',
+      barClass: 'bg-amber-500',
+    };
+  }
+  return {
+    level: 1,
+    label: '建议增加长度与字符种类',
+    textClass: 'text-light-primary',
+    barClass: 'bg-light-primary',
+  };
+}
+
 interface AccountSettingsViewProps {
   profile: UserProfile;
   accounts: ConnectedAccount[];
@@ -152,6 +205,8 @@ export const AccountSettingsView: React.FC<AccountSettingsViewProps> = ({
 
   // Add Account Modal
   const [accountModalOpen, setAccountModalOpen] = useState(false);
+  const [showDesktopAdvancedMail, setShowDesktopAdvancedMail] = useState(false);
+  const [showNewPass, setShowNewPass] = useState(false);
 
   // CardDAV Sync Modal state
   const [cardDavOpen, setCardDavOpen] = useState(false);
@@ -239,6 +294,8 @@ export const AccountSettingsView: React.FC<AccountSettingsViewProps> = ({
   const handleCloseAccountModal = () => {
     setAccountModalOpen(false);
     setNewPass('');
+    setShowNewPass(false);
+    setShowDesktopAdvancedMail(false);
     setTestResult(null);
   };
 
@@ -1050,16 +1107,6 @@ export const AccountSettingsView: React.FC<AccountSettingsViewProps> = ({
     }
   };
 
-  const handleSelectProvider = (key: ProviderKey) => {
-    setSelectedProvider(key);
-    const p = EMAIL_PROVIDER_PRESETS[key];
-    setImapHost(p.imapHost);
-    setImapPort(String(p.imapPort));
-    setSmtpHost(p.smtpHost);
-    setSmtpPort(String(p.smtpPort));
-    setTestResult(null);
-  };
-
   const handleTestAccountModal = async () => {
     setTestingConn(true);
     setTestResult(null);
@@ -1310,450 +1357,528 @@ export const AccountSettingsView: React.FC<AccountSettingsViewProps> = ({
         onTriggerContactsFileImport={() => void handleImportFileClick()}
       />
 
-      {/* Desktop >= md Layout (100% Untouched Zero Regression) */}
-      <div className="hidden md:flex md:flex-col flex-1 min-h-0 w-full overflow-hidden">
-      {/* Fixed Contextual Header Banner */}
-      <div className="shrink-0 z-20 w-full bg-light-surface">
-        <div
-          className={`w-full max-w-[1720px] mx-auto px-3 ${
-            hasTopBanner ? 'pt-1' : 'pt-[calc(0.25rem+env(safe-area-inset-top,0px))]'
-          } pb-1 md:px-6 md:pt-3 md:pb-3`}
+      {/* Desktop >= md Layout (Stitch Unified Warm-Paper Shell — Zero Text Pills) */}
+      <div className="hidden md:flex md:flex-col flex-1 min-h-0 w-full overflow-hidden bg-light-surface">
+        {/* Seamless Warm-Paper Top Bar (Aligned with D1 AppHeader) */}
+        <header
+          className={`shrink-0 z-20 w-full bg-light-surface border-b border-light-outline-variant/35 px-6 ${
+            hasTopBanner ? 'py-2' : 'py-2'
+          }`}
         >
-          <header className="w-full min-w-0 h-11 md:h-auto px-0.5 md:bg-light-surface-container-lowest md:rounded-xl md:px-gutter-lg md:py-gutter-md md:shadow-[0_8px_28px_-6px_rgba(35,25,20,0.06)] flex items-center justify-between gap-2 md:gap-gutter-lg">
-        <div className="flex items-center gap-2 md:gap-gutter-md min-w-0">
-          <button
-            type="button"
-            onClick={onBackToInbox}
-            className="hidden md:inline-flex items-center gap-gutter-xs min-h-[40px] px-3 md:px-gutter-md py-gutter-xs rounded-full bg-light-surface-container-low text-light-on-surface hover:bg-light-surface-container font-label text-label-md transition-colors duration-state-change focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-light-primary shrink-0 whitespace-nowrap cursor-pointer"
-          >
-            <span className="material-symbols-outlined text-title-md" aria-hidden="true">
-              arrow_back
-            </span>
-            <span>返回收件箱</span>
-          </button>
-
-          <span className="hidden md:block h-5 w-px bg-light-outline-variant/50 shrink-0" aria-hidden="true" />
-
-          <span
-            className="md:hidden material-symbols-outlined text-[20px] text-light-primary material-symbols-filled shrink-0"
-            aria-hidden="true"
-          >
-            manage_accounts
-          </span>
-
-          <h1 className="font-headline text-title-lg text-light-on-surface truncate">
-            账户与管理
-          </h1>
-        </div>
-
-        <div className="flex items-center gap-2 md:gap-gutter-md shrink-0">
-          <span className="inline-flex items-center gap-1 font-label text-label-sm sm:text-label-md text-light-on-surface-variant whitespace-nowrap">
-            <span className="material-symbols-outlined text-body-md text-light-secondary" aria-hidden="true">
-              check_circle
-            </span>
-            <span>更改自动生效</span>
-          </span>
-          <button
-            type="button"
-            onClick={() => onNavigate('system-settings')}
-            className="hidden md:inline-flex items-center gap-gutter-xs px-gutter-md py-gutter-sm rounded-full bg-light-surface-container-low text-light-on-surface hover:bg-light-surface-container font-label text-label-md transition-colors duration-state-change whitespace-nowrap cursor-pointer"
-          >
-            <span className="material-symbols-outlined text-title-md" aria-hidden="true">
-              tune
-            </span>
-            <span>系统设置</span>
-          </button>
-        </div>
-          </header>
-        </div>
-      </div>
-
-      {/* Main 2-Column Account & Preferences Layout (Independent Scroll Area) */}
-      <div className="flex-1 min-h-0 w-full overflow-y-auto overflow-x-clip linen-scroll">
-        <main className="w-full max-w-[1720px] mx-auto min-w-0 grid grid-cols-12 gap-4 md:gap-gutter-xl items-start px-3 pt-2 pb-[calc(6rem+env(safe-area-inset-bottom,0px))] md:px-6 md:pt-3 md:pb-8">
-          {/* Left Column: Identity Block & Section Anchor Nav */}
-          <aside className="col-span-12 lg:col-span-4 min-w-0 flex flex-col gap-4 md:gap-gutter-lg lg:sticky lg:top-3">
-          {/* Identity Card */}
-          <section
-            aria-label="个人资料卡片"
-            className="bg-light-surface-container-lowest rounded-xl p-5 sm:p-gutter-xl shadow-[0_12px_36px_-8px_rgba(35,25,20,0.07)] flex flex-col items-center text-center gap-gutter-md min-w-0"
-          >
-            <div className="w-20 h-20 rounded-full bg-light-primary-container text-light-on-primary-container flex items-center justify-center">
-              <span className="font-headline text-display-lg-mobile">{profile.initial}</span>
-            </div>
-
-            <div className="flex flex-col gap-gutter-xs">
-              <h2 className="font-headline text-headline-md text-light-on-surface">{profile.name}</h2>
-              <p className="font-mono text-mono-sm text-light-on-surface-variant">
-                {defaultAccount?.email || profile.primaryEmail}
-              </p>
-            </div>
-
-            <button
-              type="button"
-              onClick={() => {
-                setNameDraft(profile.name);
-                setInitialDraft(profile.initial);
-                setProfileModalOpen(true);
-              }}
-              className="inline-flex items-center justify-center gap-gutter-xs px-gutter-md py-gutter-sm rounded-full bg-light-surface-container-low text-light-on-surface transition-colors duration-state-change hover:bg-light-surface-container focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-light-primary cursor-pointer"
-            >
-              <span className="material-symbols-outlined text-title-md" aria-hidden="true">
-                edit
-              </span>
-              <span className="font-label text-label-lg">编辑个人资料</span>
-            </button>
-          </section>
-
-          {/* Section Navigation */}
-          <nav
-            aria-label="设置分组导航"
-            className="bg-light-surface-container-lowest/80 rounded-xl p-gutter-md flex flex-col gap-gutter-xs"
-          >
-            {[
-              { id: 'accounts-section', icon: 'alternate_email', label: '关联邮箱账户' },
-              { id: 'contacts-sync-section', icon: 'contacts', label: '通讯录同步与导入' },
-              { id: 'signature-section', icon: 'draw', label: '默认邮件签名' },
-              { id: 'security-section', icon: 'shield', label: '安全与设备管理' },
-            ].map((item) => {
-              const active = activeNav === item.id;
-              return (
-                <button
-                  key={item.id}
-                  type="button"
-                  onClick={() => scrollToSection(item.id)}
-                  className={`flex items-center gap-gutter-sm px-gutter-md py-gutter-sm rounded-lg font-label text-label-lg transition-colors duration-state-change text-left cursor-pointer ${
-                    active
-                      ? 'bg-light-surface-container-low text-light-on-surface'
-                      : 'text-light-on-surface-variant hover:bg-light-surface-container-low'
-                  }`}
-                >
-                  <span
-                    className={`material-symbols-outlined text-title-md ${
-                      active ? 'text-light-primary' : ''
-                    }`}
-                    aria-hidden="true"
-                  >
-                    {item.icon}
-                  </span>
-                  <span>{item.label}</span>
-                </button>
-              );
-            })}
-
-            <div className="h-px bg-light-surface-container-high my-gutter-xs" aria-hidden="true" />
-
-            <button
-              type="button"
-              onClick={() => onNavigate('onboarding')}
-              className="flex items-center gap-gutter-sm px-gutter-md py-gutter-sm rounded-lg font-label text-label-md text-light-primary hover:bg-light-surface-container-low transition-colors duration-state-change text-left cursor-pointer"
-            >
-              <span className="material-symbols-outlined text-title-md" aria-hidden="true">
-                cable
-              </span>
-              <span>打开邮箱初始化连接向导</span>
-            </button>
-          </nav>
-        </aside>
-
-        {/* Right Column: Grouped Settings Sections */}
-        <div className="col-span-12 lg:col-span-8 min-w-0 flex flex-col gap-4 md:gap-gutter-lg">
-          {/* Section 1: Connected Email Accounts */}
-          <section
-            id="accounts-section"
-            className="bg-light-surface-container-lowest rounded-xl p-4 sm:p-gutter-xl shadow-[0_12px_36px_-8px_rgba(35,25,20,0.07)] flex flex-col gap-gutter-md scroll-mt-3 min-w-0"
-          >
-            <div className="flex flex-wrap items-center justify-between gap-3">
-              <div className="flex flex-col gap-gutter-xs min-w-0 flex-1">
-                <h2 className="font-headline text-headline-md text-light-on-surface">
-                  关联邮箱账户
-                </h2>
-                <p className="font-body text-body-sm text-light-on-surface-variant">
-                  在一个收件箱内统一收发多个邮箱地址的往来信件。
-                </p>
-              </div>
+          <div className="w-full max-w-[1720px] mx-auto min-h-[42px] flex items-center justify-between gap-4">
+            <div className="flex items-center gap-4 min-w-0">
               <button
                 type="button"
-                onClick={() => setAccountModalOpen(true)}
-                className="inline-flex items-center justify-center gap-gutter-xs min-h-[40px] px-4 py-gutter-sm rounded-full bg-light-surface-container-low text-light-on-surface hover:bg-light-surface-container transition-colors duration-state-change shrink-0 whitespace-nowrap cursor-pointer"
+                onClick={onBackToInbox}
+                className="flex items-center gap-2.5 shrink-0 rounded-lg py-1 pr-1.5 hover:bg-light-surface-container-low/70 transition-colors cursor-pointer"
+                title="返回收件箱"
               >
-                <span className="material-symbols-outlined text-title-md" aria-hidden="true">
-                  add
+                <img
+                  src={appIconImg}
+                  alt="素笺"
+                  className="w-8 h-8 rounded-lg object-cover shadow-xs shrink-0"
+                />
+                <span className="font-headline text-title-lg font-semibold text-light-on-surface tracking-tight">
+                  素笺
                 </span>
-                <span className="font-label text-label-md sm:text-label-lg">添加关联邮箱</span>
               </button>
+
+              <span className="h-5 w-px bg-light-outline-variant/45 shrink-0" aria-hidden="true" />
+
+              <nav className="flex items-center gap-1" aria-label="主工作区切换">
+                <button
+                  type="button"
+                  onClick={onBackToInbox}
+                  className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg font-label text-label-lg text-light-on-surface-variant hover:text-light-on-surface hover:bg-light-surface-container-low/75 transition-colors duration-state-change whitespace-nowrap cursor-pointer"
+                >
+                  <span className="material-symbols-outlined text-[18px]" aria-hidden="true">
+                    mail
+                  </span>
+                  <span>邮件</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => onNavigate('contacts')}
+                  className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg font-label text-label-lg text-light-on-surface-variant hover:text-light-on-surface hover:bg-light-surface-container-low/75 transition-colors duration-state-change whitespace-nowrap cursor-pointer"
+                >
+                  <span className="material-symbols-outlined text-[18px]" aria-hidden="true">
+                    contacts
+                  </span>
+                  <span>联系人</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => onNavigate('system-settings')}
+                  className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg font-label text-label-lg text-light-on-surface-variant hover:text-light-on-surface hover:bg-light-surface-container-low/75 transition-colors duration-state-change whitespace-nowrap cursor-pointer"
+                >
+                  <span className="material-symbols-outlined text-[18px]" aria-hidden="true">
+                    tune
+                  </span>
+                  <span>系统设置</span>
+                </button>
+                <button
+                  type="button"
+                  aria-current="page"
+                  className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-light-surface-container-low text-light-primary font-label text-label-lg font-semibold transition-colors duration-state-change whitespace-nowrap cursor-pointer"
+                >
+                  <span
+                    className="material-symbols-outlined text-[18px] material-symbols-filled"
+                    aria-hidden="true"
+                  >
+                    manage_accounts
+                  </span>
+                  <span>账户与同步</span>
+                </button>
+              </nav>
             </div>
 
-            <ul className="flex flex-col gap-gutter-sm min-w-0">
-              {accounts.map((acc) => (
-                <li
-                  key={acc.id}
-                  className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3 p-3.5 sm:p-gutter-md rounded-lg bg-light-surface-container-low min-w-0"
+            <div className="flex items-center gap-3 shrink-0">
+              <span className="inline-flex items-center gap-1.5 font-label text-label-sm text-light-on-surface-variant whitespace-nowrap">
+                <span className="w-1.5 h-1.5 rounded-full bg-light-secondary shrink-0" aria-hidden="true" />
+                <span>更改自动生效</span>
+              </span>
+              <div
+                className="w-8 h-8 rounded-full bg-light-primary-container text-light-on-primary-container flex items-center justify-center font-headline text-label-lg shrink-0 select-none"
+                title={profile.name}
+                aria-hidden="true"
+              >
+                {profile.initial}
+              </div>
+            </div>
+          </div>
+        </header>
+
+        {/* Main 2-Column Account & Sync Center (Left 220px Warm-Paper Directory + Centered 780px White Card Stream) */}
+        <div className="flex-1 min-h-0 w-full overflow-y-auto overflow-x-clip linen-scroll">
+          <main className="w-full max-w-[1200px] mx-auto px-6 py-6 flex items-start gap-8">
+            {/* Left 220px Single-Layer Warm-Paper Directory */}
+            <aside className="w-[220px] shrink-0 sticky top-6 flex flex-col gap-4">
+              {/* Compact Identity Block */}
+              <div className="px-2 flex flex-col gap-3">
+                <div className="flex items-center gap-3 min-w-0">
+                  <div className="w-11 h-11 rounded-full bg-light-primary-container text-light-on-primary-container flex items-center justify-center font-headline text-title-lg shrink-0 select-none">
+                    {profile.initial}
+                  </div>
+                  <div className="flex flex-col min-w-0 flex-1">
+                    <h2 className="font-headline text-title-md font-semibold text-light-on-surface truncate">
+                      {profile.name}
+                    </h2>
+                    <p className="font-mono text-[11px] text-light-on-surface-variant truncate">
+                      {defaultAccount?.email || profile.primaryEmail}
+                    </p>
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setNameDraft(profile.name);
+                    setInitialDraft(profile.initial);
+                    setProfileModalOpen(true);
+                  }}
+                  className="w-full inline-flex items-center justify-center gap-1.5 h-8 px-3 rounded-lg bg-light-surface-container-low/90 border border-light-outline-variant/35 text-light-on-surface hover:bg-light-surface-container font-label text-label-sm transition-colors duration-state-change focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-light-primary cursor-pointer"
                 >
-                  <div className="flex items-center gap-3 sm:gap-gutter-md min-w-0 flex-1">
-                    <span
-                      className={`w-10 h-10 rounded-full flex items-center justify-center font-label text-label-md shrink-0 ${
-                        acc.isDefault
-                          ? 'bg-light-primary text-light-on-primary'
-                          : 'bg-light-surface-container-highest text-light-on-surface'
+                  <span className="material-symbols-outlined text-[15px]" aria-hidden="true">
+                    edit
+                  </span>
+                  <span>编辑个人资料</span>
+                </button>
+              </div>
+
+              <div className="h-px bg-light-outline-variant/30 mx-2" aria-hidden="true" />
+
+              {/* Single-Layer Anchor Navigation */}
+              <nav aria-label="账户与同步目录" className="flex flex-col gap-1">
+                <span className="px-3 pb-1 font-label text-[11px] font-semibold tracking-wider text-light-on-surface-variant/80">
+                  账户与跨端同步
+                </span>
+                {[
+                  { id: 'accounts-section', icon: 'alternate_email', label: '关联邮箱账户' },
+                  { id: 'contacts-sync-section', icon: 'contacts', label: '通讯录同步与导入' },
+                  { id: 'backup-sync-section', icon: 'encrypted', label: '跨端加密备份' },
+                  { id: 'signature-section', icon: 'draw', label: '发信落款签名' },
+                  { id: 'security-section', icon: 'shield', label: '本地安全与数据' },
+                ].map((item) => {
+                  const active = activeNav === item.id;
+                  return (
+                    <button
+                      key={item.id}
+                      type="button"
+                      onClick={() => scrollToSection(item.id)}
+                      className={`flex items-center gap-2.5 px-3 py-2 rounded-lg font-label text-label-lg transition-colors duration-state-change text-left cursor-pointer ${
+                        active
+                          ? 'bg-light-surface-container-low text-light-primary font-semibold'
+                          : 'text-light-on-surface-variant hover:text-light-on-surface hover:bg-light-surface-container-low/65'
                       }`}
                     >
-                      {acc.badgeChar}
-                    </span>
-                    <div className="flex flex-col min-w-0 flex-1">
-                      <span className="font-title text-title-md text-light-on-surface truncate">
-                        {acc.email}
+                      <span
+                        className={`material-symbols-outlined text-[18px] shrink-0 ${
+                          active ? 'text-light-primary material-symbols-filled' : ''
+                        }`}
+                        aria-hidden="true"
+                      >
+                        {item.icon}
                       </span>
-                      <span className="font-body text-body-sm text-light-on-surface-variant break-words">
-                        {acc.description}
-                        {acc.imapHost ? ` · ${acc.imapHost}:${acc.imapPort || 993}` : ''}
-                        {acc.lastSyncAt ? ` · 上次同步 ${acc.lastSyncAt}` : ''}
+                      <span className="truncate">{item.label}</span>
+                    </button>
+                  );
+                })}
+
+                <div className="h-px bg-light-outline-variant/30 my-2 mx-2" aria-hidden="true" />
+
+                <button
+                  type="button"
+                  onClick={() => onNavigate('onboarding')}
+                  className="flex items-center gap-2.5 px-3 py-2 rounded-lg font-label text-label-md text-light-primary hover:bg-light-surface-container-low/75 transition-colors duration-state-change text-left cursor-pointer"
+                >
+                  <span className="material-symbols-outlined text-[18px] shrink-0" aria-hidden="true">
+                    cable
+                  </span>
+                  <span className="truncate">邮箱初始化连接向导</span>
+                </button>
+              </nav>
+            </aside>
+
+            {/* Right Centered Max-780px Pure White 16px Card Stream */}
+            <div className="flex-1 min-w-0">
+              <div className="w-full max-w-[780px] mx-auto flex flex-col gap-5 pb-10">
+                {/* Card 1: Connected Email Accounts */}
+                <section
+                  id="accounts-section"
+                  className="bg-light-surface-container-lowest rounded-2xl border border-light-outline-variant/30 shadow-[0_6px_24px_-10px_rgba(35,25,20,0.06)] p-6 flex flex-col gap-4 scroll-mt-6 min-w-0"
+                >
+                  <div className="flex items-start justify-between gap-4">
+                    <div className="flex flex-col gap-1 min-w-0 flex-1">
+                      <div className="flex items-center gap-2">
+                        <h2 className="font-headline text-title-lg font-semibold text-light-on-surface">
+                          关联邮箱账户
+                        </h2>
+                        <span className="px-2 py-0.5 rounded-md bg-light-surface-container-low font-mono text-[11px] text-light-on-surface-variant tabular-nums">
+                          {accounts.length} 个账户
+                        </span>
+                      </div>
+                      <p className="font-body text-body-sm text-light-on-surface-variant">
+                        在一个收件箱内统一收发多个个人或企业邮箱地址的往来信件。
+                      </p>
+                    </div>
+                    <button
+                      type="button"
+                      aria-label="添加关联邮箱"
+                      title="添加关联邮箱"
+                      onClick={() => {
+                        setShowDesktopAdvancedMail(false);
+                        setAccountModalOpen(true);
+                      }}
+                      className="w-8 h-8 rounded-full bg-light-surface-container-low text-light-primary hover:bg-light-surface-container inline-flex items-center justify-center transition-colors duration-state-change shrink-0 cursor-pointer"
+                    >
+                      <span className="material-symbols-outlined text-[20px]" aria-hidden="true">
+                        add
+                      </span>
+                    </button>
+                  </div>
+
+                  <ul className="flex flex-col divide-y divide-light-outline-variant/25 rounded-xl border border-light-outline-variant/25 bg-light-surface-container-low/35 overflow-hidden min-w-0">
+                    {accounts.map((acc) => (
+                      <li
+                        key={acc.id}
+                        className="flex items-center justify-between gap-4 px-4 py-3.5 hover:bg-light-surface-container-low/60 transition-colors min-w-0"
+                      >
+                        <div className="flex items-center gap-3 min-w-0 flex-1">
+                          <span
+                            className={`w-9 h-9 rounded-full flex items-center justify-center font-label text-label-md shrink-0 ${
+                              acc.isDefault
+                                ? 'bg-light-primary text-light-on-primary'
+                                : 'bg-light-surface-container-highest text-light-on-surface'
+                            }`}
+                          >
+                            {acc.badgeChar}
+                          </span>
+                          <div className="flex flex-col min-w-0 flex-1">
+                            <div className="flex items-center gap-2 min-w-0">
+                              <span
+                                className="w-2 h-2 rounded-full bg-light-secondary shrink-0"
+                                title="已连接"
+                                aria-hidden="true"
+                              />
+                              <span className="font-title text-title-sm font-semibold text-light-on-surface truncate">
+                                {acc.email}
+                              </span>
+                              {acc.isDefault && (
+                                <span className="px-1.5 py-0.5 rounded-md bg-light-secondary-container/75 text-light-on-secondary-container font-label text-[11px] font-medium shrink-0">
+                                  默认
+                                </span>
+                              )}
+                            </div>
+                            <span className="font-body text-label-sm text-light-on-surface-variant truncate mt-0.5">
+                              {acc.description}
+                              {acc.imapHost ? ` · ${acc.imapHost}:${acc.imapPort || 993}` : ''}
+                              {acc.lastSyncAt ? ` · 上次同步 ${acc.lastSyncAt}` : ''}
+                            </span>
+                          </div>
+                        </div>
+
+                        <div className="flex items-center gap-1.5 shrink-0">
+                          {!acc.isDefault && (
+                            <>
+                              <button
+                                type="button"
+                                onClick={() => onSetDefaultAccount(acc.id)}
+                                className="px-2.5 py-1.5 rounded-lg bg-light-surface-container-lowest border border-light-outline-variant/35 text-light-on-surface-variant hover:text-light-on-surface hover:bg-light-surface-container font-label text-label-sm transition-colors duration-state-change whitespace-nowrap cursor-pointer"
+                              >
+                                设为默认
+                              </button>
+                              <button
+                                type="button"
+                                aria-label={`移除账户 ${acc.email}`}
+                                title={`移除账户 ${acc.email}`}
+                                onClick={() => void onDeleteAccount(acc.id)}
+                                className="w-8 h-8 rounded-lg inline-flex items-center justify-center text-light-on-surface-variant hover:bg-light-error-container hover:text-light-on-error-container transition-colors cursor-pointer shrink-0"
+                              >
+                                <span className="material-symbols-outlined text-[18px]" aria-hidden="true">
+                                  delete_outline
+                                </span>
+                              </button>
+                            </>
+                          )}
+                        </div>
+                      </li>
+                    ))}
+                  </ul>
+                </section>
+
+                {/* Card 2: Contacts Directory Sync & Import */}
+                <section
+                  id="contacts-sync-section"
+                  className="bg-light-surface-container-lowest rounded-2xl border border-light-outline-variant/30 shadow-[0_6px_24px_-10px_rgba(35,25,20,0.06)] p-6 flex flex-col gap-4 scroll-mt-6 min-w-0"
+                >
+                  <div className="flex flex-col gap-1 min-w-0">
+                    <h2 className="font-headline text-title-lg font-semibold text-light-on-surface">
+                      通讯录同步与导入
+                    </h2>
+                    <p className="font-body text-body-sm text-light-on-surface-variant">
+                      同步企业邮箱或云端 CardDAV 通讯录，或导入本地 VCF / CSV 联系人文件，自动支持写信收件人中文与拼音首字母联想。
+                    </p>
+                  </div>
+
+                  <div className="bg-light-surface-container-low/70 border border-light-outline-variant/25 rounded-xl px-4 py-3 flex flex-wrap items-center justify-between gap-2">
+                    <div className="flex items-center gap-2 min-w-0">
+                      <span className="material-symbols-outlined text-[18px] text-light-primary shrink-0" aria-hidden="true">
+                        contacts
+                      </span>
+                      <span className="font-label text-label-md text-light-on-surface tabular-nums">
+                        已导入 / 同步通讯录：{directoryContactCount} 位联系人
+                      </span>
+                    </div>
+                    <span className="font-mono text-label-sm text-light-on-surface-variant tabular-nums">
+                      {lastSyncInfo || '尚未通过 CardDAV 同步'}
+                    </span>
+                  </div>
+
+                  <div className="flex flex-wrap items-center gap-2.5">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setCardDavError(null);
+                        setCardDavSuccess(null);
+                        setCardDavOpen(true);
+                      }}
+                      className="inline-flex items-center justify-center gap-1.5 h-10 px-4 rounded-xl bg-light-primary text-light-on-primary hover:bg-light-primary-container font-label text-label-md transition-colors duration-state-change whitespace-nowrap cursor-pointer"
+                    >
+                      <span className="material-symbols-outlined text-[18px]" aria-hidden="true">
+                        sync
+                      </span>
+                      <span>同步企业通讯录</span>
+                    </button>
+
+                    <button
+                      type="button"
+                      disabled={importingFile}
+                      onClick={() => void handleImportFileClick()}
+                      className="inline-flex items-center justify-center gap-1.5 h-10 px-4 rounded-xl bg-light-surface-container-low border border-light-outline-variant/40 text-light-on-surface hover:bg-light-surface-container font-label text-label-md transition-colors duration-state-change whitespace-nowrap cursor-pointer disabled:opacity-60"
+                    >
+                      <span className="material-symbols-outlined text-[18px]" aria-hidden="true">
+                        upload_file
+                      </span>
+                      <span>{importingFile ? '导入中...' : '导入 VCF / CSV'}</span>
+                    </button>
+
+                    <button
+                      type="button"
+                      onClick={() => onNavigate('contacts')}
+                      className="inline-flex items-center gap-1 px-3 py-2 rounded-lg font-label text-label-md text-light-primary hover:bg-light-surface-container-low transition-colors duration-state-change whitespace-nowrap cursor-pointer ml-auto"
+                    >
+                      <span>查看联系人 →</span>
+                    </button>
+                  </div>
+
+                  {contactSyncToast && (
+                    <div
+                      role="status"
+                      aria-live="polite"
+                      className="px-3.5 py-2.5 rounded-xl bg-light-secondary-container/70 text-light-on-secondary-container font-label text-label-sm"
+                    >
+                      {contactSyncToast}
+                    </div>
+                  )}
+                </section>
+
+                {/* Card 3: Cross-Device Encrypted Config Backup (.linenbackup) */}
+                <section
+                  id="backup-sync-section"
+                  className="bg-light-surface-container-lowest rounded-2xl border border-light-outline-variant/30 shadow-[0_6px_24px_-10px_rgba(35,25,20,0.06)] p-6 flex flex-col gap-4 scroll-mt-6 min-w-0"
+                >
+                  <div className="flex flex-col gap-1 min-w-0">
+                    <h2 className="font-headline text-title-lg font-semibold text-light-on-surface">
+                      跨端加密配置备份
+                    </h2>
+                    <p className="font-body text-body-sm text-light-on-surface-variant">
+                      在桌面端与 Android / 鸿蒙移动端之间零云端中转迁移全部账号授权码、AI 模型、标签、规则与通讯录。
+                    </p>
+                  </div>
+
+                  {/* Teal AES-256-GCM Info Card + 6px Stat Badges */}
+                  <div className="rounded-xl bg-light-secondary-container/45 border border-light-secondary/20 p-4 flex flex-col gap-3">
+                    <div className="flex items-start gap-3">
+                      <div className="w-9 h-9 rounded-lg bg-light-surface-container-lowest/90 text-light-secondary flex items-center justify-center shrink-0">
+                        <span className="material-symbols-outlined text-[20px]" aria-hidden="true">
+                          encrypted
+                        </span>
+                      </div>
+                      <div className="flex flex-col gap-1 min-w-0 flex-1">
+                        <div className="flex flex-wrap items-center gap-2">
+                          <span className="font-title text-title-sm font-semibold text-light-on-secondary-container">
+                            AES-256-GCM 本地端到端加密信封
+                          </span>
+                          <span className="px-1.5 py-0.5 rounded-md bg-light-surface-container-lowest/85 font-mono text-[11px] text-light-secondary">
+                            .linenbackup
+                          </span>
+                        </div>
+                        <p className="font-body text-label-sm text-light-on-secondary-container/85 leading-relaxed">
+                          使用你自定义的独立口令通过 PBKDF2-HMAC-SHA256 派生密钥加密，不包含历史邮件正文与附件，换机恢复后同步即可自动拉取邮件。
+                        </p>
+                      </div>
+                    </div>
+
+                    {/* 6px Micro Stat Badges */}
+                    <div className="flex flex-wrap items-center gap-1.5 pt-0.5">
+                      <span className="px-2 py-0.5 rounded-md bg-light-surface-container-lowest/85 border border-light-secondary/15 font-mono text-[11px] text-light-on-secondary-container tabular-nums">
+                        {accounts.length} 邮箱
+                      </span>
+                      <span className="px-2 py-0.5 rounded-md bg-light-surface-container-lowest/85 border border-light-secondary/15 font-mono text-[11px] text-light-on-secondary-container tabular-nums">
+                        {llmProfilesCount} AI 模型
+                      </span>
+                      <span className="px-2 py-0.5 rounded-md bg-light-surface-container-lowest/85 border border-light-secondary/15 font-mono text-[11px] text-light-on-secondary-container tabular-nums">
+                        {labelsCount} 标签
+                      </span>
+                      <span className="px-2 py-0.5 rounded-md bg-light-surface-container-lowest/85 border border-light-secondary/15 font-mono text-[11px] text-light-on-secondary-container tabular-nums">
+                        {filterRulesCount} 规则
+                      </span>
+                      <span className="px-2 py-0.5 rounded-md bg-light-surface-container-lowest/85 border border-light-secondary/15 font-mono text-[11px] text-light-on-secondary-container tabular-nums">
+                        {directoryContactCount} 联系人
                       </span>
                     </div>
                   </div>
 
-                  <div className="flex items-center justify-end gap-gutter-xs shrink-0 self-end sm:self-auto">
-                    {acc.isDefault ? (
-                      <span className="px-3 py-1 rounded-full bg-light-secondary-container text-light-on-secondary-container font-label text-label-md whitespace-nowrap">
-                        默认发信
+                  {/* 12px Primary & Secondary Action Buttons */}
+                  <div className="flex flex-wrap items-center gap-2.5">
+                    <button
+                      type="button"
+                      onClick={handleOpenBackupExport}
+                      className="inline-flex items-center justify-center gap-1.5 h-10 px-4 rounded-xl bg-light-primary text-light-on-primary hover:bg-light-primary-container font-label text-label-md transition-colors duration-state-change whitespace-nowrap cursor-pointer"
+                    >
+                      <span className="material-symbols-outlined text-[18px]" aria-hidden="true">
+                        download
                       </span>
-                    ) : (
-                      <>
-                        <button
-                          type="button"
-                          onClick={() => onSetDefaultAccount(acc.id)}
-                          className="font-label text-label-md text-light-on-surface-variant hover:text-light-on-surface px-3 py-1.5 rounded-full bg-light-surface-container-lowest/80 sm:bg-transparent hover:bg-light-surface-container transition-colors duration-state-change whitespace-nowrap cursor-pointer"
-                        >
-                          设为默认
-                        </button>
-                        <button
-                          type="button"
-                          aria-label={`移除账户 ${acc.email}`}
-                          onClick={() => void onDeleteAccount(acc.id)}
-                          className="w-9 h-9 rounded-full inline-flex items-center justify-center text-light-on-surface-variant hover:bg-light-error-container hover:text-light-on-error-container transition-colors cursor-pointer shrink-0"
-                        >
-                          <span className="material-symbols-outlined text-title-md" aria-hidden="true">
-                            delete_outline
-                          </span>
-                        </button>
-                      </>
+                      <span>导出加密备份</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={handleOpenBackupRestore}
+                      className="inline-flex items-center justify-center gap-1.5 h-10 px-4 rounded-xl bg-light-surface-container-low border border-light-outline-variant/40 text-light-on-surface hover:bg-light-surface-container font-label text-label-md transition-colors duration-state-change whitespace-nowrap cursor-pointer"
+                    >
+                      <span className="material-symbols-outlined text-[18px]" aria-hidden="true">
+                        upload
+                      </span>
+                      <span>从备份恢复配置</span>
+                    </button>
+                  </div>
+
+                  {!isNativeClient && (
+                    <p className="font-body text-label-sm text-light-on-surface-variant">
+                      当前为网页预览模式，配置加密导出与恢复仅在素笺桌面端或 Android 客户端中可用。
+                    </p>
+                  )}
+                </section>
+
+                {/* Card 4: Default Email Signature */}
+                <section
+                  id="signature-section"
+                  className="bg-light-surface-container-lowest rounded-2xl border border-light-outline-variant/30 shadow-[0_6px_24px_-10px_rgba(35,25,20,0.06)] p-6 flex flex-col gap-3.5 scroll-mt-6 min-w-0"
+                >
+                  <div className="flex flex-col gap-1">
+                    <h2 className="font-headline text-title-lg font-semibold text-light-on-surface">
+                      发信落款签名
+                    </h2>
+                    <p className="font-body text-body-sm text-light-on-surface-variant">
+                      自定义撰写新邮件与回复时自动附带的默认落款，修改后实时保存。
+                    </p>
+                  </div>
+
+                  <label className="flex flex-col gap-1.5">
+                    <span className="font-label text-label-md text-light-on-surface-variant">
+                      签名内容
+                    </span>
+                    <textarea
+                      rows={3}
+                      value={profile.signature}
+                      onChange={(e) => onUpdateProfile({ signature: e.target.value })}
+                      className="w-full px-3.5 py-2.5 rounded-xl bg-light-surface-container-low border border-light-outline-variant/35 font-body text-body-md text-light-on-surface focus:ring-1 focus:ring-light-primary focus:border-light-primary focus:outline-none resize-none"
+                    />
+                  </label>
+                </section>
+
+                {/* Card 5: Local Security & Data Directory */}
+                <section
+                  id="security-section"
+                  className="bg-light-surface-container-lowest rounded-2xl border border-light-outline-variant/30 shadow-[0_6px_24px_-10px_rgba(35,25,20,0.06)] p-6 flex flex-col gap-3.5 scroll-mt-6 min-w-0"
+                >
+                  <div className="flex items-center justify-between gap-3">
+                    <h2 className="font-headline text-title-lg font-semibold text-light-on-surface">
+                      本地安全与数据存储
+                    </h2>
+                    <span className="px-2 py-0.5 rounded-md bg-light-surface-container-low font-mono text-[11px] text-light-secondary">
+                      {isDesktopNative
+                        ? portableMode
+                          ? '桌面便携模式'
+                          : '本地 SQLite 加密'
+                        : isMobileNative
+                          ? '移动端本地加密'
+                          : '网页预览模式'}
+                    </span>
+                  </div>
+
+                  <div className="rounded-xl bg-light-surface-container-low/65 border border-light-outline-variant/25 px-4 py-3 flex flex-col gap-1.5">
+                    <p className="font-body text-body-sm text-light-on-surface break-all">
+                      {isMobileNative
+                        ? '运行环境：素笺 Android 客户端（本地 SQLite 加密存储）'
+                        : isNativeClient
+                          ? `运行环境：素笺桌面客户端（Tauri v2 + SQLite${portableMode ? ' 便携模式' : ''}）`
+                          : '运行环境：网页预览模式（安装桌面端或移动端客户端后自动启用本地 SQLite 与加密存储）'}
+                    </p>
+                    {isNativeClient && dataDir && (
+                      <p className="font-mono text-label-sm text-light-on-surface-variant break-all">
+                        数据目录：{dataDir}
+                      </p>
                     )}
                   </div>
-                </li>
-              ))}
-            </ul>
-          </section>
 
-          {/* Section 2: Contacts Directory Sync & Import */}
-          <section
-            id="contacts-sync-section"
-            className="bg-light-surface-container-lowest rounded-xl p-4 sm:p-gutter-xl shadow-[0_12px_36px_-8px_rgba(35,25,20,0.07)] flex flex-col gap-gutter-md scroll-mt-3 min-w-0"
-          >
-            <div className="flex flex-col gap-gutter-xs min-w-0">
-              <h2 className="font-headline text-headline-md text-light-on-surface">
-                通讯录同步与导入
-              </h2>
-              <p className="font-body text-body-sm text-light-on-surface-variant">
-                同步企业邮箱 / 云端 CardDAV 通讯录，或导入本地 VCF / CSV 联系人文件，同步后自动展示在「联系人」标签与写信收件人补全中。
-              </p>
-            </div>
-
-            <div className="bg-light-surface-container-low rounded-lg px-3.5 py-2.5 flex flex-wrap items-center justify-between gap-2">
-              <div className="flex items-center gap-2 min-w-0">
-                <span className="material-symbols-outlined text-title-md text-light-primary shrink-0" aria-hidden="true">
-                  contacts
-                </span>
-                <span className="font-label text-label-md text-light-on-surface tabular-nums">
-                  已导入 / 同步通讯录：{directoryContactCount} 位联系人
-                </span>
-              </div>
-              <span className="font-mono text-mono-sm text-light-on-surface-variant tabular-nums">
-                {lastSyncInfo || '尚未通过 CardDAV 同步'}
-              </span>
-            </div>
-
-            <div className="flex flex-wrap items-center gap-2.5">
-              <button
-                type="button"
-                onClick={() => {
-                  setCardDavError(null);
-                  setCardDavSuccess(null);
-                  setCardDavOpen(true);
-                }}
-                className="inline-flex items-center gap-1.5 min-h-[40px] px-4 py-gutter-sm rounded-full bg-light-primary text-light-on-primary hover:bg-light-primary-container font-label text-label-md transition-colors duration-state-change whitespace-nowrap cursor-pointer"
-              >
-                <span className="material-symbols-outlined text-title-sm" aria-hidden="true">
-                  sync
-                </span>
-                <span>同步企业通讯录</span>
-              </button>
-
-              <button
-                type="button"
-                disabled={importingFile}
-                onClick={() => void handleImportFileClick()}
-                className="inline-flex items-center gap-1.5 min-h-[40px] px-4 py-gutter-sm rounded-full bg-light-surface-container-low text-light-on-surface hover:bg-light-surface-container font-label text-label-md transition-colors duration-state-change whitespace-nowrap cursor-pointer disabled:opacity-60"
-              >
-                <span className="material-symbols-outlined text-title-sm" aria-hidden="true">
-                  upload_file
-                </span>
-                <span>{importingFile ? '导入中...' : '导入 VCF / CSV'}</span>
-              </button>
-
-              <button
-                type="button"
-                onClick={() => onNavigate('contacts')}
-                className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-full font-label text-label-md text-light-primary hover:bg-light-surface-container-low transition-colors duration-state-change whitespace-nowrap cursor-pointer"
-              >
-                <span>查看联系人 →</span>
-              </button>
-            </div>
-
-            {contactSyncToast && (
-              <div
-                role="status"
-                aria-live="polite"
-                className="px-3.5 py-2 rounded-lg bg-light-secondary-container/80 text-light-on-secondary-container font-label text-label-sm"
-              >
-                {contactSyncToast}
-              </div>
-            )}
-          </section>
-
-          {/* Section 3: Default Email Signature */}
-          <section
-            id="signature-section"
-            className="bg-light-surface-container-lowest rounded-xl p-4 sm:p-gutter-xl shadow-[0_12px_36px_-8px_rgba(35,25,20,0.07)] flex flex-col gap-gutter-md scroll-mt-3 min-w-0"
-          >
-            <div className="flex flex-col gap-gutter-xs">
-              <h2 className="font-headline text-headline-md text-light-on-surface">
-                默认邮件签名
-              </h2>
-              <p className="font-body text-body-sm text-light-on-surface-variant">
-                自定义撰写新邮件与回复时自动附带的默认落款。
-              </p>
-            </div>
-
-            <label className="flex flex-col gap-gutter-xs">
-              <span className="font-label text-label-md text-light-on-surface-variant">
-                签名内容
-              </span>
-              <textarea
-                rows={3}
-                value={profile.signature}
-                onChange={(e) => onUpdateProfile({ signature: e.target.value })}
-                className="w-full px-gutter-md py-gutter-sm rounded-lg bg-light-surface-container-low border-0 font-body text-body-md text-light-on-surface focus:ring-1 focus:ring-light-primary focus:outline-none resize-none"
-              />
-            </label>
-          </section>
-
-          {/* Section 4: Security & Encrypted Config Backup */}
-          <section
-            id="security-section"
-            className="bg-light-surface-container-lowest rounded-xl p-4 sm:p-gutter-xl shadow-[0_12px_36px_-8px_rgba(35,25,20,0.07)] flex flex-col gap-gutter-md scroll-mt-3 min-w-0"
-          >
-            <div className="flex flex-wrap items-center justify-between gap-gutter-md">
-              <div className="flex flex-col gap-gutter-xs min-w-0 flex-1">
-                <h2 className="font-headline text-headline-md text-light-on-surface">
-                  安全与设备管理
-                </h2>
-                <p className="font-body text-body-sm text-light-on-surface-variant break-all">
-                  {isMobileNative
-                    ? '运行环境：素笺 Android 客户端（本地 SQLite 加密存储）'
-                    : isNativeClient
-                      ? `运行环境：素笺本地客户端（Tauri v2 + SQLite${portableMode ? ' 便携模式' : ''}）${dataDir ? ` · 数据目录：${dataDir}` : ''}`
-                      : '运行环境：网页预览模式（安装桌面端或移动端客户端后自动启用本地 SQLite 与加密存储）'}
-                </p>
+                  <p className="font-body text-label-sm text-light-on-surface-variant leading-relaxed">
+                    隐私保护说明：你的邮箱授权码、API Key 与 CardDAV 凭据仅在本地 SQLite 中通过设备主密钥加密存储，零云端中转；导出备份时由你自定义的独立口令通过 PBKDF2-HMAC-SHA256 与 AES-256-GCM 二次加密。
+                  </p>
+                </section>
               </div>
             </div>
-
-            <div className="h-px bg-light-surface-container-high" aria-hidden="true" />
-
-            {/* Encrypted Config Backup & Restore Card */}
-            <div className="rounded-xl bg-light-surface-container-low/75 border border-light-outline-variant/25 p-4 flex flex-col gap-3">
-              <div className="flex flex-col gap-1 min-w-0">
-                <div className="flex items-center gap-2">
-                  <svg
-                    className="w-4.5 h-4.5 text-light-primary shrink-0"
-                    viewBox="0 0 24 24"
-                    fill="none"
-                    stroke="currentColor"
-                    strokeWidth="1.9"
-                    strokeLinecap="round"
-                    strokeLinejoin="round"
-                    aria-hidden="true"
-                  >
-                    <rect x="3" y="11" width="18" height="11" rx="2" ry="2" />
-                    <path d="M7 11V7a5 5 0 0 1 10 0v4" />
-                  </svg>
-                  <h3 className="font-title text-title-sm font-semibold text-light-on-surface">
-                    配置一键加密备份与恢复
-                  </h3>
-                </div>
-                <p className="font-body text-body-sm text-light-on-surface-variant leading-relaxed">
-                  一键加密导出所有邮箱账号与授权码、AI 模型与 API Key、CardDAV 通讯录配置、标签、筛选规则、联系人与偏好设置，跨设备（桌面端 ↔ Android）换机时可一键迁移恢复。不包含历史邮件正文与附件，恢复后同步即可自动拉取邮件。
-                </p>
-              </div>
-
-              <div className="flex flex-wrap items-center gap-2.5 pt-0.5">
-                <button
-                  type="button"
-                  onClick={handleOpenBackupExport}
-                  className="inline-flex items-center justify-center gap-1.5 px-4 py-2 rounded-full bg-light-primary text-light-on-primary hover:bg-light-primary-container font-label text-label-md transition-colors duration-state-change whitespace-nowrap cursor-pointer linen-touch-compact"
-                >
-                  <svg
-                    className="w-4 h-4 shrink-0"
-                    viewBox="0 0 24 24"
-                    fill="none"
-                    stroke="currentColor"
-                    strokeWidth="2"
-                    strokeLinecap="round"
-                    strokeLinejoin="round"
-                    aria-hidden="true"
-                  >
-                    <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4" />
-                    <polyline points="7 10 12 15 17 10" />
-                    <line x1="12" y1="15" x2="12" y2="3" />
-                  </svg>
-                  <span>导出加密备份</span>
-                </button>
-                <button
-                  type="button"
-                  onClick={handleOpenBackupRestore}
-                  className="inline-flex items-center justify-center gap-1.5 px-4 py-2 rounded-full bg-light-surface-container-lowest border border-light-outline-variant/50 text-light-on-surface hover:bg-light-surface-container font-label text-label-md transition-colors duration-state-change whitespace-nowrap cursor-pointer linen-touch-compact"
-                >
-                  <svg
-                    className="w-4 h-4 shrink-0"
-                    viewBox="0 0 24 24"
-                    fill="none"
-                    stroke="currentColor"
-                    strokeWidth="2"
-                    strokeLinecap="round"
-                    strokeLinejoin="round"
-                    aria-hidden="true"
-                  >
-                    <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4" />
-                    <polyline points="17 8 12 3 7 8" />
-                    <line x1="12" y1="3" x2="12" y2="15" />
-                  </svg>
-                  <span>从备份恢复配置</span>
-                </button>
-              </div>
-
-              {!isNativeClient && (
-                <p className="font-body text-label-sm text-light-on-surface-variant/85">
-                  当前为网页预览模式，配置加密导出与恢复仅在素笺桌面端或 Android 客户端中可用。
-                </p>
-              )}
-            </div>
-
-            {/* Restrained local encryption privacy statement */}
-            <p className="font-body text-label-sm text-light-on-surface-variant leading-relaxed">
-              隐私保护说明：你的邮箱授权码、API Key 与 CardDAV 凭据仅在本地 SQLite 中通过设备主密钥加密存储，零云端中转；导出备份时由你自定义的独立口令通过 PBKDF2-HMAC-SHA256 与 AES-256-GCM 二次加密。
-            </p>
-          </section>
+          </main>
         </div>
-      </main>
       </div>
 
       {/* Edit Profile — Full-Screen Subpage on Mobile APP, Centered Modal on Desktop */}
@@ -1763,28 +1888,28 @@ export const AccountSettingsView: React.FC<AccountSettingsViewProps> = ({
         title="编辑个人资料"
         titleId="profile-modal-title"
         subtitle="更新发件人显示名称与个人头像首字，将同步应用至所有发出信件。"
-        maxWidthClass="md:max-w-xl"
+        maxWidthClass="md:max-w-[460px]"
         footer={
-          <div className="flex items-center justify-end gap-gutter-sm">
+          <div className="flex items-center justify-end gap-2 w-full">
             <button
               type="button"
               onClick={() => setProfileModalOpen(false)}
-              className="hidden md:inline-flex items-center justify-center px-gutter-md py-gutter-sm rounded-full bg-light-surface-container-low text-light-on-surface hover:bg-light-surface-container font-label text-label-lg transition-colors duration-state-change cursor-pointer"
+              className="hidden md:inline-flex items-center justify-center h-10 px-4 rounded-xl bg-light-surface-container-low border border-light-outline-variant/40 text-light-on-surface hover:bg-light-surface-container font-label text-label-md transition-colors duration-state-change cursor-pointer"
             >
               取消
             </button>
             <button
               type="button"
               onClick={handleSaveProfileModal}
-              className="w-full md:w-auto inline-flex items-center justify-center px-gutter-lg py-gutter-sm rounded-full bg-light-primary text-light-on-primary hover:bg-light-primary-container font-label text-label-lg transition-colors duration-state-change cursor-pointer"
+              className="w-full md:w-auto inline-flex items-center justify-center h-10 px-5 rounded-xl bg-light-primary text-light-on-primary hover:bg-light-primary-container font-label text-label-md transition-colors duration-state-change cursor-pointer"
             >
               保存资料
             </button>
           </div>
         }
       >
-        <div className="flex flex-col gap-3">
-          <label className="flex flex-col gap-gutter-xs">
+        <div className="flex flex-col gap-3.5">
+          <label className="flex flex-col gap-1.5">
             <span className="font-label text-label-md text-light-on-surface-variant">
               显示名称
             </span>
@@ -1792,10 +1917,10 @@ export const AccountSettingsView: React.FC<AccountSettingsViewProps> = ({
               type="text"
               value={nameDraft}
               onChange={(e) => setNameDraft(e.target.value)}
-              className="w-full px-gutter-md py-gutter-sm rounded-lg bg-light-surface-container-low border-0 font-body text-body-md text-light-on-surface focus:ring-1 focus:ring-light-primary focus:outline-none"
+              className="w-full px-3.5 py-2.5 rounded-lg bg-light-surface-container-low border border-light-outline-variant/35 font-body text-body-md text-light-on-surface focus:ring-1 focus:ring-light-primary focus:border-light-primary focus:outline-none"
             />
           </label>
-          <label className="flex flex-col gap-gutter-xs">
+          <label className="flex flex-col gap-1.5">
             <span className="font-label text-label-md text-light-on-surface-variant">
               头像标识首字
             </span>
@@ -1804,10 +1929,10 @@ export const AccountSettingsView: React.FC<AccountSettingsViewProps> = ({
               maxLength={2}
               value={initialDraft}
               onChange={(e) => setInitialDraft(e.target.value)}
-              className="w-24 px-gutter-md py-gutter-sm rounded-lg bg-light-surface-container-low border-0 font-headline text-title-md text-light-on-surface text-center focus:ring-1 focus:ring-light-primary focus:outline-none"
+              className="w-24 px-3.5 py-2.5 rounded-lg bg-light-surface-container-low border border-light-outline-variant/35 font-headline text-title-md text-light-on-surface text-center focus:ring-1 focus:ring-light-primary focus:border-light-primary focus:outline-none"
             />
           </label>
-          <label className="flex flex-col gap-gutter-xs">
+          <label className="flex flex-col gap-1.5">
             <span className="font-label text-label-md text-light-on-surface-variant">
               默认发件账户
             </span>
@@ -1815,74 +1940,125 @@ export const AccountSettingsView: React.FC<AccountSettingsViewProps> = ({
               type="text"
               value={defaultAccount?.email || profile.primaryEmail}
               readOnly
-              className="w-full px-gutter-md py-gutter-sm rounded-lg bg-light-surface-container-low/60 border-0 font-mono text-mono-sm text-light-on-surface-variant focus:outline-none"
+              className="w-full px-3.5 py-2.5 rounded-lg bg-light-surface-container-low/60 border border-light-outline-variant/25 font-mono text-mono-sm text-light-on-surface-variant focus:outline-none"
             />
           </label>
         </div>
       </ResponsiveFormSheet>
 
-      {/* Add Connected Account — Full-Screen Subpage on Mobile APP, Centered Modal on Desktop */}
+      {/* Add Connected Account — Full-Screen Subpage on Mobile APP, Centered Modal on Desktop (Screen 10) */}
       <ResponsiveFormSheet
         open={accountModalOpen}
-        onClose={() => setAccountModalOpen(false)}
-        title="添加关联邮箱"
+        onClose={handleCloseAccountModal}
+        title="添加关联邮箱账户"
         titleId="account-modal-title"
-        subtitle="连接常用个人或工作邮箱，统一在一个收件箱内收发与管理。"
-        maxWidthClass="md:max-w-2xl"
+        subtitle="选择常用邮箱服务商并输入客户端授权码，统一在一个收件箱内收发与管理。"
+        maxWidthClass="md:max-w-[600px]"
         footer={
-          <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2.5">
+          <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2.5 w-full">
             <button
               type="button"
               disabled={testingConn}
               onClick={() => void handleTestAccountModal()}
-              className="w-full sm:w-auto inline-flex items-center justify-center px-gutter-md py-gutter-sm rounded-full bg-light-surface-container-low text-light-on-surface hover:bg-light-surface-container font-label text-label-md transition-colors duration-state-change whitespace-nowrap cursor-pointer disabled:opacity-60"
+              className="w-full sm:w-auto inline-flex items-center justify-center gap-1.5 h-10 px-4 rounded-xl bg-light-surface-container-low border border-light-outline-variant/40 text-light-on-surface hover:bg-light-surface-container font-label text-label-md transition-colors duration-state-change whitespace-nowrap cursor-pointer disabled:opacity-60"
             >
-              {testingConn ? '正在测试连接...' : '测试 IMAP/SMTP 连接'}
+              <span className="material-symbols-outlined text-[18px]" aria-hidden="true">
+                bolt
+              </span>
+              <span>{testingConn ? '正在测试连接...' : '测试连接'}</span>
             </button>
 
-            <div className="flex items-center gap-gutter-sm sm:ml-auto">
+            <div className="flex items-center gap-2 sm:ml-auto">
               <button
                 type="button"
-                onClick={() => setAccountModalOpen(false)}
-                className="hidden md:inline-flex items-center justify-center px-gutter-md py-gutter-sm rounded-full bg-light-surface-container-low text-light-on-surface hover:bg-light-surface-container font-label text-label-lg transition-colors duration-state-change whitespace-nowrap cursor-pointer"
+                onClick={handleCloseAccountModal}
+                className="hidden md:inline-flex items-center justify-center h-10 px-4 rounded-xl bg-light-surface-container-low border border-light-outline-variant/40 text-light-on-surface hover:bg-light-surface-container font-label text-label-md transition-colors duration-state-change whitespace-nowrap cursor-pointer"
               >
                 取消
               </button>
               <button
                 type="button"
+                disabled={savingAccount}
                 onClick={() => void handleSaveAccountModal()}
-                className="w-full sm:w-auto inline-flex items-center justify-center px-gutter-lg py-gutter-sm rounded-full bg-light-primary text-light-on-primary hover:bg-light-primary-container font-label text-label-lg transition-colors duration-state-change whitespace-nowrap cursor-pointer"
+                className="w-full sm:w-auto inline-flex items-center justify-center gap-1.5 h-10 px-5 rounded-xl bg-light-primary text-light-on-primary hover:bg-light-primary-container font-label text-label-md transition-colors duration-state-change whitespace-nowrap cursor-pointer disabled:opacity-60"
               >
-                加密保存并关联
+                <span className="material-symbols-outlined text-[18px]" aria-hidden="true">
+                  check
+                </span>
+                <span>{savingAccount ? '正在保存...' : '保存并连接账户'}</span>
               </button>
             </div>
           </div>
         }
       >
-        <div className="flex flex-wrap items-center gap-2" role="group" aria-label="常用邮箱服务商">
-          {PROVIDER_KEYS.map((key) => {
-            const p = EMAIL_PROVIDER_PRESETS[key];
-            const active = selectedProvider === key;
+        {/* 2×3 Provider Card Grid */}
+        <div className="flex flex-col gap-2">
+          <span className="font-label text-label-md text-light-on-surface-variant">
+            选择邮箱服务商
+          </span>
+          <div
+            className="grid grid-cols-2 sm:grid-cols-3 gap-2"
+            role="radiogroup"
+            aria-label="常用邮箱服务商"
+          >
+            {MOBILE_PROVIDER_PRESETS.map((preset) => {
+              const active = mobileProviderId === preset.id;
+              return (
+                <button
+                  key={preset.id}
+                  type="button"
+                  role="radio"
+                  aria-checked={active}
+                  onClick={() => {
+                    handleSelectMobileProviderPreset(preset);
+                    if (preset.id === 'custom') {
+                      setShowDesktopAdvancedMail(true);
+                    }
+                  }}
+                  className={`flex items-center gap-2.5 px-3 py-2.5 rounded-xl border text-left transition-all duration-state-change cursor-pointer ${
+                    active
+                      ? 'bg-light-surface-container-low border-light-primary text-light-primary shadow-[0_2px_8px_-2px_rgba(144,63,0,0.12)]'
+                      : 'bg-light-surface-container-lowest border-light-outline-variant/35 text-light-on-surface hover:bg-light-surface-container-low/65'
+                  }`}
+                >
+                  <span
+                    className={`w-8 h-8 rounded-lg inline-flex items-center justify-center shrink-0 ${
+                      active
+                        ? 'bg-light-primary/12 text-light-primary'
+                        : 'bg-light-surface-container-low text-light-on-surface-variant'
+                    }`}
+                  >
+                    <span className="material-symbols-outlined text-[18px]" aria-hidden="true">
+                      {preset.icon}
+                    </span>
+                  </span>
+                  <div className="flex flex-col min-w-0 flex-1">
+                    <span className={`font-label text-label-md truncate ${active ? 'font-semibold' : ''}`}>
+                      {preset.label}
+                    </span>
+                    <span className="font-mono text-[10px] text-light-on-surface-variant truncate">
+                      {preset.id === 'custom' ? 'IMAP / SMTP' : preset.imapHost}
+                    </span>
+                  </div>
+                </button>
+              );
+            })}
+          </div>
+          {(() => {
+            const activePresetMeta = MOBILE_PROVIDER_PRESETS.find((p) => p.id === mobileProviderId);
+            if (!activePresetMeta) return null;
             return (
-              <button
-                key={key}
-                type="button"
-                onClick={() => handleSelectProvider(key)}
-                className={`px-3.5 py-2 sm:py-gutter-xs rounded-full font-label text-label-md transition-colors duration-state-change cursor-pointer ${
-                  active
-                    ? 'bg-light-secondary-container text-light-on-secondary-container'
-                    : 'bg-light-surface-container-low text-light-on-surface-variant hover:bg-light-surface-container'
-                }`}
-              >
-                {p.label}
-              </button>
+              <p className="px-3 py-2 rounded-lg bg-light-surface-container-low/65 font-body text-label-sm text-light-on-surface-variant leading-relaxed">
+                {activePresetMeta.hint}
+              </p>
             );
-          })}
+          })()}
         </div>
 
+        {/* Account Credential Fields */}
         <div className="flex flex-col gap-3">
-          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 sm:gap-gutter-sm">
-            <label className="flex flex-col gap-gutter-xs">
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+            <label className="flex flex-col gap-1.5">
               <span className="font-label text-label-md text-light-on-surface-variant">
                 邮箱地址
               </span>
@@ -1891,10 +2067,10 @@ export const AccountSettingsView: React.FC<AccountSettingsViewProps> = ({
                 value={newEmail}
                 onChange={(e) => setNewEmail(e.target.value)}
                 placeholder="例如：name@qq.com 或 name@163.com"
-                className="w-full px-gutter-md py-gutter-sm rounded-lg bg-light-surface-container-low border-0 font-mono text-mono-sm text-light-on-surface focus:ring-1 focus:ring-light-primary focus:outline-none"
+                className="w-full px-3.5 py-2.5 rounded-lg bg-light-surface-container-low border border-light-outline-variant/35 font-mono text-mono-sm text-light-on-surface focus:ring-1 focus:ring-light-primary focus:border-light-primary focus:outline-none"
               />
             </label>
-            <label className="flex flex-col gap-gutter-xs">
+            <label className="flex flex-col gap-1.5">
               <span className="font-label text-label-md text-light-on-surface-variant">
                 账户备注名称
               </span>
@@ -1903,79 +2079,126 @@ export const AccountSettingsView: React.FC<AccountSettingsViewProps> = ({
                 value={newLabel}
                 onChange={(e) => setNewLabel(e.target.value)}
                 placeholder="例如：个人主邮 / 项目组邮箱"
-                className="w-full px-gutter-md py-gutter-sm rounded-lg bg-light-surface-container-low border-0 font-body text-body-md text-light-on-surface focus:ring-1 focus:ring-light-primary focus:outline-none"
+                className="w-full px-3.5 py-2.5 rounded-lg bg-light-surface-container-low border border-light-outline-variant/35 font-body text-body-md text-light-on-surface focus:ring-1 focus:ring-light-primary focus:border-light-primary focus:outline-none"
               />
             </label>
           </div>
 
-          <label className="flex flex-col gap-gutter-xs">
+          <label className="flex flex-col gap-1.5">
             <span className="font-label text-label-md text-light-on-surface-variant">
               授权码 / IMAP 密码
             </span>
-            <input
-              type="password"
-              value={newPass}
-              onChange={(e) => setNewPass(e.target.value)}
-              placeholder="输入邮箱客户端授权码或应用专用密码"
-              className="w-full px-gutter-md py-gutter-sm rounded-lg bg-light-surface-container-low border-0 font-body text-body-md text-light-on-surface focus:ring-1 focus:ring-light-primary focus:outline-none"
-            />
+            <div className="relative flex items-center">
+              <input
+                type={showNewPass ? 'text' : 'password'}
+                value={newPass}
+                onChange={(e) => setNewPass(e.target.value)}
+                autoComplete="off"
+                placeholder="输入邮箱客户端授权码或应用专用密码"
+                className="w-full pl-3.5 pr-11 py-2.5 rounded-lg bg-light-surface-container-low border border-light-outline-variant/35 font-body text-body-md text-light-on-surface focus:ring-1 focus:ring-light-primary focus:border-light-primary focus:outline-none"
+              />
+              <button
+                type="button"
+                aria-label="显示或隐藏授权码"
+                onClick={() => setShowNewPass((prev) => !prev)}
+                className="absolute right-1.5 w-8 h-8 rounded-lg inline-flex items-center justify-center text-light-on-surface-variant hover:bg-light-surface-container transition-colors cursor-pointer"
+              >
+                <span className="material-symbols-outlined text-[18px]" aria-hidden="true">
+                  {showNewPass ? 'visibility_off' : 'visibility'}
+                </span>
+              </button>
+            </div>
           </label>
 
-          <div className="grid grid-cols-12 gap-2.5 md:gap-gutter-sm bg-light-surface-container-low/70 rounded-xl p-3 md:p-gutter-md">
-            <label className="col-span-8 flex flex-col gap-gutter-xs">
-              <span className="font-label text-label-sm text-light-on-surface-variant">
-                IMAP 服务器
+          {/* Collapsible IMAP / SMTP Advanced Configuration */}
+          <div className="rounded-xl bg-light-surface-container-low/60 border border-light-outline-variant/30 overflow-hidden">
+            <button
+              type="button"
+              onClick={() => setShowDesktopAdvancedMail((prev) => !prev)}
+              aria-expanded={showDesktopAdvancedMail || mobileProviderId === 'custom'}
+              className="w-full px-3.5 py-2.5 flex items-center justify-between gap-3 text-left hover:bg-light-surface-container-low transition-colors cursor-pointer"
+            >
+              <div className="flex items-center gap-2 min-w-0">
+                <span className="material-symbols-outlined text-[17px] text-light-on-surface-variant shrink-0" aria-hidden="true">
+                  dns
+                </span>
+                <span className="font-label text-label-md text-light-on-surface shrink-0">
+                  高级服务器配置 (IMAP / SMTP)
+                </span>
+                <span className="font-mono text-[11px] text-light-on-surface-variant truncate hidden sm:inline">
+                  {imapHost}:{imapPort} · {smtpHost}:{smtpPort}
+                </span>
+              </div>
+              <span
+                className={`material-symbols-outlined text-[18px] text-light-on-surface-variant transition-transform duration-200 shrink-0 ${
+                  showDesktopAdvancedMail || mobileProviderId === 'custom' ? 'rotate-180' : ''
+                }`}
+                aria-hidden="true"
+              >
+                expand_more
               </span>
-              <input
-                type="text"
-                value={imapHost}
-                onChange={(e) => setImapHost(e.target.value)}
-                className="w-full px-gutter-sm py-2 sm:py-gutter-xs rounded-lg bg-light-surface-container-lowest border-0 font-mono text-mono-sm text-light-on-surface focus:ring-1 focus:ring-light-primary focus:outline-none"
-              />
-            </label>
-            <label className="col-span-4 flex flex-col gap-gutter-xs">
-              <span className="font-label text-label-sm text-light-on-surface-variant">
-                IMAP 端口
-              </span>
-              <input
-                type="text"
-                value={imapPort}
-                onChange={(e) => setImapPort(e.target.value)}
-                className="w-full px-gutter-sm py-2 sm:py-gutter-xs rounded-lg bg-light-surface-container-lowest border-0 font-mono text-mono-sm tabular-nums text-light-on-surface focus:ring-1 focus:ring-light-primary focus:outline-none"
-              />
-            </label>
-            <label className="col-span-8 flex flex-col gap-gutter-xs">
-              <span className="font-label text-label-sm text-light-on-surface-variant">
-                SMTP 服务器
-              </span>
-              <input
-                type="text"
-                value={smtpHost}
-                onChange={(e) => setSmtpHost(e.target.value)}
-                className="w-full px-gutter-sm py-2 sm:py-gutter-xs rounded-lg bg-light-surface-container-lowest border-0 font-mono text-mono-sm text-light-on-surface focus:ring-1 focus:ring-light-primary focus:outline-none"
-              />
-            </label>
-            <label className="col-span-4 flex flex-col gap-gutter-xs">
-              <span className="font-label text-label-sm text-light-on-surface-variant">
-                SMTP 端口
-              </span>
-              <input
-                type="text"
-                value={smtpPort}
-                onChange={(e) => setSmtpPort(e.target.value)}
-                className="w-full px-gutter-sm py-2 sm:py-gutter-xs rounded-lg bg-light-surface-container-lowest border-0 font-mono text-mono-sm tabular-nums text-light-on-surface focus:ring-1 focus:ring-light-primary focus:outline-none"
-              />
-            </label>
+            </button>
+
+            {(showDesktopAdvancedMail || mobileProviderId === 'custom') && (
+              <div className="px-3.5 pb-3.5 pt-2 border-t border-light-outline-variant/25 grid grid-cols-12 gap-2.5">
+                <label className="col-span-8 flex flex-col gap-1">
+                  <span className="font-label text-label-sm text-light-on-surface-variant">
+                    IMAP 服务器
+                  </span>
+                  <input
+                    type="text"
+                    value={imapHost}
+                    onChange={(e) => setImapHost(e.target.value)}
+                    className="w-full px-3 py-2 rounded-lg bg-light-surface-container-lowest border border-light-outline-variant/35 font-mono text-mono-sm text-light-on-surface focus:ring-1 focus:ring-light-primary focus:outline-none"
+                  />
+                </label>
+                <label className="col-span-4 flex flex-col gap-1">
+                  <span className="font-label text-label-sm text-light-on-surface-variant">
+                    IMAP 端口
+                  </span>
+                  <input
+                    type="text"
+                    value={imapPort}
+                    onChange={(e) => setImapPort(e.target.value)}
+                    className="w-full px-3 py-2 rounded-lg bg-light-surface-container-lowest border border-light-outline-variant/35 font-mono text-mono-sm tabular-nums text-light-on-surface focus:ring-1 focus:ring-light-primary focus:outline-none"
+                  />
+                </label>
+                <label className="col-span-8 flex flex-col gap-1">
+                  <span className="font-label text-label-sm text-light-on-surface-variant">
+                    SMTP 服务器
+                  </span>
+                  <input
+                    type="text"
+                    value={smtpHost}
+                    onChange={(e) => setSmtpHost(e.target.value)}
+                    className="w-full px-3 py-2 rounded-lg bg-light-surface-container-lowest border border-light-outline-variant/35 font-mono text-mono-sm text-light-on-surface focus:ring-1 focus:ring-light-primary focus:outline-none"
+                  />
+                </label>
+                <label className="col-span-4 flex flex-col gap-1">
+                  <span className="font-label text-label-sm text-light-on-surface-variant">
+                    SMTP 端口
+                  </span>
+                  <input
+                    type="text"
+                    value={smtpPort}
+                    onChange={(e) => setSmtpPort(e.target.value)}
+                    className="w-full px-3 py-2 rounded-lg bg-light-surface-container-lowest border border-light-outline-variant/35 font-mono text-mono-sm tabular-nums text-light-on-surface focus:ring-1 focus:ring-light-primary focus:outline-none"
+                  />
+                </label>
+              </div>
+            )}
           </div>
 
           {testResult && (
-            <p
-              className={`font-label text-label-sm ${
-                testResult.success ? 'text-light-secondary' : 'text-light-error'
+            <div
+              className={`px-3.5 py-2.5 rounded-xl font-label text-label-sm ${
+                testResult.success
+                  ? 'bg-light-secondary-container/60 text-light-on-secondary-container'
+                  : 'bg-light-error-container/75 text-light-on-error-container'
               }`}
             >
               {testResult.message}
-            </p>
+            </div>
           )}
         </div>
       </ResponsiveFormSheet>
@@ -1987,9 +2210,9 @@ export const AccountSettingsView: React.FC<AccountSettingsViewProps> = ({
         title="同步企业通讯录（CardDAV）"
         titleId="carddav-modal-title"
         subtitle="同步完成后，在写邮件收件人/抄送栏输入中文名或拼音首字母即可即时联想。"
-        maxWidthClass="md:max-w-lg"
+        maxWidthClass="md:max-w-[540px]"
         footer={
-          <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2.5">
+          <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2.5 w-full">
             <button
               type="button"
               onClick={() => {
@@ -2004,7 +2227,7 @@ export const AccountSettingsView: React.FC<AccountSettingsViewProps> = ({
               <button
                 type="button"
                 onClick={() => setCardDavOpen(false)}
-                className="hidden md:inline-flex items-center justify-center px-4 py-2 rounded-full bg-light-surface-container-low text-light-on-surface hover:bg-light-surface-container font-label text-label-md cursor-pointer"
+                className="hidden md:inline-flex items-center justify-center h-10 px-4 rounded-xl bg-light-surface-container-low border border-light-outline-variant/40 text-light-on-surface hover:bg-light-surface-container font-label text-label-md transition-colors cursor-pointer"
               >
                 关闭
               </button>
@@ -2012,10 +2235,10 @@ export const AccountSettingsView: React.FC<AccountSettingsViewProps> = ({
                 type="submit"
                 form="carddav-sync-form"
                 disabled={syncingCardDav}
-                className="w-full sm:w-auto inline-flex items-center justify-center gap-1.5 px-5 py-2.5 rounded-full bg-light-primary text-light-on-primary hover:bg-light-primary-container font-label text-label-md cursor-pointer disabled:opacity-60"
+                className="w-full sm:w-auto inline-flex items-center justify-center gap-1.5 h-10 px-5 rounded-xl bg-light-primary text-light-on-primary hover:bg-light-primary-container font-label text-label-md transition-colors cursor-pointer disabled:opacity-60"
               >
                 <span
-                  className={`material-symbols-outlined text-title-sm ${
+                  className={`material-symbols-outlined text-[18px] ${
                     syncingCardDav ? 'animate-spin' : ''
                   }`}
                   aria-hidden="true"
@@ -2028,8 +2251,8 @@ export const AccountSettingsView: React.FC<AccountSettingsViewProps> = ({
           </div>
         }
       >
-        {/* Provider Presets */}
-        <div className="flex flex-wrap gap-2">
+        {/* Provider Presets — 8px Light Selection Chips */}
+        <div className="flex flex-wrap gap-1.5">
           {CARDDAV_PRESETS.map((preset) => {
             const active = selectedPresetId === preset.id;
             return (
@@ -2042,10 +2265,10 @@ export const AccountSettingsView: React.FC<AccountSettingsViewProps> = ({
                     setServerUrl(preset.serverUrl);
                   }
                 }}
-                className={`px-3.5 py-2 sm:py-1.5 rounded-full font-label text-label-sm transition-colors duration-state-change cursor-pointer ${
+                className={`px-3 py-1.5 rounded-lg font-label text-label-sm transition-colors duration-state-change cursor-pointer border ${
                   active
-                    ? 'bg-light-primary text-light-on-primary'
-                    : 'bg-light-surface-container-low text-light-on-surface-variant hover:bg-light-surface-container'
+                    ? 'bg-light-surface-container-low border-light-primary text-light-primary font-semibold'
+                    : 'bg-light-surface-container-lowest border-light-outline-variant/35 text-light-on-surface-variant hover:bg-light-surface-container-low hover:text-light-on-surface'
                 }`}
               >
                 {preset.label}
@@ -2065,19 +2288,19 @@ export const AccountSettingsView: React.FC<AccountSettingsViewProps> = ({
               value={serverUrl}
               onChange={(e) => setServerUrl(e.target.value)}
               placeholder="https://dav.exmail.qq.com"
-              className="w-full px-3.5 py-2.5 rounded-lg bg-light-surface-container-low border border-light-outline-variant/40 font-mono text-mono-sm text-light-on-surface focus:outline-none focus:ring-2 focus:ring-light-primary"
+              className="w-full px-3.5 py-2.5 rounded-lg bg-light-surface-container-low border border-light-outline-variant/40 font-mono text-mono-sm text-light-on-surface focus:outline-none focus:ring-1 focus:ring-light-primary focus:border-light-primary"
             />
             <span className="font-body text-body-sm text-light-on-surface-variant">
               {activePreset.hint}
             </span>
           </div>
 
-          <label className="flex items-center gap-2.5 px-3.5 py-2.5 rounded-lg bg-light-surface-container-low/70 cursor-pointer">
+          <label className="flex items-center gap-2.5 px-3.5 py-2.5 rounded-xl bg-light-surface-container-low/70 border border-light-outline-variant/25 cursor-pointer">
             <input
               type="checkbox"
               checked={useDefaultAccount}
               onChange={(e) => setUseDefaultAccount(e.target.checked)}
-              className="rounded border-light-outline-variant text-light-primary focus:ring-light-primary shrink-0"
+              className="rounded border-light-outline-variant accent-light-primary shrink-0"
             />
             <span className="font-body text-body-sm text-light-on-surface">
               自动复用当前邮箱账号与授权码
@@ -2096,7 +2319,7 @@ export const AccountSettingsView: React.FC<AccountSettingsViewProps> = ({
                   value={username}
                   onChange={(e) => setUsername(e.target.value)}
                   placeholder="name@company.com"
-                  className="px-3 py-2 rounded-lg bg-light-surface-container-low border border-light-outline-variant/40 font-body text-body-sm text-light-on-surface focus:outline-none focus:ring-2 focus:ring-light-primary"
+                  className="px-3 py-2 rounded-lg bg-light-surface-container-low border border-light-outline-variant/40 font-body text-body-sm text-light-on-surface focus:outline-none focus:ring-1 focus:ring-light-primary"
                 />
               </div>
               <div className="flex flex-col gap-1">
@@ -2108,7 +2331,7 @@ export const AccountSettingsView: React.FC<AccountSettingsViewProps> = ({
                   value={password}
                   onChange={(e) => setPassword(e.target.value)}
                   placeholder={hasStoredPassword ? '已加密保存，留空则沿用' : '输入授权码'}
-                  className="px-3 py-2 rounded-lg bg-light-surface-container-low border border-light-outline-variant/40 font-body text-body-sm text-light-on-surface focus:outline-none focus:ring-2 focus:ring-light-primary"
+                  className="px-3 py-2 rounded-lg bg-light-surface-container-low border border-light-outline-variant/40 font-body text-body-sm text-light-on-surface focus:outline-none focus:ring-1 focus:ring-light-primary"
                 />
               </div>
             </div>
@@ -2119,33 +2342,38 @@ export const AccountSettingsView: React.FC<AccountSettingsViewProps> = ({
           )}
 
           {cardDavError && (
-            <div className="px-3.5 py-2.5 rounded-lg bg-light-error-container text-light-on-error-container font-body text-body-sm">
+            <div className="px-3.5 py-2.5 rounded-xl bg-light-error-container text-light-on-error-container font-body text-body-sm">
               {cardDavError}
             </div>
           )}
 
           {cardDavSuccess && (
-            <div className="px-3.5 py-2.5 rounded-lg bg-light-secondary-container text-light-on-secondary-container font-body text-body-sm">
+            <div className="px-3.5 py-2.5 rounded-xl bg-light-secondary-container text-light-on-secondary-container font-body text-body-sm">
               {cardDavSuccess}
             </div>
           )}
         </form>
       </ResponsiveFormSheet>
 
-      {/* Export Encrypted Config Backup Sheet */}
+      {/* Export Encrypted Config Backup Sheet (Screen 11 — Export) */}
       <ResponsiveFormSheet
         open={backupExportOpen}
         onClose={handleCloseBackupExport}
-        title="导出加密配置备份"
+        title="跨端加密配置备份"
         titleId="backup-export-modal-title"
+        badge={
+          <span className="px-2 py-0.5 rounded-md bg-light-secondary-container/65 font-mono text-[11px] text-light-on-secondary-container">
+            AES-256-GCM
+          </span>
+        }
         subtitle="使用独立口令加密所有邮箱账号、AI 模型、筛选规则、标签与通讯录，生成跨设备可恢复的 .linenbackup 备份。"
-        maxWidthClass="md:max-w-xl"
+        maxWidthClass="md:max-w-[580px]"
         footer={
-          <div className="flex flex-wrap items-center justify-end gap-2">
+          <div className="flex flex-wrap items-center justify-end gap-2 w-full">
             <button
               type="button"
               onClick={handleCloseBackupExport}
-              className="hidden md:inline-flex items-center justify-center px-gutter-md py-gutter-sm rounded-full bg-light-surface-container-low text-light-on-surface hover:bg-light-surface-container font-label text-label-lg transition-colors duration-state-change cursor-pointer"
+              className="hidden md:inline-flex items-center justify-center h-10 px-4 rounded-xl bg-light-surface-container-low border border-light-outline-variant/40 text-light-on-surface hover:bg-light-surface-container font-label text-label-md transition-colors duration-state-change cursor-pointer"
             >
               {exportResult ? '完成' : '取消'}
             </button>
@@ -2154,7 +2382,7 @@ export const AccountSettingsView: React.FC<AccountSettingsViewProps> = ({
                 type="button"
                 disabled={exportingBackup || !isNativeClient}
                 onClick={() => void handleExportBackupText()}
-                className="inline-flex items-center justify-center px-4 py-gutter-sm rounded-full bg-light-surface-container-low text-light-on-surface hover:bg-light-surface-container font-label text-label-md transition-colors duration-state-change disabled:opacity-50 cursor-pointer linen-touch-compact"
+                className="inline-flex items-center justify-center h-10 px-4 rounded-xl bg-light-surface-container-low border border-light-outline-variant/40 text-light-on-surface hover:bg-light-surface-container font-label text-label-md transition-colors duration-state-change disabled:opacity-50 cursor-pointer linen-touch-compact"
               >
                 改用复制加密文本
               </button>
@@ -2163,13 +2391,18 @@ export const AccountSettingsView: React.FC<AccountSettingsViewProps> = ({
               type="submit"
               form="backup-export-form"
               disabled={exportingBackup || !isNativeClient}
-              className="w-full md:w-auto inline-flex items-center justify-center px-gutter-lg py-gutter-sm rounded-full bg-light-primary text-light-on-primary hover:bg-light-primary-container font-label text-label-lg transition-colors duration-state-change disabled:opacity-60 cursor-pointer"
+              className="w-full md:w-auto inline-flex items-center justify-center gap-1.5 h-10 px-5 rounded-xl bg-light-primary text-light-on-primary hover:bg-light-primary-container font-label text-label-md transition-colors duration-state-change disabled:opacity-60 cursor-pointer"
             >
-              {exportingBackup
-                ? '正在加密打包...'
-                : isDesktopNative
-                  ? '加密并保存备份文件'
-                  : '生成加密备份'}
+              <span className="material-symbols-outlined text-[18px]" aria-hidden="true">
+                download
+              </span>
+              <span>
+                {exportingBackup
+                  ? '正在加密打包...'
+                  : isDesktopNative
+                    ? '加密并保存备份文件'
+                    : '生成加密备份'}
+              </span>
             </button>
           </div>
         }
@@ -2185,32 +2418,69 @@ export const AccountSettingsView: React.FC<AccountSettingsViewProps> = ({
           }}
           className="flex flex-col gap-4"
         >
-          <div className="rounded-xl bg-amber-50/90 border border-amber-300/60 px-3.5 py-2.5 flex items-start gap-2.5">
-            <svg
-              className="w-4 h-4 text-amber-700 shrink-0 mt-0.5"
-              viewBox="0 0 24 24"
-              fill="none"
-              stroke="currentColor"
-              strokeWidth="2"
-              strokeLinecap="round"
-              strokeLinejoin="round"
-              aria-hidden="true"
+          {/* Mode Switcher — Native Segmented Control */}
+          <div
+            className="grid grid-cols-2 items-center gap-0.5 p-[3px] rounded-[10px] bg-[#F5E5DD]"
+            role="tablist"
+            aria-label="加密备份操作模式"
+          >
+            <button
+              type="button"
+              role="tab"
+              aria-selected={true}
+              className="py-1.5 px-3 rounded-lg bg-light-surface-container-lowest text-light-primary font-label text-label-md font-semibold shadow-[0_1px_3px_rgba(35,25,20,0.08)] transition-all cursor-pointer"
             >
-              <path d="M10.29 3.86L1.82 18a2 2 0 0 0 1.71 3h16.94a2 2 0 0 0 1.71-3L13.71 3.86a2 2 0 0 0-3.42 0z" />
-              <line x1="12" y1="9" x2="12" y2="13" />
-              <line x1="12" y1="17" x2="12.01" y2="17" />
-            </svg>
-            <p className="font-body text-body-sm text-amber-950 leading-relaxed">
-              请妥善牢记此加密口令。素笺不会上传或保存你的备份口令，一旦遗忘将无法解密找回备份内容。
-            </p>
+              导出加密备份
+            </button>
+            <button
+              type="button"
+              role="tab"
+              aria-selected={false}
+              onClick={() => {
+                handleCloseBackupExport();
+                handleOpenBackupRestore();
+              }}
+              className="py-1.5 px-3 rounded-lg text-light-on-surface-variant hover:text-light-on-surface font-label text-label-md transition-all cursor-pointer"
+            >
+              从备份恢复配置
+            </button>
+          </div>
+
+          {/* Teal AES-256-GCM Info Card + 6px Stat Badges */}
+          <div className="rounded-xl bg-light-secondary-container/45 border border-light-secondary/20 p-3.5 flex flex-col gap-2.5">
+            <div className="flex items-start gap-2.5">
+              <span className="material-symbols-outlined text-[20px] text-light-secondary shrink-0 mt-0.5" aria-hidden="true">
+                encrypted
+              </span>
+              <p className="font-body text-body-sm text-light-on-secondary-container leading-relaxed">
+                将使用 PBKDF2-HMAC-SHA256 与 AES-256-GCM 在本地打包以下配置。素笺不会上传或保存口令，请妥善牢记。
+              </p>
+            </div>
+            <div className="flex flex-wrap items-center gap-1.5">
+              <span className="px-2 py-0.5 rounded-md bg-light-surface-container-lowest/85 border border-light-secondary/15 font-mono text-[11px] text-light-on-secondary-container tabular-nums">
+                {accounts.length} 邮箱
+              </span>
+              <span className="px-2 py-0.5 rounded-md bg-light-surface-container-lowest/85 border border-light-secondary/15 font-mono text-[11px] text-light-on-secondary-container tabular-nums">
+                {llmProfilesCount} AI 模型
+              </span>
+              <span className="px-2 py-0.5 rounded-md bg-light-surface-container-lowest/85 border border-light-secondary/15 font-mono text-[11px] text-light-on-secondary-container tabular-nums">
+                {labelsCount} 标签
+              </span>
+              <span className="px-2 py-0.5 rounded-md bg-light-surface-container-lowest/85 border border-light-secondary/15 font-mono text-[11px] text-light-on-secondary-container tabular-nums">
+                {filterRulesCount} 规则
+              </span>
+              <span className="px-2 py-0.5 rounded-md bg-light-surface-container-lowest/85 border border-light-secondary/15 font-mono text-[11px] text-light-on-secondary-container tabular-nums">
+                {directoryContactCount} 联系人
+              </span>
+            </div>
           </div>
 
           <div className="flex flex-col gap-3">
-            <label className="flex flex-col gap-1">
+            <label className="flex flex-col gap-1.5">
               <span className="font-label text-label-md text-light-on-surface">
                 设置备份加密口令（至少 {BACKUP_MIN_PASSPHRASE_CHARS} 位）
               </span>
-              <div className="relative">
+              <div className="relative flex items-center">
                 <input
                   type={showExportPass ? 'text' : 'password'}
                   value={exportPass}
@@ -2220,19 +2490,46 @@ export const AccountSettingsView: React.FC<AccountSettingsViewProps> = ({
                   }}
                   autoComplete="new-password"
                   placeholder="建议使用字母、数字或短语组合"
-                  className="w-full px-3.5 py-2.5 pr-16 rounded-lg bg-light-surface-container-low border border-light-outline-variant/40 font-body text-body-md text-light-on-surface focus:outline-none focus:ring-2 focus:ring-light-primary"
+                  className="w-full pl-3.5 pr-11 py-2.5 rounded-lg bg-light-surface-container-low border border-light-outline-variant/40 font-body text-body-md text-light-on-surface focus:outline-none focus:ring-1 focus:ring-light-primary focus:border-light-primary"
                 />
                 <button
                   type="button"
+                  aria-label={showExportPass ? '隐藏加密口令' : '显示加密口令'}
                   onClick={() => setShowExportPass((prev) => !prev)}
-                  className="absolute right-2.5 top-1/2 -translate-y-1/2 px-2 py-1 rounded text-label-sm font-label text-light-on-surface-variant hover:text-light-on-surface cursor-pointer linen-touch-compact"
+                  className="absolute right-1.5 w-8 h-8 rounded-lg inline-flex items-center justify-center text-light-on-surface-variant hover:bg-light-surface-container transition-colors cursor-pointer"
                 >
-                  {showExportPass ? '隐藏' : '显示'}
+                  <span className="material-symbols-outlined text-[18px]" aria-hidden="true">
+                    {showExportPass ? 'visibility_off' : 'visibility'}
+                  </span>
                 </button>
               </div>
+
+              {/* Live Passphrase Strength Bar */}
+              {(() => {
+                const strength = evaluateDesktopPassphraseStrength(exportPass);
+                return (
+                  <div className="flex items-center gap-2 pt-0.5">
+                    <div className="grid grid-cols-3 gap-1 flex-1" aria-hidden="true">
+                      {[1, 2, 3].map((step) => (
+                        <span
+                          key={step}
+                          className={`h-1.5 rounded-md transition-colors ${
+                            strength.level >= step
+                              ? strength.barClass
+                              : 'bg-light-outline-variant/30'
+                          }`}
+                        />
+                      ))}
+                    </div>
+                    <span className={`font-label text-[11px] shrink-0 ${strength.textClass}`}>
+                      {strength.label}
+                    </span>
+                  </div>
+                );
+              })()}
             </label>
 
-            <label className="flex flex-col gap-1">
+            <label className="flex flex-col gap-1.5">
               <span className="font-label text-label-md text-light-on-surface">
                 再次确认加密口令
               </span>
@@ -2245,19 +2542,19 @@ export const AccountSettingsView: React.FC<AccountSettingsViewProps> = ({
                 }}
                 autoComplete="new-password"
                 placeholder="请再次输入相同口令"
-                className="w-full px-3.5 py-2.5 rounded-lg bg-light-surface-container-low border border-light-outline-variant/40 font-body text-body-md text-light-on-surface focus:outline-none focus:ring-2 focus:ring-light-primary"
+                className="w-full px-3.5 py-2.5 rounded-lg bg-light-surface-container-low border border-light-outline-variant/40 font-body text-body-md text-light-on-surface focus:outline-none focus:ring-1 focus:ring-light-primary focus:border-light-primary"
               />
             </label>
           </div>
 
           {!isNativeClient && (
-            <div className="px-3.5 py-2.5 rounded-lg bg-light-surface-container-low text-light-on-surface-variant font-body text-body-sm">
+            <div className="px-3.5 py-2.5 rounded-xl bg-light-surface-container-low text-light-on-surface-variant font-body text-body-sm">
               配置加密备份与恢复仅在素笺桌面端或 Android 客户端中可用。
             </div>
           )}
 
           {exportError && (
-            <div className="px-3.5 py-2.5 rounded-lg bg-light-error-container text-light-on-error-container font-body text-body-sm">
+            <div className="px-3.5 py-2.5 rounded-xl bg-light-error-container text-light-on-error-container font-body text-body-sm">
               {exportError}
             </div>
           )}
@@ -2303,7 +2600,7 @@ export const AccountSettingsView: React.FC<AccountSettingsViewProps> = ({
                     <button
                       type="button"
                       onClick={() => void handleCopyBackupText()}
-                      className="inline-flex items-center justify-center px-3.5 py-1.5 rounded-full bg-light-primary text-light-on-primary hover:bg-light-primary-container font-label text-label-md transition-colors cursor-pointer linen-touch-compact"
+                      className="inline-flex items-center justify-center h-9 px-3.5 rounded-xl bg-light-primary text-light-on-primary hover:bg-light-primary-container font-label text-label-md transition-colors cursor-pointer linen-touch-compact"
                     >
                       {copiedBackupText ? '已复制加密备份文本' : '复制加密备份文本'}
                     </button>
@@ -2311,7 +2608,7 @@ export const AccountSettingsView: React.FC<AccountSettingsViewProps> = ({
                       type="button"
                       disabled={savingBackupFile}
                       onClick={() => void handleSaveBackupFile()}
-                      className="inline-flex items-center justify-center px-3.5 py-1.5 rounded-full bg-light-surface-container-lowest border border-light-outline-variant/50 text-light-on-surface hover:bg-light-surface-container font-label text-label-md transition-colors disabled:opacity-55 cursor-pointer linen-touch-compact"
+                      className="inline-flex items-center justify-center h-9 px-3.5 rounded-xl bg-light-surface-container-lowest border border-light-outline-variant/50 text-light-on-surface hover:bg-light-surface-container font-label text-label-md transition-colors disabled:opacity-55 cursor-pointer linen-touch-compact"
                     >
                       {savingBackupFile ? '正在保存...' : '保存 .linenbackup 文件'}
                     </button>
@@ -2320,7 +2617,7 @@ export const AccountSettingsView: React.FC<AccountSettingsViewProps> = ({
                         type="button"
                         disabled={sharingBackupFile}
                         onClick={() => void handleShareBackupFile()}
-                        className="inline-flex items-center justify-center px-3.5 py-1.5 rounded-full bg-light-surface-container-lowest border border-light-outline-variant/50 text-light-on-surface hover:bg-light-surface-container font-label text-label-md transition-colors disabled:opacity-55 cursor-pointer linen-touch-compact"
+                        className="inline-flex items-center justify-center h-9 px-3.5 rounded-xl bg-light-surface-container-lowest border border-light-outline-variant/50 text-light-on-surface hover:bg-light-surface-container font-label text-label-md transition-colors disabled:opacity-55 cursor-pointer linen-touch-compact"
                       >
                         {sharingBackupFile ? '正在调起分享...' : '系统分享备份文件'}
                       </button>
@@ -2338,22 +2635,27 @@ export const AccountSettingsView: React.FC<AccountSettingsViewProps> = ({
         </form>
       </ResponsiveFormSheet>
 
-      {/* Restore Encrypted Config Backup Sheet */}
+      {/* Restore Encrypted Config Backup Sheet (Screen 11 — Restore) */}
       <ResponsiveFormSheet
         open={backupRestoreOpen}
         onClose={handleCloseBackupRestore}
-        title="从备份恢复配置"
+        title="跨端加密配置备份"
         titleId="backup-restore-modal-title"
+        badge={
+          <span className="px-2 py-0.5 rounded-md bg-light-secondary-container/65 font-mono text-[11px] text-light-on-secondary-container">
+            AES-256-GCM
+          </span>
+        }
         subtitle="选择或粘贴 .linenbackup 加密备份并输入口令，所有凭据将自动使用本机设备密钥重新加密保存。"
-        maxWidthClass="md:max-w-xl"
+        maxWidthClass="md:max-w-[580px]"
         footer={
-          <div className="flex flex-wrap items-center justify-end gap-2">
+          <div className="flex flex-wrap items-center justify-end gap-2 w-full">
             {restoreSummary ? (
               <>
                 <button
                   type="button"
                   onClick={handleCloseBackupRestore}
-                  className="px-gutter-md py-gutter-sm rounded-full bg-light-surface-container-low text-light-on-surface hover:bg-light-surface-container font-label text-label-lg transition-colors cursor-pointer"
+                  className="inline-flex items-center justify-center h-10 px-4 rounded-xl bg-light-surface-container-low border border-light-outline-variant/40 text-light-on-surface hover:bg-light-surface-container font-label text-label-md transition-colors cursor-pointer"
                 >
                   留在设置页
                 </button>
@@ -2363,7 +2665,7 @@ export const AccountSettingsView: React.FC<AccountSettingsViewProps> = ({
                     handleCloseBackupRestore();
                     onBackToInbox();
                   }}
-                  className="w-full md:w-auto inline-flex items-center justify-center px-gutter-lg py-gutter-sm rounded-full bg-light-primary text-light-on-primary hover:bg-light-primary-container font-label text-label-lg transition-colors cursor-pointer"
+                  className="w-full md:w-auto inline-flex items-center justify-center h-10 px-5 rounded-xl bg-light-primary text-light-on-primary hover:bg-light-primary-container font-label text-label-md transition-colors cursor-pointer"
                 >
                   返回收件箱
                 </button>
@@ -2373,7 +2675,7 @@ export const AccountSettingsView: React.FC<AccountSettingsViewProps> = ({
                 <button
                   type="button"
                   onClick={handleCloseBackupRestore}
-                  className="hidden md:inline-flex items-center justify-center px-gutter-md py-gutter-sm rounded-full bg-light-surface-container-low text-light-on-surface hover:bg-light-surface-container font-label text-label-lg transition-colors cursor-pointer"
+                  className="hidden md:inline-flex items-center justify-center h-10 px-4 rounded-xl bg-light-surface-container-low border border-light-outline-variant/40 text-light-on-surface hover:bg-light-surface-container font-label text-label-md transition-colors cursor-pointer"
                 >
                   取消
                 </button>
@@ -2386,9 +2688,12 @@ export const AccountSettingsView: React.FC<AccountSettingsViewProps> = ({
                     !restoreContent.trim() ||
                     !restorePass
                   }
-                  className="w-full md:w-auto inline-flex items-center justify-center px-gutter-lg py-gutter-sm rounded-full bg-light-primary text-light-on-primary hover:bg-light-primary-container font-label text-label-lg transition-colors disabled:opacity-55 cursor-pointer"
+                  className="w-full md:w-auto inline-flex items-center justify-center gap-1.5 h-10 px-5 rounded-xl bg-light-primary text-light-on-primary hover:bg-light-primary-container font-label text-label-md transition-colors disabled:opacity-55 cursor-pointer"
                 >
-                  {restoringBackup ? '正在验证并恢复...' : '验证口令并恢复配置'}
+                  <span className="material-symbols-outlined text-[18px]" aria-hidden="true">
+                    upload
+                  </span>
+                  <span>{restoringBackup ? '正在验证并恢复...' : '验证口令并恢复配置'}</span>
                 </button>
               </>
             )}
@@ -2437,17 +2742,51 @@ export const AccountSettingsView: React.FC<AccountSettingsViewProps> = ({
             onSubmit={(e) => void handleSubmitRestoreBackup(e)}
             className="flex flex-col gap-4"
           >
-            {/* Source switcher tabs */}
-            <div className="flex items-center gap-2 p-1 rounded-xl bg-light-surface-container-low">
+            {/* Mode Switcher — Native Segmented Control */}
+            <div
+              className="grid grid-cols-2 items-center gap-0.5 p-[3px] rounded-[10px] bg-[#F5E5DD]"
+              role="tablist"
+              aria-label="加密备份操作模式"
+            >
               <button
                 type="button"
+                role="tab"
+                aria-selected={false}
+                onClick={() => {
+                  handleCloseBackupRestore();
+                  handleOpenBackupExport();
+                }}
+                className="py-1.5 px-3 rounded-lg text-light-on-surface-variant hover:text-light-on-surface font-label text-label-md transition-all cursor-pointer"
+              >
+                导出加密备份
+              </button>
+              <button
+                type="button"
+                role="tab"
+                aria-selected={true}
+                className="py-1.5 px-3 rounded-lg bg-light-surface-container-lowest text-light-primary font-label text-label-md font-semibold shadow-[0_1px_3px_rgba(35,25,20,0.08)] transition-all cursor-pointer"
+              >
+                从备份恢复配置
+              </button>
+            </div>
+
+            {/* Source switcher tabs — Native Segmented Control */}
+            <div
+              className="grid grid-cols-2 items-center gap-0.5 p-[3px] rounded-[10px] bg-light-surface-container-low border border-light-outline-variant/25"
+              role="tablist"
+              aria-label="备份来源"
+            >
+              <button
+                type="button"
+                role="tab"
+                aria-selected={restoreSourceTab === 'file'}
                 onClick={() => {
                   setRestoreSourceTab('file');
                   setRestoreError(null);
                 }}
-                className={`flex-1 py-2 px-3 rounded-lg font-label text-label-md transition-colors cursor-pointer linen-touch-compact ${
+                className={`py-1.5 px-3 rounded-lg font-label text-label-md transition-all cursor-pointer linen-touch-compact ${
                   restoreSourceTab === 'file'
-                    ? 'bg-light-surface-container-lowest text-light-on-surface shadow-xs font-semibold'
+                    ? 'bg-light-surface-container-lowest text-light-on-surface shadow-[0_1px_3px_rgba(35,25,20,0.08)] font-semibold'
                     : 'text-light-on-surface-variant hover:text-light-on-surface'
                 }`}
               >
@@ -2455,13 +2794,15 @@ export const AccountSettingsView: React.FC<AccountSettingsViewProps> = ({
               </button>
               <button
                 type="button"
+                role="tab"
+                aria-selected={restoreSourceTab === 'paste'}
                 onClick={() => {
                   setRestoreSourceTab('paste');
                   setRestoreError(null);
                 }}
-                className={`flex-1 py-2 px-3 rounded-lg font-label text-label-md transition-colors cursor-pointer linen-touch-compact ${
+                className={`py-1.5 px-3 rounded-lg font-label text-label-md transition-all cursor-pointer linen-touch-compact ${
                   restoreSourceTab === 'paste'
-                    ? 'bg-light-surface-container-lowest text-light-on-surface shadow-xs font-semibold'
+                    ? 'bg-light-surface-container-lowest text-light-on-surface shadow-[0_1px_3px_rgba(35,25,20,0.08)] font-semibold'
                     : 'text-light-on-surface-variant hover:text-light-on-surface'
                 }`}
               >
@@ -2477,19 +2818,9 @@ export const AccountSettingsView: React.FC<AccountSettingsViewProps> = ({
                   onClick={() => void handlePickBackupFileClick()}
                   className="w-full py-3.5 px-4 rounded-xl border border-dashed border-light-outline-variant/70 bg-light-surface-container-low/60 hover:bg-light-surface-container-low text-light-on-surface font-label text-label-md flex items-center justify-center gap-2 transition-colors cursor-pointer"
                 >
-                  <svg
-                    className="w-4.5 h-4.5 text-light-primary shrink-0"
-                    viewBox="0 0 24 24"
-                    fill="none"
-                    stroke="currentColor"
-                    strokeWidth="2"
-                    strokeLinecap="round"
-                    strokeLinejoin="round"
-                    aria-hidden="true"
-                  >
-                    <path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z" />
-                    <polyline points="14 2 14 8 20 8" />
-                  </svg>
+                  <span className="material-symbols-outlined text-[20px] text-light-primary shrink-0" aria-hidden="true">
+                    description
+                  </span>
                   <span>
                     {pickingBackupFile
                       ? '正在读取文件...'
@@ -2517,7 +2848,7 @@ export const AccountSettingsView: React.FC<AccountSettingsViewProps> = ({
                         setRestoreContent('');
                         setRestoreMeta(null);
                       }}
-                      className="text-label-sm font-label text-light-on-secondary-container/80 hover:text-light-on-secondary-container shrink-0 cursor-pointer linen-touch-compact"
+                      className="px-2 py-1 rounded-lg text-label-sm font-label text-light-on-secondary-container/85 hover:bg-light-surface-container-lowest/60 shrink-0 cursor-pointer linen-touch-compact"
                     >
                       清除
                     </button>
@@ -2527,11 +2858,11 @@ export const AccountSettingsView: React.FC<AccountSettingsViewProps> = ({
             ) : (
               <div className="flex flex-col gap-2">
                 <textarea
-                  rows={5}
+                  rows={4}
                   value={restoreContent}
                   onChange={(e) => handleRestorePasteChange(e.target.value)}
                   placeholder='请粘贴完整的 .linenbackup 加密文本（以 {"app":"LinenMail",...} 开头）'
-                  className="w-full px-3.5 py-2.5 rounded-xl bg-light-surface-container-low border border-light-outline-variant/40 font-mono text-label-sm text-light-on-surface focus:outline-none focus:ring-2 focus:ring-light-primary resize-y"
+                  className="w-full px-3.5 py-2.5 rounded-xl bg-light-surface-container-low border border-light-outline-variant/40 font-mono text-label-sm text-light-on-surface focus:outline-none focus:ring-1 focus:ring-light-primary focus:border-light-primary resize-y"
                 />
                 {restoreContent.trim() && restoreMeta && (
                   <div className="rounded-lg bg-light-secondary-container/60 px-3 py-1.5 font-mono text-label-sm text-light-on-secondary-container">
@@ -2556,8 +2887,8 @@ export const AccountSettingsView: React.FC<AccountSettingsViewProps> = ({
                   onClick={() => setRestoreMode('merge')}
                   className={`text-left p-3 rounded-xl border transition-colors cursor-pointer ${
                     restoreMode === 'merge'
-                      ? 'bg-light-primary-container/25 border-light-primary text-light-on-surface'
-                      : 'bg-light-surface-container-low/60 border-light-outline-variant/40 text-light-on-surface-variant hover:bg-light-surface-container-low'
+                      ? 'bg-light-surface-container-low border-light-primary text-light-on-surface shadow-[0_2px_8px_-2px_rgba(144,63,0,0.1)]'
+                      : 'bg-light-surface-container-lowest border-light-outline-variant/35 text-light-on-surface-variant hover:bg-light-surface-container-low/65'
                   }`}
                 >
                   <div className="flex items-center justify-between gap-2">
@@ -2565,7 +2896,7 @@ export const AccountSettingsView: React.FC<AccountSettingsViewProps> = ({
                       智能合并（推荐）
                     </span>
                     <span
-                      className={`w-3.5 h-3.5 rounded-full border-2 ${
+                      className={`w-3.5 h-3.5 rounded-full border-2 shrink-0 ${
                         restoreMode === 'merge'
                           ? 'border-light-primary bg-light-primary'
                           : 'border-light-outline-variant'
@@ -2582,8 +2913,8 @@ export const AccountSettingsView: React.FC<AccountSettingsViewProps> = ({
                   onClick={() => setRestoreMode('replace')}
                   className={`text-left p-3 rounded-xl border transition-colors cursor-pointer ${
                     restoreMode === 'replace'
-                      ? 'bg-light-primary-container/25 border-light-primary text-light-on-surface'
-                      : 'bg-light-surface-container-low/60 border-light-outline-variant/40 text-light-on-surface-variant hover:bg-light-surface-container-low'
+                      ? 'bg-light-surface-container-low border-light-primary text-light-on-surface shadow-[0_2px_8px_-2px_rgba(144,63,0,0.1)]'
+                      : 'bg-light-surface-container-lowest border-light-outline-variant/35 text-light-on-surface-variant hover:bg-light-surface-container-low/65'
                   }`}
                 >
                   <div className="flex items-center justify-between gap-2">
@@ -2591,7 +2922,7 @@ export const AccountSettingsView: React.FC<AccountSettingsViewProps> = ({
                       覆盖旧配置
                     </span>
                     <span
-                      className={`w-3.5 h-3.5 rounded-full border-2 ${
+                      className={`w-3.5 h-3.5 rounded-full border-2 shrink-0 ${
                         restoreMode === 'replace'
                           ? 'border-light-primary bg-light-primary'
                           : 'border-light-outline-variant'
@@ -2606,11 +2937,11 @@ export const AccountSettingsView: React.FC<AccountSettingsViewProps> = ({
             </div>
 
             {/* Passphrase input */}
-            <label className="flex flex-col gap-1">
+            <label className="flex flex-col gap-1.5">
               <span className="font-label text-label-md text-light-on-surface">
                 备份解密口令
               </span>
-              <div className="relative">
+              <div className="relative flex items-center">
                 <input
                   type={showRestorePass ? 'text' : 'password'}
                   value={restorePass}
@@ -2620,33 +2951,35 @@ export const AccountSettingsView: React.FC<AccountSettingsViewProps> = ({
                   }}
                   autoComplete="current-password"
                   placeholder="请输入导出此备份时设置的加密口令"
-                  className="w-full px-3.5 py-2.5 pr-16 rounded-lg bg-light-surface-container-low border border-light-outline-variant/40 font-body text-body-md text-light-on-surface focus:outline-none focus:ring-2 focus:ring-light-primary"
+                  className="w-full pl-3.5 pr-11 py-2.5 rounded-lg bg-light-surface-container-low border border-light-outline-variant/40 font-body text-body-md text-light-on-surface focus:outline-none focus:ring-1 focus:ring-light-primary focus:border-light-primary"
                 />
                 <button
                   type="button"
+                  aria-label={showRestorePass ? '隐藏解密口令' : '显示解密口令'}
                   onClick={() => setShowRestorePass((prev) => !prev)}
-                  className="absolute right-2.5 top-1/2 -translate-y-1/2 px-2 py-1 rounded text-label-sm font-label text-light-on-surface-variant hover:text-light-on-surface cursor-pointer linen-touch-compact"
+                  className="absolute right-1.5 w-8 h-8 rounded-lg inline-flex items-center justify-center text-light-on-surface-variant hover:bg-light-surface-container transition-colors cursor-pointer"
                 >
-                  {showRestorePass ? '隐藏' : '显示'}
+                  <span className="material-symbols-outlined text-[18px]" aria-hidden="true">
+                    {showRestorePass ? 'visibility_off' : 'visibility'}
+                  </span>
                 </button>
               </div>
             </label>
 
             {!isNativeClient && (
-              <div className="px-3.5 py-2.5 rounded-lg bg-light-surface-container-low text-light-on-surface-variant font-body text-body-sm">
+              <div className="px-3.5 py-2.5 rounded-xl bg-light-surface-container-low text-light-on-surface-variant font-body text-body-sm">
                 配置恢复仅在素笺桌面端或 Android 客户端中可用。
               </div>
             )}
 
             {restoreError && (
-              <div className="px-3.5 py-2.5 rounded-lg bg-light-error-container text-light-on-error-container font-body text-body-sm">
+              <div className="px-3.5 py-2.5 rounded-xl bg-light-error-container text-light-on-error-container font-body text-body-sm">
                 {restoreError}
               </div>
             )}
           </form>
         )}
       </ResponsiveFormSheet>
-      </div>
     </div>
   );
 };
