@@ -3526,5 +3526,119 @@ LinenMail/                                # 唯一 Git 仓库
 ### 5. 给施工 AI 的可直接复制指令
 > 请严格参照本规格书第 1–4 节及仓库根目录 `GEMINI.md` 施工，完整 Prompt 见本次架构师对话输出《AI Studio 施工专用 Prompt》。
 
+---
+
+## 功能规格书：极速信头批量历史加载、一键加载全部（可随时停止）与移动端快速回顶部 (Fast Header-Only History Sync, Load-All & Back-to-Top Spec)
+
+> **制定日期**：2026-12-25
+> **架构基线**：`21da256`
+> **涉及平台**：统一 Rust 核心层 `crates/linenmail-core` + 主仓前端 `src/` + 鸿蒙原生端 `harmony/`（零 SQLite Schema 破坏，零新增 Tauri/OHOS 命令）
+
+---
+
+### 1. 真实性能瓶颈根因与大邮箱场景分析
+
+1. **为什么之前点「加载更多（30 封）」非常慢？**
+   - 源码实证：`crates/linenmail-core/src/mail_protocol.rs:994` 的 `load_older_emails_blocking` 调用了 `fetch_and_store_uids`，而后者使用 **`UID FETCH (UID FLAGS BODY.PEEK[])`** 拉取包含所有内嵌高清图与数 MB 附件二进制在内的整封原始 MIME 邮件。
+   - 当真实企业邮箱单个文件夹存在 **944 – 2,768 封**历史邮件（全邮箱超 10,000 封）时，每次点加载更多仅拉 30 封且需重新建连下载数十 MB 流量；若想加载全部，既需连点几十上百次，又极易触发带宽耗尽、内存暴涨与 IMAP 限流断连。
+2. **破局目标（性能提速 10–30 倍 + 一键加载全部 + 丝滑回顶）**：
+   - **历史加载改为「极速信头批量索引（Header-Only）+ 点开秒拉完整正文与附件（On-Demand Hydrate）」**；
+   - **提供「加载更多（100 封）」+「加载全部（实时进度 + 随时可停）」分片流式加载机制**；
+   - **移动端（Android + 鸿蒙）增加悬浮「回到顶部」按钮与双击顶栏回顶，并保护千封邮件列表滚动流畅度**。
+
+---
+
+### 2. 全链路架构设计
+
+#### 模块一：统一 Rust 核心层 — 极速信头批量索引 + 按需完整水合（`crates/linenmail-core`）
+1. **向后兼容扩展 `LoadOlderResult`（`crates/linenmail-core/src/models.rs:434`）**：
+   - 新增可选字段：
+     ```rust
+     #[serde(default, skip_serializing_if = "Option::is_none")]
+     pub remaining_count: Option<usize>,
+     ```
+   - 同步在 `src/types/mail.ts`（`LoadOlderResult`）与 `harmony/entry/src/main/ets/service/LinenNativeDtos.ets`（`LoadOlderResultDto`）补齐 `remainingCount?: number | null`。
+2. **新增极速信头批量拉取 `fetch_and_store_headers_uids`（`crates/linenmail-core/src/mail_protocol.rs`）**：
+   - 仅用于 `load_older_emails_blocking`（常规日常新邮件同步 `sync_account_emails_blocking` 保持拉取最新完整正文不变，确保最近来信离线秒开、全文检索无损！）；
+   - 使用 RFC 3501 100% 全平台兼容指令：**`(UID FLAGS INTERNALDATE BODY.PEEK[HEADER])`**（每封仅 ~1.5 KB，比 `BODY.PEEK[]` 轻 100–500 倍！）；
+   - 将拉回的原始 Header 字节经 `repair_raw_mime_cesu8` 修复，并在末尾补齐 `\r\n\r\n` 后交由现有 `MessageParser::default().parse(...)` 解析：
+     - 完整提取 `From / To / Cc / Subject / Date / Message-ID / In-Reply-To / References`、`Seen / Flagged` 标志与 `timestamp_ms`（缺 `Date` 时回退 `INTERNALDATE`）；
+     - 通过 `Content-Type` 头判断 `has_attachment`（含 `multipart/mixed` 等特征时可提示，精确附件清单在点开水合时补全）；
+     - 落盘字段：`paragraphs = vec![]`（空数组）、`body_html = None`（`NULL` 标识尚未水合正文）、`preview = ""`、`signoff = ""`；
+     - 同步自动采集联系人（沿用现有 `harvested_contacts` 逻辑）；
+   - **升级 `load_older_emails_blocking` 分片策略与精准剩余数回报**：
+     - 将单次 `batch_size` 限制放宽为 `batch_size.clamp(10, 200)`（`engine.rs:251` 同步放宽至 `10..=200`）；
+     - `select_older_uids_batch` 同步返回 `(batch_uids, remaining_after_batch)`，从而精确计算 `has_more = remaining_after_batch > 0` 与 `remaining_count = Some(remaining_after_batch)`；
+     - 在 `load_older_emails_blocking` 中以 **`chunks(50)`** 分片调用 `fetch_and_store_headers_uids`（50 封信头仅 ~75 KB，1 秒内落盘，单次 100 封仅 2 次往返约 1.5–3 秒！）；若中途报错且 `total_fetched > 0`，保留已落盘成果并返回 `has_more = true`。
+   - **新增单元测试**：在 `mail_protocol.rs` 中补充单测验证 `select_older_uids_batch` 精确返回剩余待拉数量 `remaining_after_batch`，及纯 Header 字节补 `\r\n\r\n` 解析不 Panic。
+3. **升级现有 `fetch_email_html` 为完整正文与附件按需水合（`crates/linenmail-core/src/db.rs` + `mail_protocol.rs` + `engine.rs`）**：
+   - **防重复连网判定**：在 `db.rs` 中检查邮件是否已水合（`body_html IS NOT NULL` 或 `paragraphs_json != '[]'` 视为已水合；仅有 `body_html IS NULL AND paragraphs_json = '[]'` 的信头索引历史邮件或旧缓存缺失 HTML 时才触发远端拉取）；
+   - **`mail_protocol.rs` 新增 `fetch_email_full_content_blocking`**：拉取该单封邮件 `BODY.PEEK[]`，解析出完整 `(preview, paragraphs, body_html_or_empty, signoff, attachments)`；
+   - **`db.rs` 新增 `hydrate_email_content(...)`**：在单事务内更新 `emails` 表的 `preview`、`paragraphs_json`、`body_html`（纯文本无 HTML 时写入 `""` 空串而非 `NULL`，标记“已完整下载”彻底避免重复联网！）、`signoff`，并幂等写入 `attachments` 元数据（若该邮件尚无附件记录）；
+   - **`engine.rs::fetch_email_html`**：自动调用上述水合流程，完成后返回 `Ok(Some(html))`（保持原有返回签名 100% 向后兼容！）。
+
+#### 模块二：主仓前端 — 一键「加载全部（可随时停止）」+ 移动端快速回顶部 + 大列表渲染护航（`src/`）
+1. **分片自动循环「加载全部」与按需水合刷新（`src/App.tsx`）**：
+   - 将单次「加载更多」默认批大小升级为 **`100`**；
+   - 新增状态 `loadingAllOlder: boolean` 与进度对象 `loadAllProgress: { fetched: number; remaining: number | null; folderKey: string } | null`，配合 `cancelLoadAllRef = useRef<boolean>(false)` 控制随时优雅中止；
+   - 新增 `handleLoadAllOlderEmails()`：
+     - 锁止并发（若已在 `loadingOlder` 或 `loadingAllOlder` 则忽略）；
+     - 进入 `while (!cancelLoadAllRef.current)` 循环：调用 `mailService.loadOlderEmails(100, folderKey, accountId)` → 若 `res.fetchedCount > 0` 立即增量刷新工作区邮件列表并累计 `fetched`、更新 `remaining = res.remainingCount ?? null` → 若 `!res.hasMore || res.fetchedCount === 0 || res.errors.length > 0` 结束循环；每批之间微让步 `80ms` 保持 UI 丝滑响应取消点击；
+     - **自动安全中止守卫**：当用户切换文件夹（`activeFolder`）、切换账户（`activeAccountId`）、点击「停止加载」或组件卸载时，立即置 `cancelLoadAllRef.current = true` 并在当前 1–2 秒分片结束后干净退出；
+   - **点开信头索引邮件水合回刷**：在 `MainInboxView.tsx` 打开邮件触发 `mailService.fetchEmailHtml(email.id)` 成功后，若该邮件原先 `paragraphs.length === 0`，自动静默触发 `onRefreshHydratedEmail` / 局部拉取最新工作区状态，使纯文本正文、摘要与附件列表 1 秒内完整呈现！
+2. **列表底部清爽双钮 + 移动端悬浮「快速回到顶部」+ 大列表流畅度（`src/views/MainInboxView.tsx`）**：
+   - **列表底部操作区（严格零文字药丸，统一 `12px` 微圆角按钮）**：
+     - 普通态：并排提供 **「加载更多（100 封）」**（柔和浅暖次钮）与 **「加载全部」**（赤陶浅暖强调钮，若已知剩余数可显示剩余提示）；
+     - 加载全部进行中：展示紧凑进度条/提示 `正在极速加载历史… 已新增 +X 封（剩余约 Y 封）` + 醒目 `12px` **「停止加载」** 按钮；
+   - **移动端「快速回到顶部」（`< md` 专属，绝不遮挡内容与底栏）**：
+     - 监听邮件列表 `<ul>` 的 `onScroll`，当 `scrollTop > 420` 时将 `showScrollTopBtn` 置为 `true`（切文件夹/搜索自动重置 `false`）；
+     - 当 `showScrollTopBtn && !mobileDetailOpen && !mobileSearchOpen && !mobileNavOpen` 时，在**悬浮写信 FAB 正上方 `12px`**（`right-4 bottom-[calc(env(safe-area-inset-bottom,0px)+144px)] z-40`）淡入一颗精致轻巧的 **`42×42` 圆角方形（`rounded-xl` `12px`）暖白磨砂按钮**（`bg-white/90 backdrop-blur-md border border-light-outline-variant/45 shadow-md text-light-on-surface`，向上箭头 `arrow_upward`）；点击后平滑滚回顶部 `scrollTo({ top: 0, behavior: 'smooth' })`；
+     - 同步支持**双击移动端顶部标题栏（「收件箱」）一键平滑回顶部**；
+   - **千封邮件大列表 WebView 渲染护航**：
+     - 当当前列表 `visibleEmails.length > 150` 时，启用渐进式窗口渲染 `renderLimit`（初始 `120`，触底接近时自动每次 `+120`，切换文件夹/筛选/搜索复位为 `120`），避免一次性挂载 2,700 个 DOM 节点卡顿 Android WebView；点击「加载全部」时列表始终 60fps 丝滑！
+
+#### 模块三：鸿蒙原生端 100% 同步落地（`harmony/`）
+1. **数据层升级（`harmony/entry/src/main/ets/service/LinenNativeDtos.ets` + `store/LinenStore.ets`）**：
+   - `LoadOlderResultDto` 新增 `remainingCount?: number | null;`；
+   - `LinenStore.ets`：
+     - 将单次加载更多默认批大小升级为 `100`；
+     - 新增 `@Trace loadingAllOlder: boolean = false;`、`@Trace loadAllFetched: number = 0;`、`@Trace loadAllRemaining: number = -1;` 与内部取消标志 `private cancelLoadAllFlag: boolean = false;`；
+     - 新增 `stopLoadAllOlder(): void` 与 `async loadAllOlderEmailsNative(folderKey: string, accountId: string): Promise<string>`（与主仓一致的分片循环拉取 + 每片增量刷新 + 切文件夹/切账户自动取消）；
+     - 在 `fetchEmailHtmlNative(emailId)` 完成后，若该邮件原先 `paragraphs.length === 0`，自动刷新一次本地工作区，确保信头索引的历史邮件点开后纯文本、HTML 与附件完整呈现。
+2. **鸿蒙收件箱页脚双钮 + 悬浮回顶部 + 双击顶栏回顶（`harmony/entry/src/main/ets/view/InboxView.ets` + `common/LinenIcon.ets`）**：
+   - `LinenIcon.ets` 新增 `arrowUp` 图标（或复用现有旋转/新建极简 `ic_arrow_up.svg`）；
+   - `InboxView.ets`：
+     - 为主 `List` 绑定 `private mailListScroller: Scroller = new Scroller()`，通过 `onScrollIndex((firstIndex: number) => { this.showBackToTop = firstIndex >= 6; })` 零开销精准感知滚动位置（比像素监听更原生省电！）；
+     - 列表底部页脚升级为清爽双钮（`12vp` 圆角）：「加载更多（100 封）」+「加载全部」；加载全部中展示实时进度与「停止加载」按钮；
+     - 当 `this.showBackToTop && !this.searchOpen && !this.sheetOpen` 时，在**悬浮写信 FAB 正上方 `12vp`**（`margin({ right: 20, bottom: this.store.bottomSafeAreaVp + 142 })`）渲染 `42×42` `12vp` 圆角暖白磨砂回顶部按钮，点击调用 `this.mailListScroller.scrollToIndex(0, true)` 平滑回顶；
+     - 同时给顶栏文件夹标题区增加双击手势回顶（或点击二次回顶），零额外空间占用！
+
+---
+
+### 3. QA 排雷与验收清单
+1. **Rust 零 Panic & 单测全绿**：`cargo test --manifest-path crates/linenmail-core/Cargo.toml` 全部通过（含新增的剩余数计算与纯 Header 解析边界单测），`cargo check --manifest-path src-tauri/Cargo.toml` 零报错；严禁引入 `.unwrap()` / `.expect()`。
+2. **协议健壮性**：纯 Header 缺失 `Date`、编码为 GBK/CESU-8、无 HTML 纯文本历史邮件点开水合后不重复联网、服务器不支持 `ALL` 时降级兜底全部无回归。
+3. **取消与防串号**：加载全部进行中点击「停止加载」或切换文件夹/账户，立即优雅中止且已拉取的邮件完整保留在 SQLite；无并发重复触发。
+4. **双端全绿编译与 `.so` 重编提醒**：主仓 `npx tsc --noEmit && npm run build` 退出码 `0`；鸿蒙 `hvigorw clean && hvigorw assembleHap (release)` **0 ArkTS Error、0 ArkTS Warning**；验收 `[PASS]` 后需在本机执行一次 `ohrs build -a arm64 --release` 更新鸿蒙真机 `liblinenmail_ohos.so`。
+
+---
+
+### 4. 改动文件范围
+- `crates/linenmail-core/src/models.rs`（`LoadOlderResult` 新增可选 `remaining_count`）
+- `crates/linenmail-core/src/db.rs`（新增 `hydrate_email_content` 与已水合状态检查）
+- `crates/linenmail-core/src/mail_protocol.rs`（`load_older_emails_blocking` 升级为 `BODY.PEEK[HEADER]` 50 封/片极速索引 + 精准剩余数；新增 `fetch_email_full_content_blocking` 与单测）
+- `crates/linenmail-core/src/engine.rs`（放宽 `load_older_emails` 单批上限至 200 并透传 `remaining_count`；`fetch_email_html` 升级为完整正文与附件水合）
+- `src/types/mail.ts`（`LoadOlderResult` 新增 `remainingCount?: number | null`）
+- `src/App.tsx`（接入分片自动「加载全部」与随时取消控制、单次 100 封、水合后局部刷新）
+- `src/views/MainInboxView.tsx`（底部「加载更多 / 加载全部 / 停止」双钮、移动端悬浮回顶部与双击顶栏回顶、大列表渐进渲染护航）
+- `harmony/entry/src/main/ets/service/LinenNativeDtos.ets`（`LoadOlderResultDto` 新增 `remainingCount`）
+- `harmony/entry/src/main/ets/store/LinenStore.ets`（新增 `loadAllOlderEmailsNative`、`stopLoadAllOlder` 及水合回刷）
+- `harmony/entry/src/main/ets/common/LinenIcon.ets` + `harmony/entry/src/main/resources/base/media/ic_arrow_up.svg`（新增回顶图标）
+- `harmony/entry/src/main/ets/view/InboxView.ets`（页脚双钮与停止进度条、`Scroller` + `onScrollIndex` 悬浮回顶按钮与顶栏双击回顶）
+
+### 5. 给施工 AI 的可直接复制指令
+> 请严格参照本规格书第 1–4 节及仓库根目录 `GEMINI.md` 施工，完整 Prompt 见本次架构师对话输出《AI Studio 施工专用 Prompt》。
+
+
 
 
