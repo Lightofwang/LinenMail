@@ -101,26 +101,31 @@ const CHANNEL_SPECS = [
     key: 'windows-nsis',
     exact: `LinenMail_${version}_x64-setup.exe`,
     fallbackRe: /_x64-setup\.exe$/i,
+    required: true,
   },
   {
     key: 'windows-portable',
     exact: `LinenMail_${version}_x64-portable.exe`,
     fallbackRe: /_x64-portable\.exe$/i,
+    required: true,
   },
   {
     key: 'macos-universal',
     exact: `LinenMail_${version}_universal.dmg`,
     fallbackRe: /_universal\.dmg$/i,
+    required: false,
   },
   {
     key: 'android-arm64',
     exact: `LinenMail_${version}_android-arm64.apk`,
     fallbackRe: /_android-arm64\.apk$/i,
+    required: true,
   },
 ];
 
 const platforms = {};
-const missing = [];
+const missingRequired = [];
+const missingOptional = [];
 
 for (const spec of CHANNEL_SPECS) {
   let matchedPath = byBaseName.get(spec.exact) || null;
@@ -134,7 +139,11 @@ for (const spec of CHANNEL_SPECS) {
   }
 
   if (!matchedPath) {
-    missing.push(`${spec.key} (${spec.exact})`);
+    if (spec.required) {
+      missingRequired.push(`${spec.key} (${spec.exact})`);
+    } else {
+      missingOptional.push(`${spec.key} (${spec.exact})`);
+    }
     continue;
   }
 
@@ -154,8 +163,8 @@ if (Object.keys(platforms).length === 0) {
   process.exit(1);
 }
 
-if (args.strict && missing.length > 0) {
-  console.error(`[generate-latest-json] Missing required platform artifacts: ${missing.join(', ')}`);
+if (args.strict && missingRequired.length > 0) {
+  console.error(`[generate-latest-json] Missing required platform artifacts: ${missingRequired.join(', ')}`);
   process.exit(1);
 }
 
@@ -178,6 +187,9 @@ console.log(`[generate-latest-json] Generated ${outPath} for v${version}:`);
 for (const [channel, meta] of Object.entries(platforms)) {
   console.log(`  - ${channel}: ${meta.file_name} (${meta.size} bytes, sha256=${meta.sha256.slice(0, 16)}...)`);
 }
-if (missing.length > 0) {
-  console.warn(`[generate-latest-json] Warning: omitted channels: ${missing.join(', ')}`);
+if (missingRequired.length > 0) {
+  console.warn(`[generate-latest-json] Warning: omitted required channels: ${missingRequired.join(', ')}`);
+}
+if (missingOptional.length > 0) {
+  console.log(`[generate-latest-json] Info: optional channels not included: ${missingOptional.join(', ')}`);
 }

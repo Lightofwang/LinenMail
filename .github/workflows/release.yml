@@ -1,4 +1,4 @@
-name: Release LinenMail (Windows + macOS + Android)
+name: Release LinenMail (Windows + Android)
 
 on:
   push:
@@ -20,10 +20,6 @@ jobs:
     name: Build Windows x64
     uses: ./.github/workflows/build-windows.yml
 
-  build-macos:
-    name: Build macOS Universal
-    uses: ./.github/workflows/build-macos.yml
-
   build-android:
     name: Build Android ARM64
     uses: ./.github/workflows/build-android.yml
@@ -31,8 +27,8 @@ jobs:
 
   publish-release:
     name: Generate Unified latest.json & Publish GitHub Release
-    needs: [build-windows, build-macos, build-android]
-    if: success() || (github.event_name == 'workflow_dispatch' && inputs.allow_partial == true && (needs.build-windows.result == 'success' || needs.build-macos.result == 'success' || needs.build-android.result == 'success'))
+    needs: [build-windows, build-android]
+    if: success() || (github.event_name == 'workflow_dispatch' && inputs.allow_partial == true && (needs.build-windows.result == 'success' || needs.build-android.result == 'success'))
     runs-on: ubuntu-latest
     timeout-minutes: 15
 
