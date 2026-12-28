@@ -3740,3 +3740,64 @@ LinenMail/                                # 唯一 Git 仓库
 
 ### 5. 给施工 AI 的可直接复制指令
 > 请严格参照本规格书第 1–4 节及仓库根目录 `GEMINI.md` 施工，完整 Prompt 见本次架构师对话输出《AI Studio 施工专用 Prompt》。
+
+---
+
+## 功能规格书：会话串视图改为倒序（最新在上）呈现 (Reverse-Chronological Thread View Spec)
+
+> **制定日期**：2026-12-28
+> **架构基线**：`1a17541`（v1.1.9 之后）
+> **涉及平台**：主仓前端（`src/`，纯视图层 2 个文件；严禁改动 `emailThreading.ts` 底层数组顺序，零 Rust / SQLite / 鸿蒙变更）
+
+---
+
+### 1. 需求背景与架构铁律
+
+1. **用户体验痛点**：
+   - 左侧邮件列表按「最新在上」排序，但右侧会话串此前采用 Gmail 正序（旧 → 新），当同一主题往来 3–15 封时，最老的邮件排在顶部，用户最关心的最新邮件反被推至页面底部，阅读方向与国内办公邮箱（Foxmail / 腾讯企业邮 / Outlook）习惯割裂。
+2. **核心架构防踩坑红线（切勿修改 `emailThreading.ts`！）**：
+   - `src/utils/emailThreading.ts` 生成的 `thread.messages` **必须保持时间正序（旧 → 新）不变**！
+   - 原因：`src/utils/emailSummary.ts` 中的 `buildThreadPromptText`（AI 整串提炼上下文顺序）与 `buildThreadSummaryDescriptor`（SQLite 摘要缓存指纹哈希）强依赖 `thread.messages` 按真实时间先后顺序排列；保持底层数据层不变，可确保 **100% 保留已有 AI 摘要缓存不失效，且大模型理解“起因 → 过程 → 最新结论”的时序零错乱**！
+
+---
+
+### 2. 精准改造方案（仅 2 个文件）
+
+#### 一、会话串阅读器视图层倒序渲染（`src/components/ThreadConversationReader.tsx`）
+1. **派生倒序展示数组**：
+   - 新增 `const orderedMessages = useMemo(() => [...thread.messages].reverse(), [thread.messages]);`（最新一封位于顶部索引 `0`，历史往来按时间倒序依次向下排列，例如：`12月21日 → 12月02日 → 11月25日`）。
+2. **渲染与 `isLatest` 判定解耦下标**：
+   - 将渲染遍历从 `thread.messages.map(...)` 改为 **`orderedMessages.map((msg, idx) => ...)`**；
+   - 将 `isLatest` 判定从脆弱的 `idx === thread.messages.length - 1` 改为显式按 ID 判定：**`const isLatest = msg.id === thread.latestMessage.id;`**；
+   - 将展开态卡片的 `aria-label` 改为真实时序编号：`const chronologicalIndex = thread.messages.length - idx;`，`aria-label={isLatest ? '最新往来邮件' : \`第 ${chronologicalIndex} 封往来邮件\`}`；
+   - 当用户在当前会话中发出快速回复、新消息出现在顶部时，`latestCardRef`（类型可同步收敛为 `useRef<HTMLElement>(null)`）挂载在顶部最新卡片上，调用 `latestCardRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' })` 丝滑带回顶部视野。
+
+#### 二、默认展开判定稳健化与切换滚顶（`src/views/MainInboxView.tsx`）
+1. **默认展开按 `latestMessage.id` 显式匹配（`MainInboxView.tsx:1016-1033`）**：
+   - 将 `const lastIdx = activeThread.messages.length - 1; initial[m.id] = i === lastIdx || m.unread;` 改为更稳健的：
+     ```ts
+     const latestId = activeThread.latestMessage.id;
+     activeThread.messages.forEach((m) => {
+       initial[m.id] = m.id === latestId || m.unread;
+     });
+     ```
+   - 保持打开多封会话时：最顶部那封最新邮件（以及所有未读邮件）默认展开，更早的已读往来默认折叠在下方；点击「全部展开 / 仅保留最新」同样保持展开全部或仅保留顶部最新一封展开。
+2. **切换会话/邮件时阅读区滚动复位至顶部**：
+   - 为阅读区外层垂直滚动容器绑定 `ref`（如 `readingPaneScrollRef`），在 `activeMail?.id` 或 `activeThread?.threadId` 变化时将 `scrollTop = 0`，确保从任意长邮件切入新会话时，第一眼直接落在顶部已展开的最新邮件正文上。
+
+---
+
+### 3. QA 排雷与验收清单
+1. **排序直观核验**：多封会话串（如 11月25日 / 12月02日 / 12月21日）从上到下依次展示为 **12月21日（默认展开）→ 12月02日（折叠）→ 11月25日（折叠）**。
+2. **AI 整串提炼零回归**：`emailThreading.ts` 与 `emailSummary.ts` 零改动，点击「提炼整串」仍按真实时间先后喂给大模型，旧摘要缓存 100% 命中。
+3. **点击「全部展开 / 仅保留最新」与会话内快速回复**：快速回复发出后，新发出邮件立即出现在会话最顶部并默认展开且平滑滚入视野；点「仅保留最新」只保留最顶部最新一封展开，下方历史折叠。
+4. **全绿构建**：`fnm exec --using=22 cmd /c "npx tsc --noEmit && npm run build"` 退出码 `0`。
+
+---
+
+### 4. 改动文件范围
+- `src/components/ThreadConversationReader.tsx`（倒序派生展示、`isLatest` 改按 `latestMessage.id` 判定、无障碍时序标签、快速回复滚顶）
+- `src/views/MainInboxView.tsx`（默认展开改按 `latestMessage.id` 判定、切换邮件/会话时阅读区滚动容器自动复位顶部）
+
+### 5. 给施工 AI 的可直接复制指令
+> 请严格参照本规格书第 1–4 节及仓库根目录 `GEMINI.md` 施工，完整 Prompt 见本次架构师对话输出《AI Studio 施工专用 Prompt》。
