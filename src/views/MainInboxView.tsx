@@ -2570,6 +2570,33 @@ export const MainInboxView: React.FC<MainInboxViewProps> = ({
                   </>
                 )}
               </span>
+              {!selectionMode && canMarkFolderAllRead && (
+                <button
+                  type="button"
+                  disabled={markingAllRead}
+                  aria-label="将当前文件夹全部标为已读"
+                  title="将当前文件夹全部标为已读"
+                  onClick={() => setMarkAllReadConfirmOpen(true)}
+                  className="linen-touch-compact shrink-0 inline-flex items-center justify-center w-7 h-7 rounded-lg text-light-on-surface-variant hover:bg-light-surface-container-low hover:text-light-on-surface transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-light-primary cursor-pointer disabled:opacity-50"
+                >
+                  <span className="material-symbols-outlined text-[18px]" aria-hidden="true">
+                    done_all
+                  </span>
+                </button>
+              )}
+              {!selectionMode && onBatchOperateEmails && selectableRows.length > 0 && (
+                <button
+                  type="button"
+                  aria-label="批量选择"
+                  title="批量选择"
+                  onClick={() => setSelectionMode(true)}
+                  className="linen-touch-compact shrink-0 inline-flex items-center justify-center w-7 h-7 rounded-lg text-light-on-surface-variant hover:bg-light-surface-container-low hover:text-light-on-surface transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-light-primary cursor-pointer"
+                >
+                  <span className="material-symbols-outlined text-[18px]" aria-hidden="true">
+                    checklist
+                  </span>
+                </button>
+              )}
             </div>
           </div>
 
@@ -2697,35 +2724,6 @@ export const MainInboxView: React.FC<MainInboxViewProps> = ({
                 </span>
                 <span className="hidden xl:inline font-label text-label-sm whitespace-nowrap">
                   会话串
-                </span>
-              </button>
-            )}
-
-            {canMarkFolderAllRead && (
-              <button
-                type="button"
-                disabled={markingAllRead}
-                aria-label="将当前文件夹全部标为已读"
-                title="将当前文件夹全部标为已读"
-                onClick={() => setMarkAllReadConfirmOpen(true)}
-                className="linen-touch-compact shrink-0 inline-flex items-center justify-center w-[34px] h-[34px] rounded-lg bg-light-surface-container-low text-light-on-surface-variant hover:bg-light-surface-container hover:text-light-on-surface transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-light-primary cursor-pointer disabled:opacity-50"
-              >
-                <span className="material-symbols-outlined text-[18px]" aria-hidden="true">
-                  done_all
-                </span>
-              </button>
-            )}
-
-            {onBatchOperateEmails && selectableRows.length > 0 && (
-              <button
-                type="button"
-                aria-label="批量选择"
-                title="批量选择"
-                onClick={() => setSelectionMode(true)}
-                className="linen-touch-compact shrink-0 inline-flex items-center justify-center w-[34px] h-[34px] rounded-lg bg-light-surface-container-low text-light-on-surface-variant hover:bg-light-surface-container hover:text-light-on-surface transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-light-primary cursor-pointer"
-              >
-                <span className="material-symbols-outlined text-[18px]" aria-hidden="true">
-                  checklist
                 </span>
               </button>
             )}

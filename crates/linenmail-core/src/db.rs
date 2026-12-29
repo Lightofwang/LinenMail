@@ -6,6 +6,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use uuid::Uuid;
 
+#[derive(Clone)]
 pub struct AccountSecretRecord {
     pub account: ConnectedAccount,
     pub auth_code: String,
