@@ -8,8 +8,8 @@ import {
   LinenEmptyState,
   LinenIconButton
 } from '../common/LinenWidgets';
-import { AccountItem, EmailItem } from '../model/LinenModels';
-import { FolderSummary, LinenStore } from '../store/LinenStore';
+import { AccountItem, EmailItem, LabelItem } from '../model/LinenModels';
+import { LinenStore } from '../store/LinenStore';
 import { ImapFolderItemDto } from '../service/LinenNativeDtos';
 import { extractErrorMessage } from '../service/LinenNativeBridge';
 
@@ -22,6 +22,8 @@ struct EmailListRow {
   @Param threadSubject: string = '';
   @Param threadUnread: boolean = false;
   @Param threadHasAttachment: boolean = false;
+  @Param selectionMode: boolean = false;
+  @Param rowSelected: boolean = false;
   @Event onRowTap: (emailId: string) => void = () => {
   };
   @Event onRowMore: (emailId: string) => void = () => {
@@ -62,11 +64,31 @@ struct EmailListRow {
 
   build() {
     Row({ space: 10 }) {
-      LinenAvatar({
-        avatarLabel: this.rowEmail.initials,
-        avatarSize: 42,
-        paletteIndex: this.rowPalette
-      })
+      if (this.selectionMode) {
+        Stack() {
+          Stack() {
+            if (this.rowSelected) {
+              LinenIcon({ iconName: 'check', iconSize: 14, iconColor: LinenColors.onPrimary })
+            }
+          }
+          .width(22)
+          .height(22)
+          .borderRadius(LinenRadii.badge)
+          .backgroundColor(this.rowSelected ? LinenColors.primary : LinenColors.surfaceLowest)
+          .border({
+            width: this.rowSelected ? 0 : 1.5,
+            color: this.rowSelected ? Color.Transparent : LinenColors.outlineVariant
+          })
+        }
+        .width(42)
+        .height(42)
+      } else {
+        LinenAvatar({
+          avatarLabel: this.rowEmail.initials,
+          avatarSize: 42,
+          paletteIndex: this.rowPalette
+        })
+      }
 
       Column({ space: 3 }) {
         Row({ space: 5 }) {
@@ -100,12 +122,14 @@ struct EmailListRow {
             .fontSize(12)
             .fontColor(LinenColors.onSurfaceVariant)
             .maxLines(1)
-          LinenIconButton({
-            buttonIcon: 'more',
-            buttonSize: 24,
-            buttonIconSize: 17,
-            onButtonTap: () => this.onRowMore(this.rowEmail.id)
-          })
+          if (!this.selectionMode) {
+            LinenIconButton({
+              buttonIcon: 'more',
+              buttonSize: 24,
+              buttonIconSize: 17,
+              onButtonTap: () => this.onRowMore(this.rowEmail.id)
+            })
+          }
         }
         .width('100%')
 
@@ -142,7 +166,15 @@ struct EmailListRow {
     }
     .width('100%')
     .padding({ left: 12, right: 8, top: 11, bottom: 11 })
-    .backgroundColor(this.rowElevated ? LinenColors.surfaceLowest : Color.Transparent)
+    .backgroundColor(
+      this.selectionMode && this.rowSelected
+        ? '#FFF1EB'
+        : (this.rowElevated ? LinenColors.surfaceLowest : Color.Transparent)
+    )
+    .border({
+      width: this.selectionMode && this.rowSelected ? 0.8 : 0,
+      color: this.selectionMode && this.rowSelected ? '#33903F00' : Color.Transparent
+    })
     .borderRadius(this.rowElevated ? 16 : 12)
     .onClick(() => this.onRowTap(this.rowEmail.id))
   }
@@ -156,11 +188,16 @@ export struct InboxView {
   @Local searchQuery: string = '';
   @Local sheetOpen: boolean = false;
   // sheetMode: 'workspace' | 'action' | 'newFolder' | 'confirmEmptyTrash'
+  //   | 'confirmMarkAllRead' | 'batchMove' | 'batchTag' | 'confirmBatchDelete'
   @Local sheetMode: string = 'workspace';
   @Local pendingEmail: EmailItem | null = null;
   @Local newFolderName: string = '';
   @Local creatingFolder: boolean = false;
   @Local showBackToTop: boolean = false;
+  @Local selectionMode: boolean = false;
+  @Local selectedRowKeys: string[] = [];
+  @Local batchBusy: boolean = false;
+  @Local markingAllRead: boolean = false;
   private mailListScroller: Scroller = new Scroller();
   private currentFirstVisibleIndex: number = 0;
   private lastTitleTapMs: number = 0;
@@ -176,6 +213,12 @@ export struct InboxView {
   };
   @Event onOpenSearch: () => void = () => {
   };
+  @Event onRegisterBackHandler: (handler: () => boolean) => void = (_handler: () => boolean) => {
+  };
+
+  aboutToAppear(): void {
+    this.onRegisterBackHandler((): boolean => this.handleSystemBack());
+  }
 
   get visibleEmails(): EmailItem[] {
     if (this.searchOpen && this.searchQuery.trim().length > 0) {
@@ -194,11 +237,38 @@ export struct InboxView {
   }
 
   get folderUnread(): number {
-    const summary: FolderSummary = this.store.folderSummary;
-    if (this.store.activeFolder === 'inbox') {
-      return summary.unread;
+    const list: EmailItem[] = this.store.getFolderEmails(this.store.activeFolder);
+    let count: number = 0;
+    for (let i: number = 0; i < list.length; i++) {
+      if (list[i].unread) {
+        count++;
+      }
     }
-    return 0;
+    return count;
+  }
+
+  get activeImapUnreadTotal(): number {
+    let total: number = 0;
+    for (let i: number = 0; i < this.store.imapFolders.length; i++) {
+      const item: ImapFolderItemDto = this.store.imapFolders[i];
+      if (this.store.activeAccountId !== 'all' && item.accountId !== this.store.activeAccountId) {
+        continue;
+      }
+      if (item.folderKey === this.store.activeFolder || item.kind === this.store.activeFolder) {
+        total += item.unreadCount;
+      }
+    }
+    return total;
+  }
+
+  get effectiveFolderUnread(): number {
+    const localUnread: number = this.folderUnread;
+    const cloudUnread: number = this.activeImapUnreadTotal;
+    return cloudUnread > localUnread ? cloudUnread : localUnread;
+  }
+
+  get canMarkFolderAllRead(): boolean {
+    return !this.searchOpen && this.store.activeFolder !== 'drafts' && this.effectiveFolderUnread > 0;
   }
 
   get folderTotalCount(): number {
@@ -215,6 +285,152 @@ export struct InboxView {
 
   get customImapFolders(): ImapFolderItemDto[] {
     return this.store.imapFolders.filter((folder: ImapFolderItemDto): boolean => folder.kind === 'custom');
+  }
+
+  get customFoldersTotalUnread(): number {
+    let total: number = 0;
+    const list: ImapFolderItemDto[] = this.customImapFolders;
+    for (let i: number = 0; i < list.length; i++) {
+      total += list[i].unreadCount;
+    }
+    return total;
+  }
+
+  get selectableRowCount(): number {
+    return this.threadingActive ? this.visibleThreads.length : this.visibleEmails.length;
+  }
+
+  getVisibleRowKeys(): string[] {
+    const keys: string[] = [];
+    if (this.threadingActive) {
+      const threads: EmailThreadGroup[] = this.visibleThreads;
+      for (let i: number = 0; i < threads.length; i++) {
+        keys.push(threads[i].threadId);
+      }
+    } else {
+      const emails: EmailItem[] = this.visibleEmails;
+      for (let i: number = 0; i < emails.length; i++) {
+        keys.push(emails[i].id);
+      }
+    }
+    return keys;
+  }
+
+  isRowSelected(rowKey: string): boolean {
+    return this.selectedRowKeys.indexOf(rowKey) >= 0;
+  }
+
+  getSelectedEmailIds(): string[] {
+    const selectedSet: Set<string> = new Set<string>(this.selectedRowKeys);
+    const ids: string[] = [];
+    const seen: Set<string> = new Set<string>();
+    if (this.threadingActive) {
+      const threads: EmailThreadGroup[] = this.visibleThreads;
+      for (let i: number = 0; i < threads.length; i++) {
+        const thread: EmailThreadGroup = threads[i];
+        if (!selectedSet.has(thread.threadId)) {
+          continue;
+        }
+        for (let j: number = 0; j < thread.messages.length; j++) {
+          const msgId: string = thread.messages[j].id;
+          if (!seen.has(msgId)) {
+            seen.add(msgId);
+            ids.push(msgId);
+          }
+        }
+      }
+    } else {
+      const emails: EmailItem[] = this.visibleEmails;
+      for (let i: number = 0; i < emails.length; i++) {
+        const emailId: string = emails[i].id;
+        if (selectedSet.has(emailId) && !seen.has(emailId)) {
+          seen.add(emailId);
+          ids.push(emailId);
+        }
+      }
+    }
+    return ids;
+  }
+
+  get selectedEmailCount(): number {
+    return this.getSelectedEmailIds().length;
+  }
+
+  get allVisibleSelected(): boolean {
+    const visibleKeys: string[] = this.getVisibleRowKeys();
+    if (visibleKeys.length === 0 || this.selectedRowKeys.length < visibleKeys.length) {
+      return false;
+    }
+    const selectedSet: Set<string> = new Set<string>(this.selectedRowKeys);
+    for (let i: number = 0; i < visibleKeys.length; i++) {
+      if (!selectedSet.has(visibleKeys[i])) {
+        return false;
+      }
+    }
+    return true;
+  }
+
+  syncDockVisibility(): void {
+    this.store.setHideBottomDock(this.sheetOpen || this.selectionMode);
+  }
+
+  enterSelectionMode(initialRowKey?: string): void {
+    this.selectionMode = true;
+    if (initialRowKey !== undefined && initialRowKey.length > 0) {
+      this.selectedRowKeys = [initialRowKey];
+    } else {
+      this.selectedRowKeys = [];
+    }
+    this.syncDockVisibility();
+  }
+
+  toggleRowSelection(rowKey: string): void {
+    const next: string[] = [];
+    let removed: boolean = false;
+    for (let i: number = 0; i < this.selectedRowKeys.length; i++) {
+      if (this.selectedRowKeys[i] === rowKey) {
+        removed = true;
+      } else {
+        next.push(this.selectedRowKeys[i]);
+      }
+    }
+    if (!removed) {
+      next.push(rowKey);
+    }
+    this.selectedRowKeys = next;
+  }
+
+  toggleSelectAllVisible(): void {
+    if (this.allVisibleSelected) {
+      this.selectedRowKeys = [];
+    } else {
+      this.selectedRowKeys = this.getVisibleRowKeys();
+    }
+  }
+
+  clearSelection(): void {
+    if (this.selectionMode || this.selectedRowKeys.length > 0) {
+      this.selectionMode = false;
+      this.selectedRowKeys = [];
+      this.syncDockVisibility();
+    }
+  }
+
+  handleSystemBack(): boolean {
+    if (this.sheetOpen) {
+      this.setSheetVisible(false);
+      return true;
+    }
+    if (this.selectionMode) {
+      this.clearSelection();
+      return true;
+    }
+    if (this.searchOpen) {
+      this.searchOpen = false;
+      this.searchQuery = '';
+      return true;
+    }
+    return false;
   }
 
   petShowToast(message: string): void {
@@ -240,6 +456,9 @@ export struct InboxView {
   }
 
   aboutToDisappear(): void {
+    this.selectionMode = false;
+    this.selectedRowKeys = [];
+    this.sheetOpen = false;
     this.store.setHideBottomDock(false);
     this.store.stopLoadAllOlder();
     if (this.titleSingleTapTimer !== -1) {
@@ -281,7 +500,7 @@ export struct InboxView {
 
   setSheetVisible(open: boolean): void {
     this.sheetOpen = open;
-    this.store.setHideBottomDock(open);
+    this.syncDockVisibility();
   }
 
   openActionSheet(email: EmailItem): void {
@@ -304,6 +523,84 @@ export struct InboxView {
   openEmptyTrashConfirm(): void {
     this.sheetMode = 'confirmEmptyTrash';
     this.setSheetVisible(true);
+  }
+
+  openMarkAllReadConfirm(): void {
+    if (this.markingAllRead || !this.canMarkFolderAllRead) {
+      return;
+    }
+    this.sheetMode = 'confirmMarkAllRead';
+    this.setSheetVisible(true);
+  }
+
+  openBatchMoveSheet(): void {
+    if (this.selectedEmailCount === 0) {
+      this.petShowToast('请先选择至少一封邮件');
+      return;
+    }
+    this.sheetMode = 'batchMove';
+    this.setSheetVisible(true);
+  }
+
+  openBatchTagSheet(): void {
+    if (this.selectedEmailCount === 0) {
+      this.petShowToast('请先选择至少一封邮件');
+      return;
+    }
+    this.sheetMode = 'batchTag';
+    this.setSheetVisible(true);
+  }
+
+  openBatchDeleteConfirm(): void {
+    if (this.selectedEmailCount === 0) {
+      this.petShowToast('请先选择至少一封邮件');
+      return;
+    }
+    this.sheetMode = 'confirmBatchDelete';
+    this.setSheetVisible(true);
+  }
+
+  runMarkFolderAllRead(): void {
+    if (this.markingAllRead) {
+      return;
+    }
+    this.markingAllRead = true;
+    const folderKey: string = this.store.activeFolder;
+    const accountId: string = this.store.activeAccountId;
+    const folderLabel: string = this.store.activeFolderTitle;
+    this.setSheetVisible(false);
+    this.store.markFolderAllReadNative(folderKey, accountId, folderLabel).then((msg: string) => {
+      this.markingAllRead = false;
+      if (msg.length > 0) {
+        this.petShowToast(msg);
+      }
+    }).catch((err: Object) => {
+      this.markingAllRead = false;
+      this.petShowToast(extractErrorMessage(err, '全部标为已读失败'));
+    });
+  }
+
+  runBatchAction(action: string, value?: string | null, targetLabel?: string): void {
+    if (this.batchBusy) {
+      return;
+    }
+    const emailIds: string[] = this.getSelectedEmailIds();
+    if (emailIds.length === 0) {
+      this.petShowToast('请先选择至少一封邮件');
+      return;
+    }
+    this.batchBusy = true;
+    this.setSheetVisible(false);
+    this.store.batchOperateEmailsNative(emailIds, action, value, targetLabel).then((msg: string) => {
+      this.batchBusy = false;
+      this.clearSelection();
+      if (msg.length > 0) {
+        this.petShowToast(msg);
+      }
+    }).catch((err: Object) => {
+      this.batchBusy = false;
+      this.petShowToast(extractErrorMessage(err, '批量操作失败'));
+    });
   }
 
   runSync(): void {
@@ -529,6 +826,7 @@ export struct InboxView {
         .backgroundColor(this.store.activeAccountId === 'all' ? LinenColors.surfaceLow : Color.Transparent)
         .onClick(() => {
           this.store.setAccount('all');
+          this.clearSelection();
           this.showBackToTop = false;
           this.currentFirstVisibleIndex = 0;
           this.setSheetVisible(false);
@@ -567,6 +865,7 @@ export struct InboxView {
           .backgroundColor(this.store.activeAccountId === account.id ? LinenColors.surfaceLow : Color.Transparent)
           .onClick(() => {
             this.store.setAccount(account.id);
+            this.clearSelection();
             this.showBackToTop = false;
             this.currentFirstVisibleIndex = 0;
             this.setSheetVisible(false);
@@ -635,6 +934,7 @@ export struct InboxView {
           .onClick(() => {
             this.store.setFolder(folderKey);
             this.currentFilter = 'all';
+            this.clearSelection();
             this.showBackToTop = false;
             this.currentFirstVisibleIndex = 0;
             this.setSheetVisible(false);
@@ -656,51 +956,94 @@ export struct InboxView {
         .borderRadius(12)
         .backgroundColor(LinenColors.surfaceLow)
         .onClick(() => {
+          this.clearSelection();
           this.setSheetVisible(false);
           this.onOpenDrafts();
         })
 
         if (this.customImapFolders.length > 0) {
-          Text('自定义云端文件夹')
-            .fontSize(11.5)
-            .fontColor(LinenColors.outline)
-            .width('100%')
-            .padding({ top: 6, left: 4 })
-
-          ForEach(this.customImapFolders, (folderItem: ImapFolderItemDto) => {
-            Row({ space: 10 }) {
-              LinenIcon({
-                iconName: 'folder',
-                iconSize: 18,
-                iconColor: this.store.activeFolder === folderItem.folderKey ? LinenColors.primary : LinenColors.onSurfaceVariant
-              })
-              Text(folderItem.displayName)
-                .fontSize(13.5)
-                .fontWeight(this.store.activeFolder === folderItem.folderKey ? FontWeight.Medium : FontWeight.Normal)
-                .fontColor(LinenColors.onSurface)
-                .layoutWeight(1)
-              if (folderItem.emailCount > 0) {
-                Text(`${folderItem.emailCount}`)
-                  .fontSize(11.5)
-                  .fontColor(LinenColors.onSurfaceVariant)
-              }
-              if (this.store.activeFolder === folderItem.folderKey) {
-                LinenIcon({ iconName: 'check', iconSize: 17, iconColor: LinenColors.primary })
-              }
-            }
-            .width('100%')
-            .height(40)
-            .padding({ left: 10, right: 10 })
-            .borderRadius(12)
-            .backgroundColor(this.store.activeFolder === folderItem.folderKey ? LinenColors.surfaceLow : Color.Transparent)
-            .onClick(() => {
-              this.store.setFolder(folderItem.folderKey);
-              this.currentFilter = 'all';
-              this.showBackToTop = false;
-              this.currentFirstVisibleIndex = 0;
-              this.setSheetVisible(false);
+          Row({ space: 6 }) {
+            LinenIcon({
+              iconName: this.store.customFoldersCollapsed ? 'chevronRight' : 'chevronDown',
+              iconSize: 14,
+              iconColor: LinenColors.outline
             })
-          }, (folderItem: ImapFolderItemDto): string => folderItem.id)
+            Text('自定义云端文件夹')
+              .fontSize(12)
+              .fontWeight(FontWeight.Medium)
+              .fontColor(LinenColors.onSurfaceVariant)
+              .layoutWeight(1)
+            if (this.store.customFoldersCollapsed && this.customFoldersTotalUnread > 0) {
+              Text(`${this.customFoldersTotalUnread}`)
+                .fontSize(11)
+                .fontWeight(FontWeight.Medium)
+                .fontColor('#005A52')
+                .padding({ left: 6, right: 6, top: 1, bottom: 1 })
+                .borderRadius(LinenRadii.badge)
+                .backgroundColor('#E4F4F1')
+                .maxLines(1)
+            }
+            Text(`${this.customImapFolders.length}`)
+              .fontSize(11.5)
+              .fontColor(LinenColors.outline)
+              .maxLines(1)
+          }
+          .width('100%')
+          .height(32)
+          .padding({ left: 4, right: 6, top: 4 })
+          .alignItems(VerticalAlign.Center)
+          .onClick(() => {
+            this.store.toggleCustomFoldersCollapsed();
+          })
+
+          if (!this.store.customFoldersCollapsed) {
+            ForEach(this.customImapFolders, (folderItem: ImapFolderItemDto) => {
+              Row({ space: 10 }) {
+                LinenIcon({
+                  iconName: 'folder',
+                  iconSize: 18,
+                  iconColor: this.store.activeFolder === folderItem.folderKey ? LinenColors.primary : LinenColors.onSurfaceVariant
+                })
+                Text(folderItem.displayName)
+                  .fontSize(13.5)
+                  .fontWeight(this.store.activeFolder === folderItem.folderKey ? FontWeight.Medium : FontWeight.Normal)
+                  .fontColor(LinenColors.onSurface)
+                  .layoutWeight(1)
+                  .maxLines(1)
+                  .textOverflow({ overflow: TextOverflow.Ellipsis })
+                if (folderItem.unreadCount > 0) {
+                  Text(`${folderItem.unreadCount}`)
+                    .fontSize(11)
+                    .fontWeight(FontWeight.Medium)
+                    .fontColor('#005A52')
+                    .padding({ left: 6, right: 6, top: 1, bottom: 1 })
+                    .borderRadius(LinenRadii.badge)
+                    .backgroundColor('#E4F4F1')
+                    .maxLines(1)
+                } else if (folderItem.emailCount > 0) {
+                  Text(`${folderItem.emailCount}`)
+                    .fontSize(11.5)
+                    .fontColor(LinenColors.onSurfaceVariant)
+                }
+                if (this.store.activeFolder === folderItem.folderKey) {
+                  LinenIcon({ iconName: 'check', iconSize: 17, iconColor: LinenColors.primary })
+                }
+              }
+              .width('100%')
+              .height(40)
+              .padding({ left: 10, right: 10 })
+              .borderRadius(12)
+              .backgroundColor(this.store.activeFolder === folderItem.folderKey ? LinenColors.surfaceLow : Color.Transparent)
+              .onClick(() => {
+                this.store.setFolder(folderItem.folderKey);
+                this.currentFilter = 'all';
+                this.clearSelection();
+                this.showBackToTop = false;
+                this.currentFirstVisibleIndex = 0;
+                this.setSheetVisible(false);
+              })
+            }, (folderItem: ImapFolderItemDto): string => folderItem.id)
+          }
         }
       }
       .width('100%')
@@ -807,6 +1150,349 @@ export struct InboxView {
   }
 
   @Builder
+  confirmMarkAllReadSheetContent() {
+    Column({ space: 12 }) {
+      Text('全部标为已读')
+        .fontSize(16)
+        .fontWeight(FontWeight.Bold)
+        .fontColor(LinenColors.onSurface)
+        .width('100%')
+
+      Text(`确认将「${this.store.activeFolderTitle}」全部未读邮件（含云端未读）标为已读？`)
+        .fontSize(13)
+        .lineHeight(20)
+        .fontColor(LinenColors.onSurfaceVariant)
+        .width('100%')
+
+      Row({ space: 8 }) {
+        Text('取消')
+          .fontSize(13)
+          .fontColor(LinenColors.onSurfaceVariant)
+          .textAlign(TextAlign.Center)
+          .layoutWeight(1)
+          .height(40)
+          .borderRadius(LinenRadii.button)
+          .backgroundColor(LinenColors.surfaceLow)
+          .onClick(() => {
+            this.setSheetVisible(false);
+          })
+
+        Text(this.markingAllRead ? '处理中...' : '全部标为已读')
+          .fontSize(13)
+          .fontWeight(FontWeight.Medium)
+          .fontColor(LinenColors.onPrimary)
+          .textAlign(TextAlign.Center)
+          .layoutWeight(1)
+          .height(40)
+          .borderRadius(LinenRadii.button)
+          .backgroundColor(LinenColors.primary)
+          .onClick(() => this.runMarkFolderAllRead())
+      }
+      .width('100%')
+    }
+    .width('100%')
+    .padding({ left: 16, right: 16, top: 8, bottom: 26 })
+  }
+
+  @Builder
+  batchMoveSheetContent() {
+    Scroll() {
+      Column({ space: 8 }) {
+        Text(`将已选 ${this.selectedEmailCount} 封邮件移至`)
+          .fontSize(15)
+          .fontWeight(FontWeight.Bold)
+          .fontColor(LinenColors.onSurface)
+          .width('100%')
+          .padding({ bottom: 2 })
+
+        Row({ space: 10 }) {
+          LinenIcon({ iconName: 'inbox', iconSize: 18, iconColor: LinenColors.primary })
+          Text('收件箱')
+            .fontSize(14)
+            .fontWeight(FontWeight.Medium)
+            .fontColor(LinenColors.onSurface)
+            .layoutWeight(1)
+        }
+        .width('100%')
+        .height(44)
+        .padding({ left: 10, right: 10 })
+        .borderRadius(LinenRadii.button)
+        .backgroundColor(LinenColors.surfaceLow)
+        .onClick(() => this.runBatchAction('move_folder', 'inbox', '收件箱'))
+
+        if (this.customImapFolders.length > 0) {
+          Text('自定义云端文件夹')
+            .fontSize(11.5)
+            .fontColor(LinenColors.outline)
+            .width('100%')
+            .padding({ top: 4, left: 4 })
+
+          ForEach(this.customImapFolders, (folderItem: ImapFolderItemDto) => {
+            Row({ space: 10 }) {
+              LinenIcon({ iconName: 'folder', iconSize: 18, iconColor: LinenColors.onSurfaceVariant })
+              Text(folderItem.displayName)
+                .fontSize(14)
+                .fontColor(LinenColors.onSurface)
+                .layoutWeight(1)
+                .maxLines(1)
+                .textOverflow({ overflow: TextOverflow.Ellipsis })
+              if (folderItem.emailCount > 0) {
+                Text(`${folderItem.emailCount}`)
+                  .fontSize(11.5)
+                  .fontColor(LinenColors.onSurfaceVariant)
+              }
+            }
+            .width('100%')
+            .height(42)
+            .padding({ left: 10, right: 10 })
+            .borderRadius(LinenRadii.button)
+            .backgroundColor(LinenColors.surfaceLow)
+            .onClick(() => this.runBatchAction('move_folder', folderItem.folderKey, folderItem.displayName))
+          }, (folderItem: ImapFolderItemDto): string => folderItem.id)
+        } else {
+          Text('暂无其他自定义云端文件夹，可前往文件夹菜单新建')
+            .fontSize(12)
+            .fontColor(LinenColors.onSurfaceVariant)
+            .width('100%')
+            .padding({ top: 6, left: 4, bottom: 4 })
+        }
+      }
+      .width('100%')
+      .padding({ left: 14, right: 14, top: 8, bottom: 26 })
+    }
+    .scrollBar(BarState.Off)
+    .constraintSize({ maxHeight: '66%' })
+    .width('100%')
+  }
+
+  @Builder
+  batchTagSheetContent() {
+    Scroll() {
+      Column({ space: 8 }) {
+        Text(`为已选 ${this.selectedEmailCount} 封邮件设置标签`)
+          .fontSize(15)
+          .fontWeight(FontWeight.Bold)
+          .fontColor(LinenColors.onSurface)
+          .width('100%')
+          .padding({ bottom: 2 })
+
+        if (this.store.labels.length > 0) {
+          ForEach(this.store.labels, (labelItem: LabelItem) => {
+            Row({ space: 10 }) {
+              Circle({ width: 10, height: 10 })
+                .fill(labelItem.color.length > 0 ? labelItem.color : LinenColors.primary)
+              Text(labelItem.labelName)
+                .fontSize(14)
+                .fontColor(LinenColors.onSurface)
+                .layoutWeight(1)
+                .maxLines(1)
+                .textOverflow({ overflow: TextOverflow.Ellipsis })
+              if (labelItem.count > 0) {
+                Text(`${labelItem.count}`)
+                  .fontSize(11.5)
+                  .fontColor(LinenColors.onSurfaceVariant)
+              }
+            }
+            .width('100%')
+            .height(42)
+            .padding({ left: 12, right: 12 })
+            .borderRadius(LinenRadii.button)
+            .backgroundColor(LinenColors.surfaceLow)
+            .onClick(() => this.runBatchAction('set_tag', labelItem.labelName, labelItem.labelName))
+          }, (labelItem: LabelItem): string => labelItem.id)
+        } else {
+          Text('暂无个人标签，可前往「设置 -> 标签管理」创建')
+            .fontSize(12)
+            .fontColor(LinenColors.onSurfaceVariant)
+            .width('100%')
+            .padding({ top: 4, bottom: 4 })
+        }
+
+        Row({ space: 10 }) {
+          LinenIcon({ iconName: 'close', iconSize: 16, iconColor: LinenColors.onSurfaceVariant })
+          Text('清除标签')
+            .fontSize(13.5)
+            .fontWeight(FontWeight.Medium)
+            .fontColor(LinenColors.onSurfaceVariant)
+            .layoutWeight(1)
+        }
+        .width('100%')
+        .height(42)
+        .padding({ left: 12, right: 12 })
+        .borderRadius(LinenRadii.button)
+        .backgroundColor(LinenColors.surfaceHigh)
+        .onClick(() => this.runBatchAction('set_tag', '', ''))
+      }
+      .width('100%')
+      .padding({ left: 14, right: 14, top: 8, bottom: 26 })
+    }
+    .scrollBar(BarState.Off)
+    .constraintSize({ maxHeight: '66%' })
+    .width('100%')
+  }
+
+  @Builder
+  confirmBatchDeleteSheetContent() {
+    Column({ space: 12 }) {
+      Text('彻底删除已选邮件')
+        .fontSize(16)
+        .fontWeight(FontWeight.Bold)
+        .fontColor(LinenColors.onSurface)
+        .width('100%')
+
+      Text(`确认彻底删除已选的 ${this.selectedEmailCount} 封邮件？此操作不可恢复。`)
+        .fontSize(13)
+        .lineHeight(20)
+        .fontColor(LinenColors.onSurfaceVariant)
+        .width('100%')
+
+      Row({ space: 8 }) {
+        Text('取消')
+          .fontSize(13)
+          .fontColor(LinenColors.onSurfaceVariant)
+          .textAlign(TextAlign.Center)
+          .layoutWeight(1)
+          .height(40)
+          .borderRadius(LinenRadii.button)
+          .backgroundColor(LinenColors.surfaceLow)
+          .onClick(() => {
+            this.setSheetVisible(false);
+          })
+
+        Text(this.batchBusy ? '删除中...' : '确认彻底删除')
+          .fontSize(13)
+          .fontWeight(FontWeight.Medium)
+          .fontColor(LinenColors.onPrimary)
+          .textAlign(TextAlign.Center)
+          .layoutWeight(1)
+          .height(40)
+          .borderRadius(LinenRadii.button)
+          .backgroundColor(LinenColors.error)
+          .onClick(() => this.runBatchAction('delete'))
+      }
+      .width('100%')
+    }
+    .width('100%')
+    .padding({ left: 16, right: 16, top: 8, bottom: 26 })
+  }
+
+  handleBatchDockTap(actionKey: string): void {
+    if (this.batchBusy || this.selectedEmailCount === 0) {
+      return;
+    }
+    if (actionKey === 'mark_read') {
+      this.runBatchAction('mark_read');
+    } else if (actionKey === 'mark_unread') {
+      this.runBatchAction('mark_unread');
+    } else if (actionKey === 'move') {
+      this.openBatchMoveSheet();
+    } else if (actionKey === 'tag') {
+      this.openBatchTagSheet();
+    } else if (actionKey === 'archive') {
+      this.runBatchAction('archive');
+    } else if (actionKey === 'delete') {
+      if (this.store.activeFolder === 'trash') {
+        this.openBatchDeleteConfirm();
+      } else {
+        this.runBatchAction('delete');
+      }
+    }
+  }
+
+  @Builder
+  batchDockButton(btnIcon: string, btnLabel: string, danger: boolean, disabled: boolean, actionKey: string) {
+    Column({ space: 3 }) {
+      LinenIcon({
+        iconName: btnIcon,
+        iconSize: 19,
+        iconColor: danger ? LinenColors.error : LinenColors.onSurface
+      })
+      Text(btnLabel)
+        .fontSize(10.5)
+        .fontWeight(FontWeight.Medium)
+        .fontColor(danger ? LinenColors.error : LinenColors.onSurfaceVariant)
+        .maxLines(1)
+    }
+    .layoutWeight(1)
+    .height(50)
+    .justifyContent(FlexAlign.Center)
+    .alignItems(HorizontalAlign.Center)
+    .borderRadius(LinenRadii.button)
+    .opacity(disabled ? 0.4 : 1)
+    .onClick(() => {
+      if (!disabled) {
+        this.handleBatchDockTap(actionKey);
+      }
+    })
+  }
+
+  @Builder
+  floatingBatchActionBar() {
+    Column() {
+      Row({ space: 2 }) {
+        this.batchDockButton(
+          'check',
+          '已读',
+          false,
+          this.batchBusy || this.selectedEmailCount === 0,
+          'mark_read'
+        )
+        this.batchDockButton(
+          'mail',
+          '未读',
+          false,
+          this.batchBusy || this.selectedEmailCount === 0,
+          'mark_unread'
+        )
+        this.batchDockButton(
+          'folder',
+          '移动',
+          false,
+          this.batchBusy || this.selectedEmailCount === 0,
+          'move'
+        )
+        this.batchDockButton(
+          'tag',
+          '标签',
+          false,
+          this.batchBusy || this.selectedEmailCount === 0,
+          'tag'
+        )
+        this.batchDockButton(
+          'archive',
+          '归档',
+          false,
+          this.batchBusy || this.selectedEmailCount === 0,
+          'archive'
+        )
+        this.batchDockButton(
+          'trash',
+          this.store.activeFolder === 'trash' ? '彻底删' : '删除',
+          true,
+          this.batchBusy || this.selectedEmailCount === 0,
+          'delete'
+        )
+      }
+      .width('100%')
+      .height(60)
+      .padding({ left: 6, right: 6 })
+      .alignItems(VerticalAlign.Center)
+      .borderRadius(LinenRadii.floatingBar)
+      .backgroundColor('#E6FFFFFF')
+      .backgroundBlurStyle(BlurStyle.Thin)
+      .border({ width: 0.5, color: '#73DDC1B3' })
+      .shadow({
+        radius: 24,
+        color: 'rgba(45,34,29,0.10)',
+        offsetX: 0,
+        offsetY: 8
+      })
+    }
+    .width('100%')
+    .padding({ left: 14, right: 14, bottom: this.store.bottomSafeAreaVp + 8 })
+  }
+
+  @Builder
   filterSegmentItem(label: string, key: string) {
     Text(label)
       .fontSize(12.5)
@@ -822,6 +1508,7 @@ export struct InboxView {
         : { radius: 0, color: Color.Transparent, offsetX: 0, offsetY: 0 })
       .onClick(() => {
         this.currentFilter = key;
+        this.clearSelection();
         this.showBackToTop = false;
         this.currentFirstVisibleIndex = 0;
       })
@@ -893,8 +1580,8 @@ export struct InboxView {
               .constraintSize({ maxWidth: 140 })
             LinenIcon({ iconName: 'chevronDown', iconSize: 16, iconColor: LinenColors.onSurfaceVariant })
 
-            if (this.store.activeFolder === 'inbox' && this.folderUnread > 0) {
-              Text(`${this.folderUnread} 未读`)
+            if (this.effectiveFolderUnread > 0 && this.store.activeFolder !== 'drafts') {
+              Text(`${this.effectiveFolderUnread} 未读`)
                 .fontSize(11)
                 .fontWeight(FontWeight.Medium)
                 .fontColor(LinenColors.primary)
@@ -929,22 +1616,47 @@ export struct InboxView {
           .layoutWeight(1)
           .height(44)
           .alignItems(VerticalAlign.Center)
-          .onClick(() => this.handleTitleBarTap())
+          .onClick(() => {
+            if (!this.selectionMode) {
+              this.handleTitleBarTap();
+            }
+          })
+
+          if (!this.selectionMode && this.canMarkFolderAllRead) {
+            LinenIconButton({
+              buttonIcon: 'doneAll',
+              buttonSize: 34,
+              buttonIconSize: 20,
+              buttonColor: this.markingAllRead ? LinenColors.primary : LinenColors.onSurfaceVariant,
+              onButtonTap: () => this.openMarkAllReadConfirm()
+            })
+          }
+
+          if (!this.selectionMode && this.selectableRowCount > 0) {
+            LinenIconButton({
+              buttonIcon: 'checklist',
+              buttonSize: 34,
+              buttonIconSize: 20,
+              buttonColor: LinenColors.onSurfaceVariant,
+              onButtonTap: () => this.enterSelectionMode()
+            })
+          }
 
           LinenIconButton({
             buttonIcon: 'search',
-            buttonSize: 36,
-            buttonIconSize: 21,
+            buttonSize: 34,
+            buttonIconSize: 20,
             buttonColor: LinenColors.onSurfaceVariant,
             onButtonTap: () => {
+              this.clearSelection();
               this.searchOpen = true;
               this.onOpenSearch();
             }
           })
           LinenIconButton({
             buttonIcon: 'sync',
-            buttonSize: 36,
-            buttonIconSize: 21,
+            buttonSize: 34,
+            buttonIconSize: 20,
             buttonColor: this.store.syncing ? LinenColors.primary : LinenColors.onSurfaceVariant,
             onButtonTap: () => this.runSync()
           })
@@ -954,8 +1666,64 @@ export struct InboxView {
         .padding({ left: 14, right: 10 })
       }
 
-      // Tier 2: Native Segmented Control filter bar + contextual right action
-      if (this.searchOpen) {
+      // Tier 2: Selection bar / Search hint / Segmented filter bar
+      if (this.selectionMode) {
+        Row({ space: 10 }) {
+          Row({ space: 6 }) {
+            Stack() {
+              if (this.allVisibleSelected) {
+                LinenIcon({ iconName: 'check', iconSize: 13, iconColor: LinenColors.onPrimary })
+              }
+            }
+            .width(19)
+            .height(19)
+            .borderRadius(LinenRadii.badge)
+            .backgroundColor(this.allVisibleSelected ? LinenColors.primary : LinenColors.surfaceLowest)
+            .border({
+              width: this.allVisibleSelected ? 0 : 1.5,
+              color: this.allVisibleSelected ? Color.Transparent : LinenColors.outlineVariant
+            })
+
+            Text('全选')
+              .fontSize(12.5)
+              .fontWeight(FontWeight.Medium)
+              .fontColor(LinenColors.onSurface)
+          }
+          .height(30)
+          .padding({ left: 8, right: 10 })
+          .borderRadius(LinenRadii.chip)
+          .backgroundColor(LinenColors.surfaceLow)
+          .alignItems(VerticalAlign.Center)
+          .onClick(() => this.toggleSelectAllVisible())
+
+          Text(
+            this.threadingActive && this.selectedRowKeys.length > 0 && this.selectedRowKeys.length !== this.selectedEmailCount
+              ? `已选 ${this.selectedEmailCount} 封 · ${this.selectedRowKeys.length} 组`
+              : `已选 ${this.selectedEmailCount} 封`
+          )
+            .fontSize(12.5)
+            .fontWeight(FontWeight.Medium)
+            .fontColor(LinenColors.onSurfaceVariant)
+            .maxLines(1)
+            .textOverflow({ overflow: TextOverflow.Ellipsis })
+            .layoutWeight(1)
+
+          Text('取消')
+            .fontSize(12.5)
+            .fontWeight(FontWeight.Medium)
+            .fontColor(LinenColors.primary)
+            .height(30)
+            .padding({ left: 12, right: 12 })
+            .textAlign(TextAlign.Center)
+            .borderRadius(LinenRadii.chip)
+            .backgroundColor(LinenColors.surfaceLow)
+            .onClick(() => this.clearSelection())
+        }
+        .width('100%')
+        .height(36)
+        .padding({ left: 14, right: 14 })
+        .alignItems(VerticalAlign.Center)
+      } else if (this.searchOpen) {
         Row() {
           Text(this.searchQuery.trim().length > 0
             ? `搜索结果 · 找到 ${this.visibleEmails.length} 封相关邮件`
@@ -1053,16 +1821,30 @@ export struct InboxView {
                     threadSubject: thread.subject,
                     threadUnread: thread.hasUnread,
                     threadHasAttachment: thread.hasAttachment,
+                    selectionMode: this.selectionMode,
+                    rowSelected: this.isRowSelected(thread.threadId),
                     onRowTap: (_emailId: string) => {
-                      this.handleThreadTap(thread);
+                      if (this.selectionMode) {
+                        this.toggleRowSelection(thread.threadId);
+                      } else {
+                        this.handleThreadTap(thread);
+                      }
                     },
                     onRowMore: (_emailId: string) => {
                       this.openActionSheet(thread.latestMessage);
                     }
                   })
                 }
+                .gesture(
+                  LongPressGesture({ repeat: false, duration: 480 })
+                    .onAction(() => {
+                      if (!this.selectionMode) {
+                        this.enterSelectionMode(thread.threadId);
+                      }
+                    })
+                )
                 .swipeAction({
-                  end: {
+                  end: this.selectionMode ? undefined : {
                     builder: () => {
                       this.swipeReadBuilder(thread.latestMessage)
                     }
@@ -1076,10 +1858,16 @@ export struct InboxView {
                   EmailListRow({
                     rowEmail: email,
                     rowElevated: index === 0 && email.unread,
+                    selectionMode: this.selectionMode,
+                    rowSelected: this.isRowSelected(email.id),
                     onRowTap: (emailId: string) => {
-                      const target = this.store.getEmailById(emailId);
-                      if (target !== null) {
-                        this.handleRowTap(target);
+                      if (this.selectionMode) {
+                        this.toggleRowSelection(emailId);
+                      } else {
+                        const target = this.store.getEmailById(emailId);
+                        if (target !== null) {
+                          this.handleRowTap(target);
+                        }
                       }
                     },
                     onRowMore: (emailId: string) => {
@@ -1090,8 +1878,16 @@ export struct InboxView {
                     }
                   })
                 }
+                .gesture(
+                  LongPressGesture({ repeat: false, duration: 480 })
+                    .onAction(() => {
+                      if (!this.selectionMode) {
+                        this.enterSelectionMode(email.id);
+                      }
+                    })
+                )
                 .swipeAction({
-                  end: {
+                  end: this.selectionMode ? undefined : {
                     builder: () => {
                       this.swipeReadBuilder(email)
                     }
@@ -1231,7 +2027,7 @@ export struct InboxView {
       .height('100%')
 
       // Floating Back-to-Top Button (42x42 12vp rounded-square floating 12vp above Compose FAB)
-      if (this.showBackToTop && !this.searchOpen && !this.sheetOpen) {
+      if (this.showBackToTop && !this.searchOpen && !this.sheetOpen && !this.selectionMode) {
         Stack() {
           LinenIcon({ iconName: 'arrowUp', iconSize: 19, iconColor: LinenColors.onSurface })
         }
@@ -1252,7 +2048,7 @@ export struct InboxView {
       }
 
       // Floating Compose FAB (50x50 16vp rounded-square floating above Bottom Dock)
-      if (!this.searchOpen && !this.sheetOpen) {
+      if (!this.searchOpen && !this.sheetOpen && !this.selectionMode) {
         Stack() {
           LinenIcon({ iconName: 'compose', iconSize: 22, iconColor: LinenColors.onPrimary })
         }
@@ -1268,6 +2064,11 @@ export struct InboxView {
         })
         .margin({ right: 16, bottom: this.store.bottomSafeAreaVp + 80 })
         .onClick(() => this.onOpenCompose())
+      }
+
+      // Floating Batch Action Island (replaces Bottom Dock & Compose FAB during multi-select)
+      if (this.selectionMode && !this.sheetOpen) {
+        this.floatingBatchActionBar()
       }
 
       if (this.sheetOpen) {
@@ -1296,6 +2097,14 @@ export struct InboxView {
               this.newFolderSheetContent()
             } else if (this.sheetMode === 'confirmEmptyTrash') {
               this.confirmEmptyTrashSheetContent()
+            } else if (this.sheetMode === 'confirmMarkAllRead') {
+              this.confirmMarkAllReadSheetContent()
+            } else if (this.sheetMode === 'batchMove') {
+              this.batchMoveSheetContent()
+            } else if (this.sheetMode === 'batchTag') {
+              this.batchTagSheetContent()
+            } else if (this.sheetMode === 'confirmBatchDelete') {
+              this.confirmBatchDeleteSheetContent()
             } else {
               this.actionSheetContent()
             }

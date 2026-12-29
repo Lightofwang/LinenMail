@@ -216,6 +216,7 @@ export class LinenStore {
   @Trace topSafeAreaVp: number = 38;
   @Trace bottomSafeAreaVp: number = 22;
   @Trace hideBottomDock: boolean = false;
+  @Trace customFoldersCollapsed: boolean = false;
   private hasMoreOlderMap: Map<string, boolean> = new Map<string, boolean>();
   private remainingOlderMap: Map<string, number> = new Map<string, number>();
   private cancelLoadAllFlag: boolean = false;
@@ -258,6 +259,10 @@ export class LinenStore {
 
   setHideBottomDock(hidden: boolean): void {
     this.hideBottomDock = hidden;
+  }
+
+  toggleCustomFoldersCollapsed(): void {
+    this.customFoldersCollapsed = !this.customFoldersCollapsed;
   }
 
   loadPreviewSeedData(): void {
@@ -1073,6 +1078,263 @@ export class LinenStore {
       });
     }
     return removed;
+  }
+
+  private getFolderKeysByKind(kind: string): Set<string> {
+    const keys: Set<string> = new Set<string>();
+    keys.add(kind);
+    for (let i: number = 0; i < this.imapFolders.length; i++) {
+      if (this.imapFolders[i].kind === kind) {
+        keys.add(this.imapFolders[i].folderKey);
+      }
+    }
+    return keys;
+  }
+
+  private formatBatchResultNotice(
+    action: string,
+    count: number,
+    value?: string | null,
+    targetLabel?: string,
+    allInTrash: boolean = false
+  ): string {
+    if (action === 'mark_read') {
+      return `已将 ${count} 封邮件标为已读`;
+    }
+    if (action === 'mark_unread') {
+      return `已将 ${count} 封邮件标为未读`;
+    }
+    if (action === 'archive') {
+      return `已归档 ${count} 封邮件`;
+    }
+    if (action === 'set_tag') {
+      const cleanTag: string = (value ?? '').trim();
+      return cleanTag.length > 0
+        ? `已为 ${count} 封邮件添加标签「${cleanTag}」`
+        : `已清除 ${count} 封邮件的标签`;
+    }
+    if (action === 'move_folder') {
+      const dest: string = targetLabel !== undefined && targetLabel.length > 0
+        ? targetLabel
+        : ((value ?? '').trim().length > 0 ? (value ?? '').trim() : '目标文件夹');
+      return `已将 ${count} 封邮件移入「${dest}」`;
+    }
+    if (action === 'delete') {
+      return allInTrash
+        ? `已彻底删除 ${count} 封邮件`
+        : `已将 ${count} 封邮件移入回收站`;
+    }
+    return `已完成 ${count} 封邮件的批量操作`;
+  }
+
+  async markFolderAllReadNative(
+    folderKey: string,
+    accountId: string,
+    folderLabel: string
+  ): Promise<string> {
+    const cleanFolder: string = folderKey.trim();
+    if (cleanFolder.length === 0 || cleanFolder === 'drafts') {
+      return '';
+    }
+    const label: string = folderLabel.trim().length > 0 ? folderLabel.trim() : this.folderTitle(cleanFolder);
+    const scopedAll: boolean = accountId === 'all' || accountId.trim().length === 0;
+    const kindKeys: Set<string> =
+      cleanFolder === 'archive' || cleanFolder === 'sent' || cleanFolder === 'trash' || cleanFolder === 'junk'
+        ? this.getFolderKeysByKind(cleanFolder)
+        : new Set<string>();
+
+    for (let i: number = 0; i < this.emails.length; i++) {
+      const item: EmailItem = this.emails[i];
+      if (!item.unread) {
+        continue;
+      }
+      if (!scopedAll && item.accountId !== accountId) {
+        continue;
+      }
+      let matched: boolean = false;
+      if (cleanFolder === 'inbox') {
+        matched = item.folder === 'inbox' && !item.archived;
+      } else if (cleanFolder === 'archive') {
+        matched = item.archived || item.folder === 'archive' || kindKeys.has(item.folder);
+      } else if (cleanFolder === 'sent' || cleanFolder === 'trash' || cleanFolder === 'junk') {
+        matched = item.folder === cleanFolder || kindKeys.has(item.folder);
+      } else {
+        matched = item.folder === cleanFolder;
+      }
+      if (matched) {
+        item.unread = false;
+      }
+    }
+
+    const updatedFolders: ImapFolderItemDto[] = [];
+    for (let i: number = 0; i < this.imapFolders.length; i++) {
+      const f: ImapFolderItemDto = this.imapFolders[i];
+      const matchesAccount: boolean = scopedAll || f.accountId === accountId;
+      let matchesFolder: boolean = false;
+      if (cleanFolder === 'inbox') {
+        matchesFolder = f.kind === 'inbox' || f.folderKey.toLowerCase() === 'inbox';
+      } else if (cleanFolder === 'archive' || cleanFolder === 'sent' || cleanFolder === 'trash' || cleanFolder === 'junk') {
+        matchesFolder = f.kind === cleanFolder;
+      } else {
+        matchesFolder = f.folderKey === cleanFolder;
+      }
+      if (matchesAccount && matchesFolder && f.unreadCount > 0) {
+        const cloned: ImapFolderItemDto = {
+          id: f.id,
+          accountId: f.accountId,
+          accountEmail: f.accountEmail,
+          rawName: f.rawName,
+          displayName: f.displayName,
+          folderKey: f.folderKey,
+          delimiter: f.delimiter,
+          kind: f.kind,
+          lastUid: f.lastUid,
+          syncedAt: f.syncedAt,
+          emailCount: f.emailCount,
+          unreadCount: 0
+        };
+        updatedFolders.push(cloned);
+      } else {
+        updatedFolders.push(f);
+      }
+    }
+    this.imapFolders = updatedFolders;
+
+    if (this.nativeReady) {
+      try {
+        await LinenNativeBridge.markFolderAllRead(
+          cleanFolder,
+          scopedAll ? undefined : accountId
+        );
+        await this.reloadWorkspace();
+      } catch (err) {
+        const msg: string = extractErrorMessage(err as Object, '全部标为已读失败');
+        hilog.error(LOG_DOMAIN, LOG_TAG, 'markFolderAllReadNative failed: %{public}s', msg);
+        try {
+          await this.reloadWorkspace();
+        } catch (_reloadErr) {
+          // ignore reload failure
+        }
+        return `全部标为已读失败：${msg}`;
+      }
+    }
+    return `已将「${label}」全部标为已读`;
+  }
+
+  async batchOperateEmailsNative(
+    emailIds: string[],
+    action: string,
+    value?: string | null,
+    targetLabel?: string
+  ): Promise<string> {
+    const uniqueIds: string[] = [];
+    const seen: Set<string> = new Set<string>();
+    for (let i: number = 0; i < emailIds.length; i++) {
+      const id: string = emailIds[i].trim();
+      if (id.length > 0 && !seen.has(id)) {
+        seen.add(id);
+        uniqueIds.push(id);
+      }
+    }
+    if (uniqueIds.length === 0) {
+      return '';
+    }
+
+    const trashKeys: Set<string> = this.getFolderKeysByKind('trash');
+    let matchedCount: number = 0;
+    let inTrashCount: number = 0;
+    for (let i: number = 0; i < this.emails.length; i++) {
+      const item: EmailItem = this.emails[i];
+      if (!seen.has(item.id)) {
+        continue;
+      }
+      matchedCount += 1;
+      if (trashKeys.has(item.folder)) {
+        inTrashCount += 1;
+      }
+    }
+    const allInTrash: boolean = action === 'delete' && matchedCount > 0 && inTrashCount === matchedCount;
+
+    if (action === 'mark_read') {
+      for (let i: number = 0; i < this.emails.length; i++) {
+        if (seen.has(this.emails[i].id)) {
+          this.emails[i].unread = false;
+        }
+      }
+    } else if (action === 'mark_unread') {
+      for (let i: number = 0; i < this.emails.length; i++) {
+        if (seen.has(this.emails[i].id)) {
+          this.emails[i].unread = true;
+        }
+      }
+    } else if (action === 'archive') {
+      for (let i: number = 0; i < this.emails.length; i++) {
+        if (seen.has(this.emails[i].id)) {
+          this.emails[i].archived = true;
+          this.emails[i].folder = 'archive';
+        }
+      }
+    } else if (action === 'set_tag') {
+      const nextTag: string = (value ?? '').trim();
+      for (let i: number = 0; i < this.emails.length; i++) {
+        if (seen.has(this.emails[i].id)) {
+          this.emails[i].tag = nextTag;
+        }
+      }
+    } else if (action === 'move_folder') {
+      const rawTarget: string = (value ?? '').trim();
+      const nextFolder: string = rawTarget.length > 0 ? rawTarget : 'inbox';
+      for (let i: number = 0; i < this.emails.length; i++) {
+        if (seen.has(this.emails[i].id)) {
+          this.emails[i].folder = nextFolder;
+          this.emails[i].archived = nextFolder === 'archive';
+        }
+      }
+    } else if (action === 'delete') {
+      const nextEmails: EmailItem[] = [];
+      for (let i: number = 0; i < this.emails.length; i++) {
+        const item: EmailItem = this.emails[i];
+        if (!seen.has(item.id)) {
+          nextEmails.push(item);
+          continue;
+        }
+        if (trashKeys.has(item.folder)) {
+          continue;
+        }
+        item.folder = 'trash';
+        item.archived = false;
+        nextEmails.push(item);
+      }
+      this.emails = nextEmails;
+    }
+
+    if (this.nativeReady) {
+      try {
+        const affected: number = await LinenNativeBridge.batchOperateEmails(
+          uniqueIds,
+          action,
+          value ?? null
+        );
+        await this.reloadWorkspace();
+        return this.formatBatchResultNotice(
+          action,
+          affected > 0 ? affected : uniqueIds.length,
+          value,
+          targetLabel,
+          allInTrash
+        );
+      } catch (err) {
+        const msg: string = extractErrorMessage(err as Object, '批量操作失败');
+        hilog.error(LOG_DOMAIN, LOG_TAG, 'batchOperateEmailsNative failed: %{public}s', msg);
+        try {
+          await this.reloadWorkspace();
+        } catch (_reloadErr) {
+          // ignore reload failure
+        }
+        return `批量操作失败：${msg}`;
+      }
+    }
+    return this.formatBatchResultNotice(action, uniqueIds.length, value, targetLabel, allInTrash);
   }
 
   applyTag(emailId: string, tag: string): void {

@@ -155,6 +155,10 @@ export struct LinenIcon {
       this.iconImage($r('app.media.ic_cloud'))
     } else if (this.iconName === 'arrowUp') {
       this.iconImage($r('app.media.ic_arrow_up'))
+    } else if (this.iconName === 'doneAll') {
+      this.iconImage($r('app.media.ic_done_all'))
+    } else if (this.iconName === 'checklist') {
+      this.iconImage($r('app.media.ic_checklist'))
     } else {
       this.iconImage($r('app.media.ic_info'))
     }

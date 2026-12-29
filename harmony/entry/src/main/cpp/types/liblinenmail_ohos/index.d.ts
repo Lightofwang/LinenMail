@@ -66,6 +66,15 @@ export const markEmailReadAndSync: (emailId: string) => Promise<void>;
 export const deleteEmail: (emailId: string) => Promise<boolean>;
 export const permanentDeleteEmail: (emailId: string) => Promise<void>;
 export const emptyTrash: (accountId?: string | null) => Promise<number>;
+export const markFolderAllRead: (
+  folderKey: string,
+  accountId?: string | null
+) => Promise<number>;
+export const batchOperateEmails: (
+  emailIds: string[],
+  action: string,
+  value?: string | null
+) => Promise<number>;
 export const fetchEmailHtml: (emailId: string) => Promise<string | null>;
 
 // 7. Attachments & Local Cache

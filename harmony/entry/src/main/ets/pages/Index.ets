@@ -20,12 +20,16 @@ struct Index {
   @Local activeTab: number = 0;
   @Local detailEmailId: string = '';
   @Local detailContactId: string = '';
+  private inboxBackHandler: (() => boolean) | null = null;
   private settingsBackHandler: (() => boolean) | null = null;
   private accountBackHandler: (() => boolean) | null = null;
 
   onBackPress(): boolean {
     if (this.navStack.size() > 0) {
       return false;
+    }
+    if (this.activeTab === 0 && this.inboxBackHandler !== null) {
+      return this.inboxBackHandler();
     }
     if (this.activeTab === 2 && this.settingsBackHandler !== null) {
       return this.settingsBackHandler();
@@ -303,6 +307,9 @@ struct Index {
                   onOpenDrafts: () => this.openDrafts(),
                   onOpenAccounts: () => {
                     this.switchTab(3);
+                  },
+                  onRegisterBackHandler: (handler: () => boolean) => {
+                    this.inboxBackHandler = handler;
                   }
                 })
               }

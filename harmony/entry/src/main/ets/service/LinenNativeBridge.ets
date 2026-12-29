@@ -266,6 +266,20 @@ export class LinenNativeBridge {
     return await nativeLib.emptyTrash(accountId ?? null);
   }
 
+  static async markFolderAllRead(folderKey: string, accountId?: string): Promise<number> {
+    LinenNativeBridge.ensureNative();
+    return await nativeLib.markFolderAllRead(folderKey, accountId ?? null);
+  }
+
+  static async batchOperateEmails(
+    emailIds: string[],
+    action: string,
+    value?: string | null
+  ): Promise<number> {
+    LinenNativeBridge.ensureNative();
+    return await nativeLib.batchOperateEmails(emailIds, action, value ?? null);
+  }
+
   static async fetchEmailHtml(emailId: string): Promise<string | null> {
     LinenNativeBridge.ensureNative();
     return await nativeLib.fetchEmailHtml(emailId);
