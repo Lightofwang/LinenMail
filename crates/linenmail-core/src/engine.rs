@@ -1,13 +1,15 @@
 use crate::carddav::{parse_csv_contacts, parse_vcards, sync_carddav_contacts_async};
 use crate::crypto;
-use crate::db::{format_bytes, sanitize_filename, ConfigBackupPayload, Database};
+use crate::db::{
+    format_bytes, sanitize_filename, AccountSecretRecord, ConfigBackupPayload, Database,
+};
 use crate::mail_protocol::{
     create_imap_folder_blocking, expunge_email_from_imap_blocking, expunge_emails_batch_blocking,
-    fetch_email_full_content_blocking, load_older_emails_blocking, move_email_to_folder_blocking,
-    move_emails_to_folder_batch_blocking, refetch_attachment_blocking,
-    refresh_imap_folders_blocking, send_email_blocking, sync_account_blocking,
-    sync_flag_to_imap_blocking, sync_imap_folder_blocking, test_connection_blocking,
-    SyncedMailNotification,
+    fetch_email_full_content_blocking, load_older_emails_blocking, mark_mailbox_all_read_blocking,
+    move_email_to_folder_blocking, move_emails_to_folder_batch_blocking,
+    refetch_attachment_blocking, refresh_imap_folders_blocking, send_email_blocking,
+    sync_account_blocking, sync_flag_to_imap_blocking, sync_flags_batch_to_imap_blocking,
+    sync_imap_folder_blocking, test_connection_blocking, SyncedMailNotification,
 };
 use crate::models::*;
 use base64::{engine::general_purpose::STANDARD as B64, Engine};
@@ -788,6 +790,313 @@ impl MailEngine {
         }
 
         Ok(count)
+    }
+
+    pub async fn mark_folder_all_read(
+        &self,
+        folder_key: String,
+        account_id: Option<String>,
+    ) -> Result<usize, String> {
+        let clean_folder = folder_key.trim().to_string();
+        if clean_folder.is_empty() || clean_folder == "drafts" {
+            return Ok(0);
+        }
+        let scoped_aid = account_id
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty() && *s != "all")
+            .map(str::to_string);
+
+        let (local_updated, remote_targets) = {
+            let db = self.db.lock().map_err(|_| "数据库锁异常".to_string())?;
+            let updated = db.mark_folder_all_read_local(&clean_folder, scoped_aid.as_deref())?;
+
+            let mut targets: Vec<(AccountSecretRecord, String)> = Vec::new();
+            let mut seen: std::collections::HashSet<(String, String)> =
+                std::collections::HashSet::new();
+
+            if clean_folder.starts_with("imap:") {
+                if let Some(folder) = db.get_imap_folder(&clean_folder)? {
+                    let matches_scope = scoped_aid
+                        .as_deref()
+                        .map(|aid| aid == folder.account_id)
+                        .unwrap_or(true);
+                    if matches_scope {
+                        if let Some(acc) = db.get_account_with_secret(Some(&folder.account_id))? {
+                            if acc.account.has_credentials
+                                && seen.insert((acc.account.id.clone(), folder.raw_name.clone()))
+                            {
+                                targets.push((acc, folder.raw_name));
+                            }
+                        }
+                    }
+                }
+            } else if clean_folder == "inbox" {
+                for acc in db.list_accounts_with_secrets()? {
+                    if !acc.account.has_credentials {
+                        continue;
+                    }
+                    if let Some(ref aid) = scoped_aid {
+                        if &acc.account.id != aid {
+                            continue;
+                        }
+                    }
+                    if seen.insert((acc.account.id.clone(), "INBOX".to_string())) {
+                        targets.push((acc, "INBOX".to_string()));
+                    }
+                }
+            } else if matches!(
+                clean_folder.as_str(),
+                "sent" | "archive" | "trash" | "junk"
+            ) {
+                for folder in db.list_imap_folders_by_kind(&clean_folder)? {
+                    if let Some(ref aid) = scoped_aid {
+                        if &folder.account_id != aid {
+                            continue;
+                        }
+                    }
+                    if let Some(acc) = db.get_account_with_secret(Some(&folder.account_id))? {
+                        if acc.account.has_credentials
+                            && seen.insert((acc.account.id.clone(), folder.raw_name.clone()))
+                        {
+                            targets.push((acc, folder.raw_name));
+                        }
+                    }
+                }
+            }
+
+            (updated, targets)
+        };
+
+        let remote_marked = if !remote_targets.is_empty() {
+            tokio::task::spawn_blocking(move || {
+                let mut total_remote = 0usize;
+                for (acc, mailbox) in remote_targets {
+                    match mark_mailbox_all_read_blocking(&acc, &mailbox) {
+                        Ok(n) => total_remote += n,
+                        Err(err) => {
+                            eprintln!(
+                                "[mark_folder_all_read] {} ({}) failed: {}",
+                                acc.account.email, mailbox, err
+                            );
+                        }
+                    }
+                }
+                total_remote
+            })
+            .await
+            .unwrap_or(0)
+        } else {
+            0
+        };
+
+        Ok(local_updated.max(remote_marked))
+    }
+
+    pub async fn batch_operate_emails(
+        &self,
+        email_ids: Vec<String>,
+        action: String,
+        value: Option<String>,
+    ) -> Result<usize, String> {
+        let clean_action = action.trim().to_string();
+        if !matches!(
+            clean_action.as_str(),
+            "mark_read" | "mark_unread" | "archive" | "delete" | "move_folder" | "set_tag"
+        ) {
+            return Err(format!("不支持的批量操作类型: {}", clean_action));
+        }
+
+        let clean_ids: Vec<String> = email_ids
+            .into_iter()
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty())
+            .collect();
+        if clean_ids.is_empty() {
+            return Ok(0);
+        }
+
+        let (affected, flag_tasks, move_tasks, expunge_tasks) = {
+            let db = self.db.lock().map_err(|_| "数据库锁异常".to_string())?;
+            let remote_refs = db.collect_email_remote_refs(&clean_ids)?;
+
+            let mut acc_cache: HashMap<String, Option<AccountSecretRecord>> = HashMap::new();
+            let mut flag_groups: HashMap<String, Vec<(u32, String)>> = HashMap::new();
+            let mut move_groups: HashMap<(String, String), Vec<(u32, String)>> = HashMap::new();
+            let mut expunge_groups: HashMap<String, Vec<(u32, String)>> = HashMap::new();
+
+            match clean_action.as_str() {
+                "mark_read" | "mark_unread" => {
+                    for (_, _, remote_opt) in remote_refs {
+                        if let Some((aid, uid, mbx)) = remote_opt {
+                            flag_groups.entry(aid).or_default().push((uid, mbx));
+                        }
+                    }
+                }
+                "archive" => {
+                    for (_, _, remote_opt) in remote_refs {
+                        if let Some((aid, uid, mbx)) = remote_opt {
+                            if let Some(target_folder) = db.get_imap_folder_by_kind(&aid, "archive")? {
+                                move_groups
+                                    .entry((aid, target_folder.raw_name))
+                                    .or_default()
+                                    .push((uid, mbx));
+                            }
+                        }
+                    }
+                }
+                "move_folder" => {
+                    let target = value
+                        .as_deref()
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty())
+                        .ok_or_else(|| "批量移动缺少目标文件夹".to_string())?;
+
+                    let custom_target = if target.starts_with("imap:") {
+                        db.get_imap_folder(target)?
+                    } else {
+                        None
+                    };
+
+                    for (_, _, remote_opt) in remote_refs {
+                        if let Some((aid, uid, mbx)) = remote_opt {
+                            let target_raw_opt = if target == "inbox" {
+                                Some("INBOX".to_string())
+                            } else if matches!(target, "sent" | "archive" | "trash" | "junk") {
+                                db.get_imap_folder_by_kind(&aid, target)?
+                                    .map(|f| f.raw_name)
+                            } else if let Some(ref cf) = custom_target {
+                                if cf.account_id == aid {
+                                    Some(cf.raw_name.clone())
+                                } else {
+                                    None
+                                }
+                            } else {
+                                None
+                            };
+
+                            if let Some(target_raw) = target_raw_opt {
+                                move_groups
+                                    .entry((aid, target_raw))
+                                    .or_default()
+                                    .push((uid, mbx));
+                            }
+                        }
+                    }
+                }
+                "delete" => {
+                    for (_, current_folder, remote_opt) in remote_refs {
+                        let Some((aid, uid, mbx)) = remote_opt else {
+                            continue;
+                        };
+                        if db.is_trash_folder_key(&current_folder) {
+                            expunge_groups.entry(aid).or_default().push((uid, mbx));
+                        } else if let Some(trash_folder) = db.get_imap_folder_by_kind(&aid, "trash")? {
+                            move_groups
+                                .entry((aid, trash_folder.raw_name))
+                                .or_default()
+                                .push((uid, mbx));
+                        }
+                    }
+                }
+                _ => {}
+            }
+
+            let mut resolved_flags: Vec<(AccountSecretRecord, Vec<(u32, String)>)> = Vec::new();
+            for (aid, items) in flag_groups {
+                let acc_opt = match acc_cache.get(&aid) {
+                    Some(v) => v.clone(),
+                    None => {
+                        let fetched = db.get_account_with_secret(Some(&aid))?;
+                        acc_cache.insert(aid, fetched.clone());
+                        fetched
+                    }
+                };
+                if let Some(acc) = acc_opt {
+                    if acc.account.has_credentials && !items.is_empty() {
+                        resolved_flags.push((acc, items));
+                    }
+                }
+            }
+
+            let mut resolved_moves: Vec<(AccountSecretRecord, Vec<(u32, String)>, String)> =
+                Vec::new();
+            for ((aid, target_raw), items) in move_groups {
+                let acc_opt = match acc_cache.get(&aid) {
+                    Some(v) => v.clone(),
+                    None => {
+                        let fetched = db.get_account_with_secret(Some(&aid))?;
+                        acc_cache.insert(aid, fetched.clone());
+                        fetched
+                    }
+                };
+                if let Some(acc) = acc_opt {
+                    if acc.account.has_credentials && !items.is_empty() {
+                        resolved_moves.push((acc, items, target_raw));
+                    }
+                }
+            }
+
+            let mut resolved_expunges: Vec<(AccountSecretRecord, Vec<(u32, String)>)> = Vec::new();
+            for (aid, items) in expunge_groups {
+                let acc_opt = match acc_cache.get(&aid) {
+                    Some(v) => v.clone(),
+                    None => {
+                        let fetched = db.get_account_with_secret(Some(&aid))?;
+                        acc_cache.insert(aid, fetched.clone());
+                        fetched
+                    }
+                };
+                if let Some(acc) = acc_opt {
+                    if acc.account.has_credentials && !items.is_empty() {
+                        resolved_expunges.push((acc, items));
+                    }
+                }
+            }
+
+            let affected =
+                db.batch_update_emails_local(&clean_ids, &clean_action, value.as_deref())?;
+            (affected, resolved_flags, resolved_moves, resolved_expunges)
+        };
+
+        if !flag_tasks.is_empty() || !move_tasks.is_empty() || !expunge_tasks.is_empty() {
+            let is_mark_read = clean_action == "mark_read";
+            let _ = tokio::task::spawn_blocking(move || {
+                for (acc, items) in flag_tasks {
+                    let res = if is_mark_read {
+                        sync_flags_batch_to_imap_blocking(&acc, &items, &["\\Seen"], &[])
+                    } else {
+                        sync_flags_batch_to_imap_blocking(&acc, &items, &[], &["\\Seen"])
+                    };
+                    if let Err(err) = res {
+                        eprintln!(
+                            "[batch_operate_emails] flag sync for {} failed: {}",
+                            acc.account.email, err
+                        );
+                    }
+                }
+                for (acc, items, target_raw) in move_tasks {
+                    if let Err(err) = move_emails_to_folder_batch_blocking(&acc, &items, &target_raw)
+                    {
+                        eprintln!(
+                            "[batch_operate_emails] move sync for {} -> {} failed: {}",
+                            acc.account.email, target_raw, err
+                        );
+                    }
+                }
+                for (acc, items) in expunge_tasks {
+                    if let Err(err) = expunge_emails_batch_blocking(&acc, &items) {
+                        eprintln!(
+                            "[batch_operate_emails] expunge sync for {} failed: {}",
+                            acc.account.email, err
+                        );
+                    }
+                }
+            })
+            .await;
+        }
+
+        Ok(affected)
     }
 
     pub async fn fetch_email_html(&self, email_id: String) -> Result<Option<String>, String> {

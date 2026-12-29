@@ -4,6 +4,7 @@ import { getCustomImapFolders } from '../utils/folderMatching';
 import { useMobileBackHandler } from '../utils/mobileBackHandler';
 
 const SIDEBAR_COLLAPSED_STORAGE_KEY = 'linenmail_folder_sidebar_collapsed_v1';
+const CUSTOM_FOLDERS_COLLAPSED_KEY = 'linenmail_custom_folders_collapsed_v1';
 
 export type MailFolderStripLayout = 'sidebar' | 'mobile-inline';
 
@@ -72,6 +73,13 @@ export const MailFolderStrip: React.FC<MailFolderStripProps> = ({
   const [collapsed, setCollapsed] = useState<boolean>(() => {
     try {
       return localStorage.getItem(SIDEBAR_COLLAPSED_STORAGE_KEY) === '1';
+    } catch {
+      return false;
+    }
+  });
+  const [customFoldersCollapsed, setCustomFoldersCollapsed] = useState<boolean>(() => {
+    try {
+      return localStorage.getItem(CUSTOM_FOLDERS_COLLAPSED_KEY) === '1';
     } catch {
       return false;
     }
@@ -175,6 +183,14 @@ export const MailFolderStrip: React.FC<MailFolderStripProps> = ({
     );
   }, [customFolders, normalizedFilter]);
 
+  const customFoldersTotalUnread = useMemo(
+    () => customFolders.reduce((sum, f) => sum + (f.unreadCount || 0), 0),
+    [customFolders]
+  );
+
+  // Auto-expand custom folders while the user is actively filtering folders
+  const isCustomCollapsed = customFoldersCollapsed && normalizedFilter.length === 0;
+
   const isCoreActive = (key: CoreFolderEntry['key']) =>
     key === 'drafts' ? isDraftsActive : !isDraftsActive && activeFolder === key;
 
@@ -238,6 +254,18 @@ export const MailFolderStrip: React.FC<MailFolderStripProps> = ({
     });
   };
 
+  const toggleCustomFoldersCollapsed = () => {
+    setCustomFoldersCollapsed((prev) => {
+      const next = !prev;
+      try {
+        localStorage.setItem(CUSTOM_FOLDERS_COLLAPSED_KEY, next ? '1' : '0');
+      } catch {
+        // ignore
+      }
+      return next;
+    });
+  };
+
   const openInlineCreate = () => {
     if (layout === 'sidebar' && collapsed) {
       setCollapsed(false);
@@ -272,6 +300,14 @@ export const MailFolderStrip: React.FC<MailFolderStripProps> = ({
       await onCreateFolder(trimmed);
       setCreateOpen(false);
       setNewFolderName('');
+      if (customFoldersCollapsed) {
+        setCustomFoldersCollapsed(false);
+        try {
+          localStorage.setItem(CUSTOM_FOLDERS_COLLAPSED_KEY, '0');
+        } catch {
+          // ignore
+        }
+      }
     } catch (err) {
       setCreateError(err instanceof Error ? err.message : String(err));
     } finally {
@@ -466,19 +502,75 @@ export const MailFolderStrip: React.FC<MailFolderStripProps> = ({
         {customFolders.length > 0 && (
           <>
             {isCompactRail ? (
-              <div className="w-6 h-px my-1 bg-light-outline-variant/35 shrink-0" aria-hidden="true" />
+              <>
+                <div className="w-6 h-px my-1 bg-light-outline-variant/35 shrink-0" aria-hidden="true" />
+                <button
+                  type="button"
+                  onClick={toggleCustomFoldersCollapsed}
+                  aria-expanded={!isCustomCollapsed}
+                  aria-label={
+                    isCustomCollapsed
+                      ? `展开 ${customFolders.length} 个自定义文件夹`
+                      : `收起 ${customFolders.length} 个自定义文件夹`
+                  }
+                  title={
+                    isCustomCollapsed
+                      ? `展开 ${customFolders.length} 个自定义文件夹${
+                          customFoldersTotalUnread > 0 ? `（${customFoldersTotalUnread} 封未读）` : ''
+                        }`
+                      : `收起 ${customFolders.length} 个自定义文件夹`
+                  }
+                  className="relative shrink-0 w-10 h-7 rounded-lg inline-flex items-center justify-center text-light-on-surface-variant hover:bg-light-surface-container-low hover:text-light-on-surface transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-light-primary cursor-pointer"
+                >
+                  <span className="material-symbols-outlined text-[18px]" aria-hidden="true">
+                    {isCustomCollapsed ? 'unfold_more' : 'unfold_less'}
+                  </span>
+                  {isCustomCollapsed && customFoldersTotalUnread > 0 && (
+                    <span
+                      aria-hidden="true"
+                      className="absolute top-1 right-1.5 w-2 h-2 rounded-full bg-light-secondary"
+                    />
+                  )}
+                </button>
+              </>
             ) : (
-              <div className="shrink-0 flex items-center justify-between gap-2 px-2.5 pt-3 pb-1 mt-1 border-t border-light-outline-variant/25">
-                <span className="font-label text-label-sm text-light-on-surface-variant/85">
-                  自定义文件夹
-                </span>
-                <span className="font-mono text-mono-sm tabular-nums text-light-on-surface-variant/75">
-                  {visibleCustomFolders.length}
-                </span>
+              <div className="shrink-0 pt-2.5 pb-1 mt-1 border-t border-light-outline-variant/25">
+                <button
+                  type="button"
+                  onClick={toggleCustomFoldersCollapsed}
+                  aria-expanded={!isCustomCollapsed}
+                  title={isCustomCollapsed ? '展开自定义文件夹' : '收起自定义文件夹'}
+                  className="w-full flex items-center justify-between gap-2 px-2 py-1 rounded-lg text-left text-light-on-surface-variant/90 hover:bg-light-surface-container-low/75 hover:text-light-on-surface transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-light-primary cursor-pointer"
+                >
+                  <span className="inline-flex items-center gap-1 min-w-0">
+                    <span
+                      className="material-symbols-outlined text-[16px] shrink-0 text-light-on-surface-variant/80"
+                      aria-hidden="true"
+                    >
+                      {isCustomCollapsed ? 'chevron_right' : 'expand_more'}
+                    </span>
+                    <span className="font-label text-label-sm truncate">自定义文件夹</span>
+                  </span>
+                  <span className="inline-flex items-center gap-1.5 shrink-0">
+                    {isCustomCollapsed && customFoldersTotalUnread > 0 && (
+                      <span
+                        className={`px-1.5 py-0.5 ${
+                          isMobileList ? 'rounded-full' : 'rounded-md'
+                        } bg-light-secondary-container text-light-on-secondary-container font-mono text-[11px] font-medium tabular-nums leading-none`}
+                      >
+                        {customFoldersTotalUnread}
+                      </span>
+                    )}
+                    <span className="font-mono text-mono-sm tabular-nums text-light-on-surface-variant/75">
+                      {visibleCustomFolders.length}
+                    </span>
+                  </span>
+                </button>
               </div>
             )}
 
-            {visibleCustomFolders.map((folder) => {
+            {!isCustomCollapsed &&
+              visibleCustomFolders.map((folder) => {
               const selected = !isDraftsActive && !tagFilter && activeFolder === folder.folderKey;
               const badgeCount =
                 folder.unreadCount > 0

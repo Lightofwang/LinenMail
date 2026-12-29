@@ -9,6 +9,7 @@ import { MailFolderStrip } from '../components/MailFolderStrip';
 import { ThreadConversationReader } from '../components/ThreadConversationReader';
 import { mailService } from '../services/mailService';
 import {
+  BatchEmailAction,
   ComposePrefill,
   ConnectedAccount,
   EmailAttachment,
@@ -141,6 +142,13 @@ interface MainInboxViewProps {
   onDeleteEmail: (id: string) => void;
   onRestoreEmail?: (id: string) => void;
   onEmptyTrash?: () => Promise<void>;
+  onMarkFolderAllRead?: (folderKey: MailFolder, folderLabel?: string) => Promise<void>;
+  onBatchOperateEmails?: (
+    emailIds: string[],
+    action: BatchEmailAction,
+    value?: string | null,
+    targetLabel?: string
+  ) => Promise<void>;
   onSelectAccount: (accountId: AccountScope) => void;
   onManageAccounts?: () => void;
   onChangeTag: (id: string, tag: string) => void;
@@ -318,6 +326,8 @@ export const MainInboxView: React.FC<MainInboxViewProps> = ({
   onDeleteEmail,
   onRestoreEmail,
   onEmptyTrash,
+  onMarkFolderAllRead,
+  onBatchOperateEmails,
   onSelectAccount,
   onManageAccounts,
   onChangeTag,
@@ -985,6 +995,380 @@ export const MainInboxView: React.FC<MainInboxViewProps> = ({
     ? renderedThreads.length < emailThreads.length
     : renderedFilteredEmails.length < filteredEmails.length;
 
+  // --- Batch multi-select & Mark-Folder-All-Read state ---
+  const [selectionMode, setSelectionMode] = useState(false);
+  const [selectedRowKeys, setSelectedRowKeys] = useState<Set<string>>(() => new Set());
+  const lastSelectedIndexRef = useRef<number | null>(null);
+  const [batchMoveOpen, setBatchMoveOpen] = useState(false);
+  const [batchTagOpen, setBatchTagOpen] = useState(false);
+  const [batchBusy, setBatchBusy] = useState(false);
+  const [batchDeleteConfirmOpen, setBatchDeleteConfirmOpen] = useState(false);
+  const [markAllReadConfirmOpen, setMarkAllReadConfirmOpen] = useState(false);
+  const [markingAllRead, setMarkingAllRead] = useState(false);
+  const batchMoveMenuRef = useRef<HTMLDivElement>(null);
+  const batchTagMenuRef = useRef<HTMLDivElement>(null);
+
+  const clearSelection = useCallback(() => {
+    setSelectionMode(false);
+    setSelectedRowKeys(new Set());
+    lastSelectedIndexRef.current = null;
+    setBatchMoveOpen(false);
+    setBatchTagOpen(false);
+    setBatchDeleteConfirmOpen(false);
+  }, []);
+
+  useEffect(() => {
+    clearSelection();
+  }, [
+    activeFolder,
+    selectedAccountId,
+    searchQuery,
+    tagFilter,
+    currentFilter,
+    threadingActive,
+    clearSelection,
+  ]);
+
+  useMobileBackHandler(selectionMode, clearSelection);
+
+  useEffect(() => {
+    if (!selectionMode) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        if (batchDeleteConfirmOpen) {
+          setBatchDeleteConfirmOpen(false);
+        } else if (batchMoveOpen || batchTagOpen) {
+          setBatchMoveOpen(false);
+          setBatchTagOpen(false);
+        } else {
+          clearSelection();
+        }
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [selectionMode, batchDeleteConfirmOpen, batchMoveOpen, batchTagOpen, clearSelection]);
+
+  useEffect(() => {
+    if (!batchMoveOpen && !batchTagOpen) return;
+    const onPointerDown = (e: MouseEvent) => {
+      const target = e.target as Node | null;
+      if (batchMoveOpen && batchMoveMenuRef.current && target && !batchMoveMenuRef.current.contains(target)) {
+        setBatchMoveOpen(false);
+      }
+      if (batchTagOpen && batchTagMenuRef.current && target && !batchTagMenuRef.current.contains(target)) {
+        setBatchTagOpen(false);
+      }
+    };
+    document.addEventListener('mousedown', onPointerDown);
+    return () => document.removeEventListener('mousedown', onPointerDown);
+  }, [batchMoveOpen, batchTagOpen]);
+
+  const selectableRows = useMemo(
+    () =>
+      threadingActive
+        ? emailThreads.map((t) => ({
+            rowKey: t.threadId,
+            emailIds: t.messages.map((m) => m.id),
+          }))
+        : filteredEmails.map((m) => ({
+            rowKey: m.id,
+            emailIds: [m.id],
+          })),
+    [threadingActive, emailThreads, filteredEmails]
+  );
+
+  const selectedEmailIds = useMemo(() => {
+    if (selectedRowKeys.size === 0) return [] as string[];
+    const seen = new Set<string>();
+    const ids: string[] = [];
+    for (const row of selectableRows) {
+      if (!selectedRowKeys.has(row.rowKey)) continue;
+      for (const id of row.emailIds) {
+        if (!seen.has(id)) {
+          seen.add(id);
+          ids.push(id);
+        }
+      }
+    }
+    return ids;
+  }, [selectableRows, selectedRowKeys]);
+
+  const allVisibleSelected =
+    selectableRows.length > 0 && selectableRows.every((r) => selectedRowKeys.has(r.rowKey));
+
+  const toggleSelectAllVisible = useCallback(() => {
+    if (allVisibleSelected) {
+      setSelectedRowKeys(new Set());
+      lastSelectedIndexRef.current = null;
+    } else {
+      setSelectedRowKeys(new Set(selectableRows.map((r) => r.rowKey)));
+    }
+  }, [allVisibleSelected, selectableRows]);
+
+  const toggleRowSelection = useCallback(
+    (rowKey: string, rowIndex: number, shiftKey = false) => {
+      setSelectionMode(true);
+      setSelectedRowKeys((prev) => {
+        const next = new Set(prev);
+        if (shiftKey && lastSelectedIndexRef.current !== null && selectableRows.length > 0) {
+          const start = Math.max(0, Math.min(lastSelectedIndexRef.current, rowIndex));
+          const end = Math.min(selectableRows.length - 1, Math.max(lastSelectedIndexRef.current, rowIndex));
+          for (let i = start; i <= end; i += 1) {
+            next.add(selectableRows[i].rowKey);
+          }
+        } else if (next.has(rowKey)) {
+          next.delete(rowKey);
+        } else {
+          next.add(rowKey);
+        }
+        return next;
+      });
+      lastSelectedIndexRef.current = rowIndex;
+    },
+    [selectableRows]
+  );
+
+  const executeBatchAction = useCallback(
+    async (action: BatchEmailAction, value?: string | null, targetLabel?: string) => {
+      if (!onBatchOperateEmails || selectedEmailIds.length === 0 || batchBusy) return;
+      if (action === 'delete' && activeFolder === 'trash' && !batchDeleteConfirmOpen) {
+        setBatchDeleteConfirmOpen(true);
+        return;
+      }
+      setBatchBusy(true);
+      setBatchMoveOpen(false);
+      setBatchTagOpen(false);
+      try {
+        await onBatchOperateEmails(selectedEmailIds, action, value, targetLabel);
+        clearSelection();
+      } finally {
+        setBatchBusy(false);
+      }
+    },
+    [
+      onBatchOperateEmails,
+      selectedEmailIds,
+      batchBusy,
+      activeFolder,
+      batchDeleteConfirmOpen,
+      clearSelection,
+    ]
+  );
+
+  const canMarkFolderAllRead =
+    Boolean(onMarkFolderAllRead) &&
+    !isSearching &&
+    !tagFilter &&
+    (unreadCount > 0 || Boolean(activeImapFolder && activeImapFolder.unreadCount > 0));
+
+  const renderBatchActionBar = (compactMobile: boolean) => {
+    const selectedCount = selectedEmailIds.length;
+    const disabled = selectedCount === 0 || batchBusy;
+    const actionBtnClass = compactMobile
+      ? 'linen-touch-compact h-7 px-2 rounded-lg inline-flex items-center gap-1 font-label text-label-sm text-light-on-surface hover:bg-light-surface-container-lowest active:bg-light-surface-container-lowest transition-colors cursor-pointer disabled:opacity-45 disabled:cursor-not-allowed whitespace-nowrap'
+      : 'h-7 px-2 rounded-lg inline-flex items-center gap-1 font-label text-label-sm text-light-on-surface hover:bg-light-surface-container-lowest transition-colors cursor-pointer disabled:opacity-45 disabled:cursor-not-allowed whitespace-nowrap';
+
+    return (
+      <div
+        className="flex flex-col gap-1.5 rounded-xl bg-light-surface-container-low/95 border border-light-outline-variant/35 p-2"
+        role="toolbar"
+        aria-label="批量邮件操作"
+      >
+        <div className="flex items-center justify-between gap-2">
+          <div className="flex items-center gap-2 min-w-0">
+            <button
+              type="button"
+              onClick={toggleSelectAllVisible}
+              disabled={selectableRows.length === 0 || batchBusy}
+              className="linen-touch-compact inline-flex items-center gap-1.5 h-7 px-1.5 rounded-lg hover:bg-light-surface-container text-light-on-surface font-label text-label-sm transition-colors cursor-pointer disabled:opacity-50"
+            >
+              <span
+                className={`w-4 h-4 rounded-md inline-flex items-center justify-center border transition-colors ${
+                  allVisibleSelected
+                    ? 'bg-light-primary border-light-primary text-light-on-primary'
+                    : selectedRowKeys.size > 0
+                    ? 'bg-light-primary/15 border-light-primary text-light-primary'
+                    : 'bg-light-surface-container-lowest border-light-outline-variant/80 text-transparent'
+                }`}
+                aria-hidden="true"
+              >
+                <span className="material-symbols-outlined text-[13px] font-bold">
+                  {allVisibleSelected ? 'check' : 'remove'}
+                </span>
+              </span>
+              <span>全选</span>
+            </button>
+            <span className="font-label text-label-sm text-light-on-surface-variant tabular-nums truncate">
+              已选{' '}
+              <span className="font-mono font-semibold text-light-primary">{selectedCount}</span> 封
+              {threadingActive && selectedRowKeys.size > 0 && selectedRowKeys.size !== selectedCount
+                ? ` · ${selectedRowKeys.size} 组`
+                : ''}
+            </span>
+          </div>
+          <button
+            type="button"
+            disabled={batchBusy}
+            onClick={clearSelection}
+            className="linen-touch-compact h-7 px-2.5 rounded-lg bg-light-surface-container-lowest border border-light-outline-variant/30 hover:bg-light-surface-container text-light-on-surface font-label text-label-sm transition-colors cursor-pointer disabled:opacity-50 shrink-0"
+          >
+            取消
+          </button>
+        </div>
+
+        <div className="flex flex-wrap items-center gap-1 pt-1 border-t border-light-outline-variant/25">
+          <button
+            type="button"
+            disabled={disabled}
+            onClick={() => void executeBatchAction('mark_read')}
+            title="标为已读"
+            className={actionBtnClass}
+          >
+            <span className="material-symbols-outlined text-[16px]" aria-hidden="true">
+              mark_email_read
+            </span>
+            <span>已读</span>
+          </button>
+
+          <button
+            type="button"
+            disabled={disabled}
+            onClick={() => void executeBatchAction('mark_unread')}
+            title="标为未读"
+            className={actionBtnClass}
+          >
+            <span className="material-symbols-outlined text-[16px]" aria-hidden="true">
+              mark_email_unread
+            </span>
+            <span>未读</span>
+          </button>
+
+          <div ref={batchMoveMenuRef} className="relative">
+            <button
+              type="button"
+              disabled={disabled}
+              aria-expanded={batchMoveOpen}
+              onClick={() => {
+                setBatchTagOpen(false);
+                setBatchMoveOpen((prev) => !prev);
+              }}
+              title="移动到文件夹"
+              className={actionBtnClass}
+            >
+              <span className="material-symbols-outlined text-[16px]" aria-hidden="true">
+                drive_file_move
+              </span>
+              <span>移动</span>
+            </button>
+            {batchMoveOpen && (
+              <div className="absolute left-0 top-full mt-1 z-40 w-48 max-h-60 overflow-y-auto rounded-xl bg-light-surface-container-lowest border border-light-outline-variant/40 p-1 shadow-[0_14px_32px_-8px_rgba(35,25,20,0.18)] flex flex-col gap-0.5">
+                <button
+                  type="button"
+                  onClick={() => void executeBatchAction('move_folder', 'inbox', '收件箱')}
+                  className="w-full flex items-center gap-2 px-2.5 py-1.5 rounded-lg text-left font-label text-label-sm text-light-on-surface hover:bg-light-surface-container-low cursor-pointer"
+                >
+                  <span className="material-symbols-outlined text-[16px] text-light-on-surface-variant" aria-hidden="true">
+                    inbox
+                  </span>
+                  <span className="truncate">收件箱</span>
+                </button>
+                {customImapFolders.map((folder) => (
+                  <button
+                    key={folder.id}
+                    type="button"
+                    onClick={() =>
+                      void executeBatchAction('move_folder', folder.folderKey, folder.displayName)
+                    }
+                    className="w-full flex items-center gap-2 px-2.5 py-1.5 rounded-lg text-left font-label text-label-sm text-light-on-surface hover:bg-light-surface-container-low cursor-pointer"
+                  >
+                    <span className="material-symbols-outlined text-[16px] text-light-on-surface-variant" aria-hidden="true">
+                      folder
+                    </span>
+                    <span className="truncate">{folder.displayName}</span>
+                  </button>
+                ))}
+              </div>
+            )}
+          </div>
+
+          <div ref={batchTagMenuRef} className="relative">
+            <button
+              type="button"
+              disabled={disabled}
+              aria-expanded={batchTagOpen}
+              onClick={() => {
+                setBatchMoveOpen(false);
+                setBatchTagOpen((prev) => !prev);
+              }}
+              title="批量设置标签"
+              className={actionBtnClass}
+            >
+              <span className="material-symbols-outlined text-[16px]" aria-hidden="true">
+                label
+              </span>
+              <span>标签</span>
+            </button>
+            {batchTagOpen && (
+              <div className="absolute left-0 top-full mt-1 z-40 w-44 max-h-60 overflow-y-auto rounded-xl bg-light-surface-container-lowest border border-light-outline-variant/40 p-1 shadow-[0_14px_32px_-8px_rgba(35,25,20,0.18)] flex flex-col gap-0.5">
+                {labels.map((lbl) => (
+                  <button
+                    key={lbl.id}
+                    type="button"
+                    onClick={() => void executeBatchAction('set_tag', lbl.name, lbl.name)}
+                    className="w-full flex items-center gap-2 px-2.5 py-1.5 rounded-lg text-left font-label text-label-sm text-light-on-surface hover:bg-light-surface-container-low cursor-pointer"
+                  >
+                    <span
+                      className={`w-2.5 h-2.5 rounded-full shrink-0 ${lbl.dotClass}`}
+                      aria-hidden="true"
+                    />
+                    <span className="truncate">{lbl.name}</span>
+                  </button>
+                ))}
+                <button
+                  type="button"
+                  onClick={() => void executeBatchAction('set_tag', '', '清除标签')}
+                  className="w-full flex items-center gap-2 px-2.5 py-1.5 rounded-lg text-left font-label text-label-sm text-light-on-surface-variant hover:bg-light-surface-container-low cursor-pointer border-t border-light-outline-variant/20 mt-0.5 pt-1.5"
+                >
+                  <span className="material-symbols-outlined text-[15px]" aria-hidden="true">
+                    label_off
+                  </span>
+                  <span>清除标签</span>
+                </button>
+              </div>
+            )}
+          </div>
+
+          <button
+            type="button"
+            disabled={disabled}
+            onClick={() => void executeBatchAction('archive')}
+            title="归档所选邮件"
+            className={actionBtnClass}
+          >
+            <span className="material-symbols-outlined text-[16px]" aria-hidden="true">
+              archive
+            </span>
+            <span>归档</span>
+          </button>
+
+          <button
+            type="button"
+            disabled={disabled}
+            onClick={() => void executeBatchAction('delete')}
+            title={activeFolder === 'trash' ? '彻底删除所选邮件' : '移入已删除'}
+            className={`${actionBtnClass} text-light-error hover:bg-light-error-container/60`}
+          >
+            <span className="material-symbols-outlined text-[16px]" aria-hidden="true">
+              {activeFolder === 'trash' ? 'delete_forever' : 'delete'}
+            </span>
+            <span>{activeFolder === 'trash' ? '彻底删除' : '删除'}</span>
+          </button>
+        </div>
+      </div>
+    );
+  };
+
   const handleMailListScroll = useCallback(
     (e: React.UIEvent<HTMLUListElement>) => {
       const el = e.currentTarget;
@@ -1594,7 +1978,13 @@ export const MainInboxView: React.FC<MainInboxViewProps> = ({
     };
   }, []);
 
-  const handleRowTouchStart = (e: React.TouchEvent<HTMLLIElement>, item: EmailItem) => {
+  const handleRowTouchStart = (
+    e: React.TouchEvent<HTMLLIElement>,
+    item: EmailItem,
+    rowKey?: string,
+    rowIndex = 0
+  ) => {
+    if (selectionMode) return;
     if (e.touches.length !== 1) return;
     const targetEl = e.target as HTMLElement | null;
     if (targetEl?.closest('button')) return;
@@ -1623,11 +2013,23 @@ export const MainInboxView: React.FC<MainInboxViewProps> = ({
       longPressTriggeredRef.current = true;
       swipeGestureRef.current = null;
       setSwipeVisual(null);
-      openMobileSheet(item.id);
-    }, 480);
+      if (onBatchOperateEmails) {
+        if (typeof navigator !== 'undefined' && typeof navigator.vibrate === 'function') {
+          try {
+            navigator.vibrate(14);
+          } catch {
+            // ignore
+          }
+        }
+        toggleRowSelection(rowKey || item.id, rowIndex, false);
+      } else {
+        openMobileSheet(item.id);
+      }
+    }, 500);
   };
 
   const handleRowTouchMove = (e: React.TouchEvent<HTMLLIElement>, item: EmailItem) => {
+    if (selectionMode) return;
     const gesture = swipeGestureRef.current;
     if (!gesture || gesture.id !== item.id || e.touches.length !== 1) return;
 
@@ -1635,7 +2037,7 @@ export const MainInboxView: React.FC<MainInboxViewProps> = ({
     const dx = touch.clientX - gesture.startX;
     const dy = touch.clientY - gesture.startY;
 
-    if (Math.abs(dx) > 8 || Math.abs(dy) > 8) {
+    if (Math.abs(dx) >= 10 || Math.abs(dy) >= 10) {
       clearLongPress();
     }
 
@@ -1892,6 +2294,33 @@ export const MainInboxView: React.FC<MainInboxViewProps> = ({
               </button>
 
               <div className="flex items-center gap-0.5 shrink-0">
+                {!selectionMode && canMarkFolderAllRead && (
+                  <button
+                    type="button"
+                    aria-label="将当前文件夹全部标为已读"
+                    title="将当前文件夹全部标为已读"
+                    disabled={markingAllRead}
+                    onClick={() => setMarkAllReadConfirmOpen(true)}
+                    className="linen-touch-compact inline-flex items-center justify-center w-9 h-9 rounded-full text-light-on-surface-variant active:bg-light-surface-container-low cursor-pointer disabled:opacity-50"
+                  >
+                    <span className="material-symbols-outlined text-[21px]" aria-hidden="true">
+                      done_all
+                    </span>
+                  </button>
+                )}
+                {!selectionMode && onBatchOperateEmails && selectableRows.length > 0 && (
+                  <button
+                    type="button"
+                    aria-label="批量选择"
+                    title="批量选择"
+                    onClick={() => setSelectionMode(true)}
+                    className="linen-touch-compact inline-flex items-center justify-center w-9 h-9 rounded-full text-light-on-surface-variant active:bg-light-surface-container-low cursor-pointer"
+                  >
+                    <span className="material-symbols-outlined text-[21px]" aria-hidden="true">
+                      checklist
+                    </span>
+                  </button>
+                )}
                 <button
                   type="button"
                   aria-label="搜索邮件"
@@ -1922,7 +2351,10 @@ export const MainInboxView: React.FC<MainInboxViewProps> = ({
             </div>
           )}
 
-          {/* Layer 2: Native Segmented Control Filter Strip + Contextual Slot */}
+          {/* Layer 2: Batch Action Bar OR Native Segmented Control Filter Strip + Contextual Slot */}
+          {selectionMode ? (
+            renderBatchActionBar(true)
+          ) : (
           <div className="flex items-center justify-between gap-1.5">
             <div
               className="flex-1 min-w-0 grid grid-cols-4 gap-0.5 p-[3px] rounded-[10px] bg-[#F5E5DD]"
@@ -1999,6 +2431,7 @@ export const MainInboxView: React.FC<MainInboxViewProps> = ({
               ) : null}
             </div>
           </div>
+          )}
 
           {isSearching && (
             <div
@@ -2206,6 +2639,9 @@ export const MainInboxView: React.FC<MainInboxViewProps> = ({
             </div>
           )}
 
+          {selectionMode ? (
+            renderBatchActionBar(false)
+          ) : (
           <div className="flex items-center gap-1.5" role="group" aria-label="邮件筛选">
             <div className="flex-1 min-w-0 grid grid-cols-4 gap-0.5 p-[3px] rounded-[10px] bg-[#F5E5DD]">
               {(
@@ -2264,7 +2700,37 @@ export const MainInboxView: React.FC<MainInboxViewProps> = ({
                 </span>
               </button>
             )}
+
+            {canMarkFolderAllRead && (
+              <button
+                type="button"
+                disabled={markingAllRead}
+                aria-label="将当前文件夹全部标为已读"
+                title="将当前文件夹全部标为已读"
+                onClick={() => setMarkAllReadConfirmOpen(true)}
+                className="linen-touch-compact shrink-0 inline-flex items-center justify-center w-[34px] h-[34px] rounded-lg bg-light-surface-container-low text-light-on-surface-variant hover:bg-light-surface-container hover:text-light-on-surface transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-light-primary cursor-pointer disabled:opacity-50"
+              >
+                <span className="material-symbols-outlined text-[18px]" aria-hidden="true">
+                  done_all
+                </span>
+              </button>
+            )}
+
+            {onBatchOperateEmails && selectableRows.length > 0 && (
+              <button
+                type="button"
+                aria-label="批量选择"
+                title="批量选择"
+                onClick={() => setSelectionMode(true)}
+                className="linen-touch-compact shrink-0 inline-flex items-center justify-center w-[34px] h-[34px] rounded-lg bg-light-surface-container-low text-light-on-surface-variant hover:bg-light-surface-container hover:text-light-on-surface transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-light-primary cursor-pointer"
+              >
+                <span className="material-symbols-outlined text-[18px]" aria-hidden="true">
+                  checklist
+                </span>
+              </button>
+            )}
           </div>
+          )}
         </div>
 
         {/* Email Rows Container */}
@@ -2352,11 +2818,12 @@ export const MainInboxView: React.FC<MainInboxViewProps> = ({
                 )}
             </li>
           ) : threadingActive ? (
-            renderedThreads.map((thread) => {
+            renderedThreads.map((thread, rowIndex) => {
               const item = thread.displayMessage;
               const latest = thread.latestMessage;
               const isMulti = thread.messageCount >= 2;
-              const isActive = Boolean(activeThread && activeThread.threadId === thread.threadId);
+              const isRowSelected = selectionMode && selectedRowKeys.has(thread.threadId);
+              const isActive = !selectionMode && Boolean(activeThread && activeThread.threadId === thread.threadId);
               const searchMatch = isSearching
                 ? activeSearchMatchesById[item.id] || activeSearchMatchesById[latest.id]
                 : undefined;
@@ -2366,7 +2833,7 @@ export const MainInboxView: React.FC<MainInboxViewProps> = ({
                 !emailBelongsToFolder(item, activeFolder, imapFolders)
                   ? getEmailFolderBadgeLabel(item)
                   : null;
-              const isRowSwiping = swipeVisual?.id === item.id;
+              const isRowSwiping = !selectionMode && swipeVisual?.id === item.id;
               const swipeOffsetX = isRowSwiping ? swipeVisual.offsetX : 0;
               const swipeReady = isRowSwiping ? swipeVisual.ready : false;
               const swipeSettling = isRowSwiping ? swipeVisual.settling : false;
@@ -2387,8 +2854,8 @@ export const MainInboxView: React.FC<MainInboxViewProps> = ({
                 <li
                   key={thread.threadId}
                   role="option"
-                  aria-selected={isActive}
-                  onClick={() => {
+                  aria-selected={selectionMode ? isRowSelected : isActive}
+                  onClick={(e) => {
                     if (longPressTriggeredRef.current) {
                       longPressTriggeredRef.current = false;
                       return;
@@ -2397,9 +2864,13 @@ export const MainInboxView: React.FC<MainInboxViewProps> = ({
                       swipeConsumedRef.current = false;
                       return;
                     }
+                    if (selectionMode) {
+                      toggleRowSelection(thread.threadId, rowIndex, e.shiftKey);
+                      return;
+                    }
                     handleSelectThread(thread);
                   }}
-                  onTouchStart={(e) => handleRowTouchStart(e, item)}
+                  onTouchStart={(e) => handleRowTouchStart(e, item, thread.threadId, rowIndex)}
                   onTouchMove={(e) => handleRowTouchMove(e, item)}
                   onTouchEnd={() => handleRowTouchFinish(item, true)}
                   onTouchCancel={() => handleRowTouchFinish(item, false)}
@@ -2471,14 +2942,48 @@ export const MainInboxView: React.FC<MainInboxViewProps> = ({
                           : 'will-change-transform'
                         : 'transition-colors duration-state-change'
                     } ${
-                      isActive
+                      isRowSelected
+                        ? 'bg-[#FFF1EB] ring-1 ring-inset ring-light-primary/25'
+                        : isActive
                         ? 'bg-light-surface-container-lowest md:bg-light-surface-container-low shadow-[0_4px_16px_-4px_rgba(35,25,20,0.06)] md:shadow-none'
                         : isRowSwiping
                         ? 'bg-light-surface'
                         : 'hover:bg-light-surface-container-low/75 active:bg-light-surface-container-low'
                     }`}
                   >
-                    <Avatar src={item.avatarImg} initials={item.initials} alt={rowTitle} />
+                    <div className="relative shrink-0">
+                      <div className={selectionMode ? 'opacity-0 pointer-events-none' : ''}>
+                        <Avatar src={item.avatarImg} initials={item.initials} alt={rowTitle} />
+                      </div>
+                      {onBatchOperateEmails && (
+                        <button
+                          type="button"
+                          aria-label={isRowSelected ? '取消选择此会话' : '选择此会话'}
+                          aria-pressed={isRowSelected}
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            toggleRowSelection(thread.threadId, rowIndex, e.shiftKey);
+                          }}
+                          className={`linen-touch-compact absolute inset-0 rounded-full items-center justify-center transition-opacity cursor-pointer ${
+                            selectionMode
+                              ? 'flex opacity-100'
+                              : 'hidden md:flex opacity-0 pointer-events-none group-hover:opacity-100 group-hover:pointer-events-auto bg-light-surface/90'
+                          }`}
+                        >
+                          <span
+                            className={`w-5 h-5 rounded-md inline-flex items-center justify-center border transition-colors ${
+                              isRowSelected
+                                ? 'bg-light-primary border-light-primary text-light-on-primary'
+                                : 'bg-light-surface-container-lowest border-light-outline-variant/80 text-transparent hover:border-light-primary/60'
+                            }`}
+                          >
+                            <span className="material-symbols-outlined text-[14px] font-bold" aria-hidden="true">
+                              check
+                            </span>
+                          </span>
+                        </button>
+                      )}
+                    </div>
                     <div className="flex-1 min-w-0 flex flex-col gap-0.5 md:gap-gutter-xs">
                       <div className="flex items-center justify-between gap-gutter-sm">
                         <div className="flex items-center gap-gutter-xs min-w-0">
@@ -2510,22 +3015,29 @@ export const MainInboxView: React.FC<MainInboxViewProps> = ({
                           )}
                         </div>
                         <div className="relative flex items-center justify-end gap-1 shrink-0 min-w-[58px] h-6">
-                          <time className="font-mono text-mono-sm text-light-on-surface-variant tabular-nums transition-opacity duration-150 md:group-hover:opacity-0">
+                          <time
+                            className={`font-mono text-mono-sm text-light-on-surface-variant tabular-nums transition-opacity duration-150 ${
+                              selectionMode ? '' : 'md:group-hover:opacity-0'
+                            }`}
+                          >
                             {formatEmailShortTime(rowTimeMs, rowTimeFallback)}
                           </time>
-                          <button
-                            type="button"
-                            aria-label="更多操作"
-                            onClick={(e) => {
-                              e.stopPropagation();
-                              openMobileSheet(item.id);
-                            }}
-                            className="linen-touch-compact md:hidden inline-flex items-center justify-center w-8 h-8 -mr-1.5 rounded-full text-light-on-surface-variant active:bg-light-surface-container cursor-pointer"
-                          >
-                            <span className="material-symbols-outlined text-title-md" aria-hidden="true">
-                              more_horiz
-                            </span>
-                          </button>
+                          {!selectionMode && (
+                            <button
+                              type="button"
+                              aria-label="更多操作"
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                openMobileSheet(item.id);
+                              }}
+                              className="linen-touch-compact md:hidden inline-flex items-center justify-center w-8 h-8 -mr-1.5 rounded-full text-light-on-surface-variant active:bg-light-surface-container cursor-pointer"
+                            >
+                              <span className="material-symbols-outlined text-title-md" aria-hidden="true">
+                                more_horiz
+                              </span>
+                            </button>
+                          )}
+                          {!selectionMode && (
                           <div className="hidden md:flex absolute right-0 top-1/2 -translate-y-1/2 items-center gap-0.5 opacity-0 pointer-events-none group-hover:opacity-100 group-hover:pointer-events-auto transition-opacity duration-150">
                             <button
                               type="button"
@@ -2563,6 +3075,7 @@ export const MainInboxView: React.FC<MainInboxViewProps> = ({
                               </span>
                             </button>
                           </div>
+                          )}
                         </div>
                       </div>
                       <p
@@ -2627,8 +3140,9 @@ export const MainInboxView: React.FC<MainInboxViewProps> = ({
               );
             })
           ) : (
-            renderedFilteredEmails.map((item) => {
-              const isActive = item.id === activeMail?.id;
+            renderedFilteredEmails.map((item, rowIndex) => {
+              const isRowSelected = selectionMode && selectedRowKeys.has(item.id);
+              const isActive = !selectionMode && item.id === activeMail?.id;
               const searchMatch = isSearching ? activeSearchMatchesById[item.id] : undefined;
               const crossFolderLabel =
                 isSearching &&
@@ -2636,7 +3150,7 @@ export const MainInboxView: React.FC<MainInboxViewProps> = ({
                 !emailBelongsToFolder(item, activeFolder, imapFolders)
                   ? getEmailFolderBadgeLabel(item)
                   : null;
-              const isRowSwiping = swipeVisual?.id === item.id;
+              const isRowSwiping = !selectionMode && swipeVisual?.id === item.id;
               const swipeOffsetX = isRowSwiping ? swipeVisual.offsetX : 0;
               const swipeReady = isRowSwiping ? swipeVisual.ready : false;
               const swipeSettling = isRowSwiping ? swipeVisual.settling : false;
@@ -2645,8 +3159,8 @@ export const MainInboxView: React.FC<MainInboxViewProps> = ({
                 <li
                   key={item.id}
                   role="option"
-                  aria-selected={isActive}
-                  onClick={() => {
+                  aria-selected={selectionMode ? isRowSelected : isActive}
+                  onClick={(e) => {
                     if (longPressTriggeredRef.current) {
                       longPressTriggeredRef.current = false;
                       return;
@@ -2655,10 +3169,14 @@ export const MainInboxView: React.FC<MainInboxViewProps> = ({
                       swipeConsumedRef.current = false;
                       return;
                     }
+                    if (selectionMode) {
+                      toggleRowSelection(item.id, rowIndex, e.shiftKey);
+                      return;
+                    }
                     onSelectEmail(item.id);
                     onOpenMobileDetail?.();
                   }}
-                  onTouchStart={(e) => handleRowTouchStart(e, item)}
+                  onTouchStart={(e) => handleRowTouchStart(e, item, item.id, rowIndex)}
                   onTouchMove={(e) => handleRowTouchMove(e, item)}
                   onTouchEnd={() => handleRowTouchFinish(item, true)}
                   onTouchCancel={() => handleRowTouchFinish(item, false)}
@@ -2730,18 +3248,52 @@ export const MainInboxView: React.FC<MainInboxViewProps> = ({
                           : 'will-change-transform'
                         : 'transition-colors duration-state-change'
                     } ${
-                      isActive
+                      isRowSelected
+                        ? 'bg-[#FFF1EB] ring-1 ring-inset ring-light-primary/25'
+                        : isActive
                         ? 'bg-light-surface-container-lowest md:bg-light-surface-container-low shadow-[0_4px_16px_-4px_rgba(35,25,20,0.06)] md:shadow-none'
                         : isRowSwiping
                         ? 'bg-light-surface'
                         : 'hover:bg-light-surface-container-low/75 active:bg-light-surface-container-low'
                     }`}
                   >
-                  <Avatar
-                    src={item.avatarImg}
-                    initials={item.initials}
-                    alt={resolveHeaderForMail(item).listDisplaySender}
-                  />
+                  <div className="relative shrink-0">
+                    <div className={selectionMode ? 'opacity-0 pointer-events-none' : ''}>
+                      <Avatar
+                        src={item.avatarImg}
+                        initials={item.initials}
+                        alt={resolveHeaderForMail(item).listDisplaySender}
+                      />
+                    </div>
+                    {onBatchOperateEmails && (
+                      <button
+                        type="button"
+                        aria-label={isRowSelected ? '取消选择此邮件' : '选择此邮件'}
+                        aria-pressed={isRowSelected}
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          toggleRowSelection(item.id, rowIndex, e.shiftKey);
+                        }}
+                        className={`linen-touch-compact absolute inset-0 rounded-full items-center justify-center transition-opacity cursor-pointer ${
+                          selectionMode
+                            ? 'flex opacity-100'
+                            : 'hidden md:flex opacity-0 pointer-events-none group-hover:opacity-100 group-hover:pointer-events-auto bg-light-surface/90'
+                        }`}
+                      >
+                        <span
+                          className={`w-5 h-5 rounded-md inline-flex items-center justify-center border transition-colors ${
+                            isRowSelected
+                              ? 'bg-light-primary border-light-primary text-light-on-primary'
+                              : 'bg-light-surface-container-lowest border-light-outline-variant/80 text-transparent hover:border-light-primary/60'
+                          }`}
+                        >
+                          <span className="material-symbols-outlined text-[14px] font-bold" aria-hidden="true">
+                            check
+                          </span>
+                        </span>
+                      </button>
+                    )}
+                  </div>
                   <div className="flex-1 min-w-0 flex flex-col gap-0.5 md:gap-gutter-xs">
                     <div className="flex items-center justify-between gap-gutter-sm">
                       <div className="flex items-center gap-gutter-xs min-w-0">
@@ -2768,22 +3320,29 @@ export const MainInboxView: React.FC<MainInboxViewProps> = ({
                         )}
                       </div>
                       <div className="relative flex items-center justify-end gap-1 shrink-0 min-w-[58px] h-6">
-                        <time className="font-mono text-mono-sm text-light-on-surface-variant tabular-nums transition-opacity duration-150 md:group-hover:opacity-0">
+                        <time
+                          className={`font-mono text-mono-sm text-light-on-surface-variant tabular-nums transition-opacity duration-150 ${
+                            selectionMode ? '' : 'md:group-hover:opacity-0'
+                          }`}
+                        >
                           {formatEmailShortTime(item.timestampMs, item.time)}
                         </time>
-                        <button
-                          type="button"
-                          aria-label="更多操作"
-                          onClick={(e) => {
-                            e.stopPropagation();
-                            openMobileSheet(item.id);
-                          }}
-                          className="linen-touch-compact md:hidden inline-flex items-center justify-center w-8 h-8 -mr-1.5 rounded-full text-light-on-surface-variant active:bg-light-surface-container cursor-pointer"
-                        >
-                          <span className="material-symbols-outlined text-title-md" aria-hidden="true">
-                            more_horiz
-                          </span>
-                        </button>
+                        {!selectionMode && (
+                          <button
+                            type="button"
+                            aria-label="更多操作"
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              openMobileSheet(item.id);
+                            }}
+                            className="linen-touch-compact md:hidden inline-flex items-center justify-center w-8 h-8 -mr-1.5 rounded-full text-light-on-surface-variant active:bg-light-surface-container cursor-pointer"
+                          >
+                            <span className="material-symbols-outlined text-title-md" aria-hidden="true">
+                              more_horiz
+                            </span>
+                          </button>
+                        )}
+                        {!selectionMode && (
                         <div className="hidden md:flex absolute right-0 top-1/2 -translate-y-1/2 items-center gap-0.5 opacity-0 pointer-events-none group-hover:opacity-100 group-hover:pointer-events-auto transition-opacity duration-150">
                           <button
                             type="button"
@@ -2821,6 +3380,7 @@ export const MainInboxView: React.FC<MainInboxViewProps> = ({
                             </span>
                           </button>
                         </div>
+                        )}
                       </div>
                     </div>
                     <p
@@ -4848,6 +5408,148 @@ export const MainInboxView: React.FC<MainInboxViewProps> = ({
           </div>
         </div>
       )}
+      {/* Mark Folder All Read Confirmation Modal */}
+      {markAllReadConfirmOpen && onMarkFolderAllRead && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-light-scrim/35 p-gutter-lg"
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="mark-all-read-title"
+          onClick={() => {
+            if (!markingAllRead) setMarkAllReadConfirmOpen(false);
+          }}
+        >
+          <div
+            onClick={(e) => e.stopPropagation()}
+            className="w-full max-w-md bg-light-surface-container-lowest rounded-2xl border border-light-outline-variant/35 p-gutter-xl shadow-[0_24px_60px_-12px_rgba(35,25,20,0.2)] flex flex-col gap-gutter-md"
+          >
+            <div className="flex items-start gap-gutter-md">
+              <span className="inline-flex items-center justify-center w-10 h-10 rounded-xl bg-light-primary/12 text-light-primary shrink-0">
+                <span className="material-symbols-outlined text-title-lg" aria-hidden="true">
+                  done_all
+                </span>
+              </span>
+              <div className="flex flex-col gap-1">
+                <h2
+                  id="mark-all-read-title"
+                  className="font-headline text-headline-md text-light-on-surface"
+                >
+                  确认全部标为已读？
+                </h2>
+                <p className="font-body text-body-sm text-light-on-surface-variant leading-relaxed">
+                  将「{currentFolderTitle}」中的全部未读邮件（含云端未读）标为已读。
+                </p>
+              </div>
+            </div>
+
+            <div className="flex items-center justify-end gap-gutter-sm pt-1">
+              <button
+                type="button"
+                disabled={markingAllRead}
+                onClick={() => setMarkAllReadConfirmOpen(false)}
+                className="px-gutter-md py-gutter-sm rounded-xl bg-light-surface-container-low text-light-on-surface hover:bg-light-surface-container font-label text-label-md transition-colors cursor-pointer disabled:opacity-50"
+              >
+                取消
+              </button>
+              <button
+                type="button"
+                disabled={markingAllRead}
+                onClick={async () => {
+                  setMarkingAllRead(true);
+                  try {
+                    await onMarkFolderAllRead(activeFolder, currentFolderTitle);
+                    setMarkAllReadConfirmOpen(false);
+                  } finally {
+                    setMarkingAllRead(false);
+                  }
+                }}
+                className="inline-flex items-center gap-gutter-xs px-gutter-lg py-gutter-sm rounded-xl bg-light-primary text-light-on-primary hover:bg-light-primary-container font-label text-label-md transition-colors cursor-pointer disabled:opacity-60"
+              >
+                {markingAllRead && (
+                  <span className="material-symbols-outlined text-body-md animate-spin" aria-hidden="true">
+                    progress_activity
+                  </span>
+                )}
+                <span>{markingAllRead ? '正在标记...' : '全部标为已读'}</span>
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Batch Permanent Delete Confirmation Modal (Trash folder) */}
+      {batchDeleteConfirmOpen && onBatchOperateEmails && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-light-scrim/35 p-gutter-lg"
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="batch-delete-title"
+          onClick={() => {
+            if (!batchBusy) setBatchDeleteConfirmOpen(false);
+          }}
+        >
+          <div
+            onClick={(e) => e.stopPropagation()}
+            className="w-full max-w-md bg-light-surface-container-lowest rounded-2xl border border-light-outline-variant/35 p-gutter-xl shadow-[0_24px_60px_-12px_rgba(35,25,20,0.2)] flex flex-col gap-gutter-md"
+          >
+            <div className="flex items-start gap-gutter-md">
+              <span className="inline-flex items-center justify-center w-10 h-10 rounded-xl bg-light-error-container text-light-on-error-container shrink-0">
+                <span className="material-symbols-outlined text-title-lg" aria-hidden="true">
+                  delete_forever
+                </span>
+              </span>
+              <div className="flex flex-col gap-1">
+                <h2
+                  id="batch-delete-title"
+                  className="font-headline text-headline-md text-light-on-surface"
+                >
+                  确认彻底删除所选邮件？
+                </h2>
+                <p className="font-body text-body-sm text-light-on-surface-variant leading-relaxed">
+                  将彻底删除已选的{' '}
+                  <span className="font-mono tabular-nums font-medium text-light-on-surface">
+                    {selectedEmailIds.length}
+                  </span>{' '}
+                  封邮件并同步清理服务器，此操作不可恢复。
+                </p>
+              </div>
+            </div>
+
+            <div className="flex items-center justify-end gap-gutter-sm pt-1">
+              <button
+                type="button"
+                disabled={batchBusy}
+                onClick={() => setBatchDeleteConfirmOpen(false)}
+                className="px-gutter-md py-gutter-sm rounded-xl bg-light-surface-container-low text-light-on-surface hover:bg-light-surface-container font-label text-label-md transition-colors cursor-pointer disabled:opacity-50"
+              >
+                取消
+              </button>
+              <button
+                type="button"
+                disabled={batchBusy}
+                onClick={async () => {
+                  setBatchBusy(true);
+                  try {
+                    await onBatchOperateEmails(selectedEmailIds, 'delete');
+                    clearSelection();
+                  } finally {
+                    setBatchBusy(false);
+                  }
+                }}
+                className="inline-flex items-center gap-gutter-xs px-gutter-lg py-gutter-sm rounded-xl bg-light-error text-light-on-error hover:opacity-90 font-label text-label-md transition-opacity cursor-pointer disabled:opacity-60"
+              >
+                {batchBusy && (
+                  <span className="material-symbols-outlined text-body-md animate-spin" aria-hidden="true">
+                    progress_activity
+                  </span>
+                )}
+                <span>{batchBusy ? '正在删除...' : '确认彻底删除'}</span>
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
       {/* Mobile Touch Bottom Action Sheet (replaces hover/right-click menus on phones) */}
       {mobileSheetMail && (
         <div

@@ -254,6 +254,31 @@ pub async fn empty_trash(
 }
 
 #[tauri::command]
+pub async fn mark_folder_all_read(
+    state: State<'_, AppState>,
+    folder_key: String,
+    account_id: Option<String>,
+) -> Result<usize, String> {
+    state
+        .engine
+        .mark_folder_all_read(folder_key, account_id)
+        .await
+}
+
+#[tauri::command]
+pub async fn batch_operate_emails(
+    state: State<'_, AppState>,
+    email_ids: Vec<String>,
+    action: String,
+    value: Option<String>,
+) -> Result<usize, String> {
+    state
+        .engine
+        .batch_operate_emails(email_ids, action, value)
+        .await
+}
+
+#[tauri::command]
 pub async fn pick_attachment_files(
     #[allow(unused_variables)] app: AppHandle,
 ) -> Result<Vec<EmailAttachment>, String> {

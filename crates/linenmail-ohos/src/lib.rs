@@ -437,6 +437,33 @@ pub async fn empty_trash(account_id: Option<String>) -> Result<u32> {
 }
 
 #[napi]
+pub async fn mark_folder_all_read(
+    folder_key: String,
+    account_id: Option<String>,
+) -> Result<u32> {
+    let engine = get_engine()?;
+    let count = engine
+        .mark_folder_all_read(folder_key, account_id)
+        .await
+        .map_err(Error::from_reason)?;
+    Ok(u32::try_from(count).unwrap_or(u32::MAX))
+}
+
+#[napi]
+pub async fn batch_operate_emails(
+    email_ids: Vec<String>,
+    action: String,
+    value: Option<String>,
+) -> Result<u32> {
+    let engine = get_engine()?;
+    let count = engine
+        .batch_operate_emails(email_ids, action, value)
+        .await
+        .map_err(Error::from_reason)?;
+    Ok(u32::try_from(count).unwrap_or(u32::MAX))
+}
+
+#[napi]
 pub async fn fetch_email_html(email_id: String) -> Result<Option<String>> {
     let engine = get_engine()?;
     engine

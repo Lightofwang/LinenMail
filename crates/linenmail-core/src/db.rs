@@ -1902,6 +1902,378 @@ impl Database {
         Ok(())
     }
 
+    pub fn mark_folder_all_read_local(
+        &self,
+        folder_key: &str,
+        account_id: Option<&str>,
+    ) -> Result<usize, String> {
+        let folder = folder_key.trim();
+        if folder.is_empty() || folder == "drafts" {
+            return Ok(0);
+        }
+        let scoped_aid = account_id
+            .map(str::trim)
+            .filter(|s| !s.is_empty() && *s != "all");
+
+        let tx = self
+            .conn
+            .unchecked_transaction()
+            .map_err(|e| format!("开启批量已读事务失败: {}", e))?;
+
+        let changed = if folder == "inbox" {
+            match scoped_aid {
+                Some(aid) => tx.execute(
+                    "UPDATE emails SET unread = 0
+                     WHERE deleted = 0 AND unread = 1 AND archived = 0 AND folder = 'inbox' AND account_id = ?1",
+                    params![aid],
+                ),
+                None => tx.execute(
+                    "UPDATE emails SET unread = 0
+                     WHERE deleted = 0 AND unread = 1 AND archived = 0 AND folder = 'inbox'",
+                    [],
+                ),
+            }
+        } else if folder == "archive" {
+            match scoped_aid {
+                Some(aid) => tx.execute(
+                    "UPDATE emails SET unread = 0
+                     WHERE deleted = 0 AND unread = 1 AND account_id = ?1 AND (
+                         archived = 1 OR folder = 'archive' OR folder IN (
+                             SELECT folder_key FROM imap_folders WHERE kind = 'archive'
+                         )
+                     )",
+                    params![aid],
+                ),
+                None => tx.execute(
+                    "UPDATE emails SET unread = 0
+                     WHERE deleted = 0 AND unread = 1 AND (
+                         archived = 1 OR folder = 'archive' OR folder IN (
+                             SELECT folder_key FROM imap_folders WHERE kind = 'archive'
+                         )
+                     )",
+                    [],
+                ),
+            }
+        } else if matches!(folder, "sent" | "trash" | "junk") {
+            match scoped_aid {
+                Some(aid) => tx.execute(
+                    "UPDATE emails SET unread = 0
+                     WHERE deleted = 0 AND unread = 1 AND account_id = ?2 AND (
+                         folder = ?1 OR folder IN (
+                             SELECT folder_key FROM imap_folders WHERE kind = ?1
+                         )
+                     )",
+                    params![folder, aid],
+                ),
+                None => tx.execute(
+                    "UPDATE emails SET unread = 0
+                     WHERE deleted = 0 AND unread = 1 AND (
+                         folder = ?1 OR folder IN (
+                             SELECT folder_key FROM imap_folders WHERE kind = ?1
+                         )
+                     )",
+                    params![folder],
+                ),
+            }
+        } else {
+            match scoped_aid {
+                Some(aid) => tx.execute(
+                    "UPDATE emails SET unread = 0
+                     WHERE deleted = 0 AND unread = 1 AND folder = ?1 AND account_id = ?2",
+                    params![folder, aid],
+                ),
+                None => tx.execute(
+                    "UPDATE emails SET unread = 0
+                     WHERE deleted = 0 AND unread = 1 AND folder = ?1",
+                    params![folder],
+                ),
+            }
+        }
+        .map_err(|e| format!("批量标记文件夹已读失败: {}", e))?;
+
+        tx.commit()
+            .map_err(|e| format!("提交批量已读事务失败: {}", e))?;
+        Ok(changed)
+    }
+
+    pub fn collect_email_remote_refs(
+        &self,
+        email_ids: &[String],
+    ) -> Result<Vec<(String, String, Option<(String, u32, String)>)>, String> {
+        if email_ids.is_empty() {
+            return Ok(Vec::new());
+        }
+
+        let mut system_raw_by_acc_kind: std::collections::HashMap<(String, String), String> =
+            std::collections::HashMap::new();
+        {
+            let mut fstmt = self
+                .conn
+                .prepare("SELECT account_id, kind, raw_name FROM imap_folders WHERE kind != 'custom'")
+                .map_err(|e| format!("查询文件夹映射失败: {}", e))?;
+            let frows = fstmt
+                .query_map([], |row| {
+                    Ok((
+                        row.get::<_, String>(0)?,
+                        row.get::<_, String>(1)?,
+                        row.get::<_, String>(2)?,
+                    ))
+                })
+                .map_err(|e| format!("读取文件夹映射失败: {}", e))?;
+            for (aid, kind, raw_name) in frows.flatten() {
+                system_raw_by_acc_kind.entry((aid, kind)).or_insert(raw_name);
+            }
+        }
+
+        let mut seen = std::collections::HashSet::new();
+        let mut results = Vec::new();
+        let mut stmt = self
+            .conn
+            .prepare("SELECT account_id, remote_uid, folder FROM emails WHERE deleted = 0 AND id = ?1")
+            .map_err(|e| format!("准备批量查询邮件远端索引失败: {}", e))?;
+
+        for raw_id in email_ids {
+            let id = raw_id.trim();
+            if id.is_empty() || !seen.insert(id.to_string()) {
+                continue;
+            }
+            let row_opt = stmt
+                .query_row(params![id], |row| {
+                    Ok((
+                        row.get::<_, Option<String>>(0)?,
+                        row.get::<_, Option<i64>>(1)?,
+                        row.get::<_, String>(2)?,
+                    ))
+                })
+                .optional()
+                .map_err(|e| format!("查询邮件远端索引失败: {}", e))?;
+
+            if let Some((aid_opt, uid_opt, folder)) = row_opt {
+                let remote = match (aid_opt, uid_opt) {
+                    (Some(aid), Some(uid)) if uid > 0 => {
+                        let prefix = format!("imap:{}:", aid);
+                        let mailbox = if let Some(raw) = folder.strip_prefix(&prefix) {
+                            raw.to_string()
+                        } else if matches!(folder.as_str(), "sent" | "archive" | "trash" | "junk") {
+                            system_raw_by_acc_kind
+                                .get(&(aid.clone(), folder.clone()))
+                                .cloned()
+                                .unwrap_or_else(|| "INBOX".to_string())
+                        } else {
+                            "INBOX".to_string()
+                        };
+                        Some((aid, uid as u32, mailbox))
+                    }
+                    _ => None,
+                };
+                results.push((id.to_string(), folder, remote));
+            }
+        }
+
+        Ok(results)
+    }
+
+    pub fn batch_update_emails_local(
+        &self,
+        email_ids: &[String],
+        action: &str,
+        value: Option<&str>,
+    ) -> Result<usize, String> {
+        let clean_action = action.trim();
+        if !matches!(
+            clean_action,
+            "mark_read" | "mark_unread" | "archive" | "delete" | "move_folder" | "set_tag"
+        ) {
+            return Err(format!("不支持的批量操作类型: {}", clean_action));
+        }
+
+        let mut unique_ids = Vec::new();
+        let mut seen = std::collections::HashSet::new();
+        for raw_id in email_ids {
+            let trimmed = raw_id.trim();
+            if !trimmed.is_empty() && seen.insert(trimmed.to_string()) {
+                unique_ids.push(trimmed.to_string());
+            }
+        }
+        if unique_ids.is_empty() {
+            return Ok(0);
+        }
+
+        let mut trash_keys: std::collections::HashSet<String> = std::collections::HashSet::new();
+        let mut folder_by_acc_kind: std::collections::HashMap<(String, String), String> =
+            std::collections::HashMap::new();
+        if matches!(clean_action, "delete" | "move_folder") {
+            let mut fstmt = self
+                .conn
+                .prepare("SELECT account_id, kind, folder_key FROM imap_folders WHERE kind != 'custom'")
+                .map_err(|e| format!("查询系统文件夹映射失败: {}", e))?;
+            let frows = fstmt
+                .query_map([], |row| {
+                    Ok((
+                        row.get::<_, String>(0)?,
+                        row.get::<_, String>(1)?,
+                        row.get::<_, String>(2)?,
+                    ))
+                })
+                .map_err(|e| format!("读取系统文件夹映射失败: {}", e))?;
+            for (aid, kind, fkey) in frows.flatten() {
+                if kind == "trash" {
+                    trash_keys.insert(fkey.clone());
+                }
+                folder_by_acc_kind.entry((aid, kind)).or_insert(fkey);
+            }
+        }
+
+        let tx = self
+            .conn
+            .unchecked_transaction()
+            .map_err(|e| format!("开启批量邮件更新事务失败: {}", e))?;
+
+        let mut affected = 0usize;
+
+        match clean_action {
+            "mark_read" => {
+                for id in &unique_ids {
+                    affected += tx
+                        .execute(
+                            "UPDATE emails SET unread = 0 WHERE deleted = 0 AND id = ?1",
+                            params![id],
+                        )
+                        .map_err(|e| format!("批量标为已读失败: {}", e))?;
+                }
+            }
+            "mark_unread" => {
+                for id in &unique_ids {
+                    affected += tx
+                        .execute(
+                            "UPDATE emails SET unread = 1 WHERE deleted = 0 AND id = ?1",
+                            params![id],
+                        )
+                        .map_err(|e| format!("批量标为未读失败: {}", e))?;
+                }
+            }
+            "archive" => {
+                for id in &unique_ids {
+                    affected += tx
+                        .execute(
+                            "UPDATE emails SET archived = 1, folder = 'archive' WHERE deleted = 0 AND id = ?1",
+                            params![id],
+                        )
+                        .map_err(|e| format!("批量归档失败: {}", e))?;
+                }
+            }
+            "set_tag" => {
+                let tag_val = value.unwrap_or("").trim();
+                for id in &unique_ids {
+                    affected += tx
+                        .execute(
+                            "UPDATE emails SET tag = ?1 WHERE deleted = 0 AND id = ?2",
+                            params![tag_val, id],
+                        )
+                        .map_err(|e| format!("批量更新标签失败: {}", e))?;
+                }
+            }
+            "move_folder" => {
+                let target = value
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .ok_or_else(|| "批量移动缺少目标文件夹".to_string())?;
+                for id in &unique_ids {
+                    let row_opt: Option<(Option<String>, String)> = tx
+                        .query_row(
+                            "SELECT account_id, folder FROM emails WHERE deleted = 0 AND id = ?1",
+                            params![id],
+                            |row| Ok((row.get(0)?, row.get(1)?)),
+                        )
+                        .optional()
+                        .map_err(|e| format!("查询待移动邮件失败: {}", e))?;
+                    let Some((aid_opt, current_folder)) = row_opt else {
+                        continue;
+                    };
+                    let (stored_key, archived_flag) = if target == "inbox" {
+                        ("inbox".to_string(), 0)
+                    } else if matches!(target, "trash" | "junk" | "archive" | "sent") {
+                        let resolved = aid_opt
+                            .as_ref()
+                            .and_then(|aid| folder_by_acc_kind.get(&(aid.clone(), target.to_string())))
+                            .cloned()
+                            .unwrap_or_else(|| target.to_string());
+                        (resolved, if target == "archive" { 1 } else { 0 })
+                    } else {
+                        (target.to_string(), 0)
+                    };
+
+                    let updated = if stored_key != current_folder {
+                        tx.execute(
+                            "UPDATE emails SET folder = ?1, archived = ?2, remote_uid = NULL
+                             WHERE deleted = 0 AND id = ?3",
+                            params![stored_key, archived_flag, id],
+                        )
+                    } else {
+                        tx.execute(
+                            "UPDATE emails SET archived = ?1 WHERE deleted = 0 AND id = ?2",
+                            params![archived_flag, id],
+                        )
+                    }
+                    .map_err(|e| format!("批量移动邮件失败: {}", e))?;
+                    affected += updated;
+                }
+            }
+            "delete" => {
+                for id in &unique_ids {
+                    let row_opt: Option<(Option<String>, String)> = tx
+                        .query_row(
+                            "SELECT account_id, folder FROM emails WHERE deleted = 0 AND id = ?1",
+                            params![id],
+                            |row| Ok((row.get(0)?, row.get(1)?)),
+                        )
+                        .optional()
+                        .map_err(|e| format!("查询待删除邮件失败: {}", e))?;
+                    let Some((aid_opt, current_folder)) = row_opt else {
+                        continue;
+                    };
+                    let already_in_trash =
+                        current_folder == "trash" || trash_keys.contains(&current_folder);
+                    if already_in_trash {
+                        affected += tx
+                            .execute("UPDATE emails SET deleted = 1 WHERE id = ?1", params![id])
+                            .map_err(|e| format!("批量彻底删除邮件失败: {}", e))?;
+                        let _ = tx.execute(
+                            "DELETE FROM email_summaries WHERE email_id = ?1",
+                            params![id],
+                        );
+                        let _ = tx.execute(
+                            "DELETE FROM email_translations WHERE email_id = ?1",
+                            params![id],
+                        );
+                        let _ = tx.execute(
+                            "DELETE FROM attachments WHERE email_id = ?1",
+                            params![id],
+                        );
+                    } else {
+                        let target_trash = aid_opt
+                            .as_ref()
+                            .and_then(|aid| folder_by_acc_kind.get(&(aid.clone(), "trash".to_string())))
+                            .cloned()
+                            .unwrap_or_else(|| "trash".to_string());
+                        affected += tx
+                            .execute(
+                                "UPDATE emails SET folder = ?1, archived = 0, remote_uid = NULL
+                                 WHERE deleted = 0 AND id = ?2",
+                                params![target_trash, id],
+                            )
+                            .map_err(|e| format!("批量移入回收站失败: {}", e))?;
+                    }
+                }
+            }
+            _ => {}
+        }
+
+        tx.commit()
+            .map_err(|e| format!("提交批量邮件更新事务失败: {}", e))?;
+        Ok(affected)
+    }
+
     pub fn get_attachment_record(&self, attachment_id: &str) -> Result<Option<AttachmentCacheRecord>, String> {
         self.conn
             .query_row(
@@ -5117,6 +5489,189 @@ mod tests {
             .get_email_summary("thread:t-mail-100")
             .expect("lookup thread after delete")
             .is_none());
+
+        drop(db);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    fn make_test_batch_email(
+        id: &str,
+        account_id: &str,
+        folder: &str,
+        unread: bool,
+        archived: bool,
+        remote_uid: Option<u32>,
+    ) -> EmailItem {
+        EmailItem {
+            id: id.to_string(),
+            account_id: Some(account_id.to_string()),
+            remote_uid,
+            sender: "Tester".to_string(),
+            email: "tester@example.com".to_string(),
+            recipient: Some("me@example.com".to_string()),
+            cc: None,
+            avatar_img: None,
+            initials: "T".to_string(),
+            subject: format!("Subject {}", id),
+            preview: "preview".to_string(),
+            time: "10:00".to_string(),
+            full_time: "2026-12-29 10:00".to_string(),
+            timestamp_ms: 1_767_000_000_000,
+            unread,
+            starred: false,
+            archived,
+            folder: folder.to_string(),
+            tag: String::new(),
+            attachment: None,
+            attachments: Vec::new(),
+            paragraphs: vec!["body".to_string()],
+            body_html: None,
+            signoff: String::new(),
+            message_id: Some(format!("{}@example.com", id)),
+            in_reply_to: None,
+            references: Vec::new(),
+        }
+    }
+
+    #[test]
+    fn mark_folder_all_read_local_respects_folder_and_account_scope() {
+        let dir = make_temp_test_dir("batch-read");
+        let db = match Database::open_in_test_dir(dir.clone()) {
+            Ok(d) => d,
+            Err(e) => panic!("open db failed: {}", e),
+        };
+
+        let m1 = make_test_batch_email("m-inbox-a1", "acc-1", "inbox", true, false, Some(101));
+        let m2 = make_test_batch_email("m-inbox-a2", "acc-2", "inbox", true, false, Some(102));
+        let m3 = make_test_batch_email("m-arch-a1", "acc-1", "inbox", true, true, Some(103));
+        let m4 = make_test_batch_email(
+            "m-custom-a1",
+            "acc-1",
+            "imap:acc-1:jenkins",
+            true,
+            false,
+            Some(104),
+        );
+        for m in [&m1, &m2, &m3, &m4] {
+            assert!(db.insert_email(m, m.message_id.as_deref()).is_ok());
+        }
+
+        // Scoped to acc-1 inbox: only m1 changes (m2 is acc-2, m3 is archived, m4 is custom folder)
+        let changed_inbox = match db.mark_folder_all_read_local("inbox", Some("acc-1")) {
+            Ok(n) => n,
+            Err(e) => panic!("mark inbox read failed: {}", e),
+        };
+        assert_eq!(changed_inbox, 1);
+
+        // Custom IMAP folder mark all read
+        let changed_custom =
+            match db.mark_folder_all_read_local("imap:acc-1:jenkins", Some("acc-1")) {
+                Ok(n) => n,
+                Err(e) => panic!("mark custom folder read failed: {}", e),
+            };
+        assert_eq!(changed_custom, 1);
+
+        // Archive includes archived = 1 rows
+        let changed_archive = match db.mark_folder_all_read_local("archive", Some("acc-1")) {
+            Ok(n) => n,
+            Err(e) => panic!("mark archive read failed: {}", e),
+        };
+        assert_eq!(changed_archive, 1);
+
+        let all = match db.list_emails() {
+            Ok(v) => v,
+            Err(e) => panic!("list emails failed: {}", e),
+        };
+        let unread_ids: Vec<String> = all
+            .iter()
+            .filter(|e| e.unread)
+            .map(|e| e.id.clone())
+            .collect();
+        assert_eq!(unread_ids, vec!["m-inbox-a2".to_string()]);
+
+        drop(db);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn batch_update_emails_local_covers_flags_tags_move_and_two_stage_delete() {
+        let dir = make_temp_test_dir("batch-ops");
+        let db = match Database::open_in_test_dir(dir.clone()) {
+            Ok(d) => d,
+            Err(e) => panic!("open db failed: {}", e),
+        };
+
+        let m1 = make_test_batch_email("b-1", "acc-1", "inbox", true, false, Some(201));
+        let m2 = make_test_batch_email("b-2", "acc-1", "inbox", true, false, Some(202));
+        let m3 = make_test_batch_email("b-3", "acc-1", "trash", false, false, Some(203));
+        for m in [&m1, &m2, &m3] {
+            assert!(db.insert_email(m, m.message_id.as_deref()).is_ok());
+        }
+
+        let ids_12 = vec!["b-1".to_string(), "b-2".to_string()];
+
+        // Reject invalid action
+        assert!(db
+            .batch_update_emails_local(&ids_12, "drop_table", None)
+            .is_err());
+
+        // Remote refs before mutation
+        let refs = match db.collect_email_remote_refs(&ids_12) {
+            Ok(r) => r,
+            Err(e) => panic!("collect refs failed: {}", e),
+        };
+        assert_eq!(refs.len(), 2);
+        assert_eq!(refs[0].2, Some(("acc-1".to_string(), 201, "INBOX".to_string())));
+
+        // Mark read + tag
+        assert_eq!(
+            db.batch_update_emails_local(&ids_12, "mark_read", None),
+            Ok(2)
+        );
+        assert_eq!(
+            db.batch_update_emails_local(&ids_12, "set_tag", Some("紧急")),
+            Ok(2)
+        );
+        // Move b-1 to custom folder; archive b-2
+        assert_eq!(
+            db.batch_update_emails_local(&["b-1".to_string()], "move_folder", Some("imap:acc-1:Work")),
+            Ok(1)
+        );
+        assert_eq!(
+            db.batch_update_emails_local(&["b-2".to_string()], "archive", None),
+            Ok(1)
+        );
+
+        // Soft delete b-1 (not in trash) and hard delete b-3 (already in trash)
+        assert_eq!(
+            db.batch_update_emails_local(&["b-1".to_string(), "b-3".to_string()], "delete", None),
+            Ok(2)
+        );
+
+        let remaining = match db.list_emails() {
+            Ok(v) => v,
+            Err(e) => panic!("list emails failed: {}", e),
+        };
+        assert_eq!(remaining.len(), 2);
+
+        let b1 = remaining.iter().find(|e| e.id == "b-1");
+        assert!(b1.is_some());
+        if let Some(item) = b1 {
+            assert_eq!(item.folder, "trash");
+            assert!(!item.unread);
+            assert_eq!(item.tag, "紧急");
+            assert!(item.remote_uid.is_none());
+        }
+
+        let b2 = remaining.iter().find(|e| e.id == "b-2");
+        assert!(b2.is_some());
+        if let Some(item) = b2 {
+            assert_eq!(item.folder, "archive");
+            assert!(item.archived);
+            assert_eq!(item.tag, "紧急");
+        }
+
+        assert!(remaining.iter().all(|e| e.id != "b-3"));
 
         drop(db);
         let _ = fs::remove_dir_all(&dir);

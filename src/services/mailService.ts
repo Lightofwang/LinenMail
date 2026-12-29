@@ -8,6 +8,7 @@ import {
   BackupExportResult,
   BackupImportMode,
   BackupImportSummary,
+  BatchEmailAction,
   CacheStats,
   CardDavConfigInput,
   CardDavConfigState,
@@ -817,6 +818,30 @@ export const mailService = {
     if (!isTauriRuntime()) return 0;
     return invoke<number>('empty_trash', {
       accountId: accountId && accountId !== 'all' ? accountId : null,
+    });
+  },
+
+  async markFolderAllRead(folderKey: string, accountId?: string | null): Promise<number> {
+    const trimmed = folderKey.trim();
+    if (!trimmed || !isTauriRuntime()) return 0;
+    return invoke<number>('mark_folder_all_read', {
+      folderKey: trimmed,
+      accountId: accountId && accountId !== 'all' ? accountId : null,
+    });
+  },
+
+  async batchOperateEmails(
+    emailIds: string[],
+    action: BatchEmailAction,
+    value?: string | null
+  ): Promise<number> {
+    const uniqueIds = Array.from(new Set(emailIds.map((id) => id.trim()).filter(Boolean)));
+    if (uniqueIds.length === 0) return 0;
+    if (!isTauriRuntime()) return uniqueIds.length;
+    return invoke<number>('batch_operate_emails', {
+      emailIds: uniqueIds,
+      action,
+      value: value ?? null,
     });
   },
 

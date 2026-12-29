@@ -11,6 +11,14 @@ export type MailFolder = 'inbox' | 'sent' | 'archive' | 'trash' | 'junk' | (stri
 
 export type InboxFilter = 'all' | 'unread' | 'starred' | 'attachment';
 
+export type BatchEmailAction =
+  | 'mark_read'
+  | 'mark_unread'
+  | 'archive'
+  | 'delete'
+  | 'move_folder'
+  | 'set_tag';
+
 export interface EmailAttachment {
   id?: string;
   name: string;

@@ -482,6 +482,8 @@ pub fn run() {
             commands::delete_email,
             commands::permanent_delete_email,
             commands::empty_trash,
+            commands::mark_folder_all_read,
+            commands::batch_operate_emails,
             commands::pick_attachment_files,
             commands::read_attachment_paths,
             commands::download_attachment,

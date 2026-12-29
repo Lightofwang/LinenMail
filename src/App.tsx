@@ -22,6 +22,7 @@ import {
 import {
   AccountConfigInput,
   AppRoute,
+  BatchEmailAction,
   ComposePrefill,
   ConnectedAccount,
   ContactAttachment,
@@ -1506,6 +1507,136 @@ export default function App() {
     }
   };
 
+  const handleMarkFolderAllRead = async (folderKey: MailFolder, folderLabel?: string) => {
+    const label = folderLabel || (folderKey === 'inbox' ? '收件箱' : folderKey);
+    const scopeAccountId = selectedAccountId === 'all' ? null : selectedAccountId;
+
+    setEmails((prev) =>
+      prev.map((m) => {
+        if (!m.unread) return m;
+        if (scopeAccountId && !emailBelongsToAccount(m, scopeAccountId)) return m;
+        if (!emailBelongsToFolder(m, folderKey, imapFolders)) return m;
+        return { ...m, unread: false };
+      })
+    );
+
+    setImapFolders((prev) =>
+      prev.map((f) => {
+        if (scopeAccountId && f.accountId !== scopeAccountId) return f;
+        const matches =
+          folderKey === 'inbox'
+            ? f.kind === 'inbox' || f.folderKey.toLowerCase() === 'inbox'
+            : isUnifiedSystemKind(folderKey)
+            ? f.kind === folderKey
+            : f.folderKey === folderKey;
+        return matches ? { ...f, unreadCount: 0 } : f;
+      })
+    );
+
+    if (mailService.isDesktop()) {
+      try {
+        await mailService.markFolderAllRead(folderKey, scopeAccountId);
+        await refreshFromSqlite();
+        setSyncNotice(`已将「${label}」全部标为已读`);
+        setTimeout(() => setSyncNotice(null), 3000);
+      } catch (e) {
+        await refreshFromSqlite();
+        setSyncNotice(`全部标为已读失败：${String(e)}`);
+        setTimeout(() => setSyncNotice(null), 4500);
+      }
+    } else {
+      setSyncNotice(`已将「${label}」全部标为已读`);
+      setTimeout(() => setSyncNotice(null), 3000);
+    }
+  };
+
+  const handleBatchOperateEmails = async (
+    emailIds: string[],
+    action: BatchEmailAction,
+    value?: string | null,
+    targetLabel?: string
+  ) => {
+    const uniqueIds = Array.from(new Set(emailIds.map((id) => id.trim()).filter(Boolean)));
+    if (uniqueIds.length === 0) return;
+    const idSet = new Set(uniqueIds);
+    const matchedEmails = emails.filter((m) => idSet.has(m.id));
+    const allInTrash =
+      action === 'delete' &&
+      matchedEmails.length > 0 &&
+      matchedEmails.every((m) => isEmailInTrash(m, imapFolders));
+
+    if (action === 'mark_read') {
+      setEmails((prev) => prev.map((m) => (idSet.has(m.id) ? { ...m, unread: false } : m)));
+    } else if (action === 'mark_unread') {
+      setEmails((prev) => prev.map((m) => (idSet.has(m.id) ? { ...m, unread: true } : m)));
+    } else if (action === 'archive') {
+      setEmails((prev) => prev.map((m) => (idSet.has(m.id) ? { ...m, archived: true } : m)));
+    } else if (action === 'set_tag') {
+      const nextTag = (value || '').trim();
+      setEmails((prev) => prev.map((m) => (idSet.has(m.id) ? { ...m, tag: nextTag } : m)));
+    } else if (action === 'move_folder') {
+      const targetFolder = (value || 'inbox').trim() || 'inbox';
+      setEmails((prev) =>
+        prev.map((m) =>
+          idSet.has(m.id) ? { ...m, folder: targetFolder, archived: false } : m
+        )
+      );
+    } else if (action === 'delete') {
+      setEmails((prev) =>
+        prev.flatMap((m) => {
+          if (!idSet.has(m.id)) return [m];
+          if (isEmailInTrash(m, imapFolders)) {
+            return [];
+          }
+          const accountTrashFolder = m.accountId
+            ? imapFolders.find((f) => f.accountId === m.accountId && f.kind === 'trash')
+            : undefined;
+          const targetTrashKey = accountTrashFolder?.folderKey || 'trash';
+          return [{ ...m, folder: targetTrashKey, archived: false }];
+        })
+      );
+    }
+
+    const formatSuccessNotice = (count: number): string => {
+      switch (action) {
+        case 'mark_read':
+          return `已将 ${count} 封邮件标为已读`;
+        case 'mark_unread':
+          return `已将 ${count} 封邮件标为未读`;
+        case 'archive':
+          return `已归档 ${count} 封邮件`;
+        case 'set_tag': {
+          const cleanTag = (value || '').trim();
+          return cleanTag
+            ? `已为 ${count} 封邮件添加标签「${cleanTag}」`
+            : `已清除 ${count} 封邮件的标签`;
+        }
+        case 'move_folder':
+          return `已将 ${count} 封邮件移入「${targetLabel || value || '目标文件夹'}」`;
+        case 'delete':
+          return allInTrash
+            ? `已彻底删除 ${count} 封邮件`
+            : `已将 ${count} 封邮件移入「已删除」`;
+      }
+    };
+
+    if (mailService.isDesktop()) {
+      try {
+        const affected = await mailService.batchOperateEmails(uniqueIds, action, value);
+        await refreshFromSqlite();
+        setSyncNotice(formatSuccessNotice(affected > 0 ? affected : uniqueIds.length));
+        setTimeout(() => setSyncNotice(null), 3000);
+      } catch (e) {
+        await refreshFromSqlite();
+        setSyncNotice(`批量操作失败：${String(e)}`);
+        setTimeout(() => setSyncNotice(null), 4500);
+      }
+    } else {
+      setSyncNotice(formatSuccessNotice(uniqueIds.length));
+      setTimeout(() => setSyncNotice(null), 3000);
+    }
+  };
+
   const handleDeleteUnifiedDraft = async (draft: DraftItem) => {
     if (draft.source === 'remote' && draft.remoteEmailId) {
       const remoteId = draft.remoteEmailId;
@@ -2568,6 +2699,8 @@ export default function App() {
           onDeleteEmail={handleDeleteEmail}
           onRestoreEmail={handleRestoreEmail}
           onEmptyTrash={handleEmptyTrash}
+          onMarkFolderAllRead={handleMarkFolderAllRead}
+          onBatchOperateEmails={handleBatchOperateEmails}
           onChangeTag={handleChangeTag}
           onSendQuickReply={handleSendQuickReply}
           onReplyEmail={(prefill) => openCompose(prefill)}

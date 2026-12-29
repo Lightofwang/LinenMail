@@ -1628,6 +1628,110 @@ pub fn expunge_emails_batch_blocking(
     Ok(())
 }
 
+/// Syncs IMAP flags (`+FLAGS.SILENT` / `-FLAGS.SILENT`) for multiple messages grouped by mailbox
+/// in a single TLS IMAP session, chunked by 200 UIDs per command.
+pub fn sync_flags_batch_to_imap_blocking(
+    rec: &AccountSecretRecord,
+    items: &[(u32, String)],
+    add_flags: &[&str],
+    remove_flags: &[&str],
+) -> Result<(), String> {
+    if items.is_empty() || (add_flags.is_empty() && remove_flags.is_empty()) {
+        return Ok(());
+    }
+    let host = rec.account.imap_host.as_deref().unwrap_or("").trim();
+    let port = rec.account.imap_port.unwrap_or(993);
+    if host.is_empty() || rec.auth_code.is_empty() {
+        return Ok(());
+    }
+
+    let mut by_mailbox: std::collections::HashMap<&str, Vec<u32>> = std::collections::HashMap::new();
+    for (uid, mbx) in items {
+        by_mailbox.entry(mbx.as_str()).or_default().push(*uid);
+    }
+
+    let add_cmd = if !add_flags.is_empty() {
+        Some(format!("+FLAGS.SILENT ({})", add_flags.join(" ")))
+    } else {
+        None
+    };
+    let remove_cmd = if !remove_flags.is_empty() {
+        Some(format!("-FLAGS.SILENT ({})", remove_flags.join(" ")))
+    } else {
+        None
+    };
+
+    let mut session = login_imap_session(host, port, &rec.account.email, &rec.auth_code)?;
+    for (mbx, mut uids) in by_mailbox {
+        if session.select(mbx).is_err() {
+            continue;
+        }
+        uids.sort_unstable();
+        uids.dedup();
+        for chunk in uids.chunks(200) {
+            let uid_set = chunk
+                .iter()
+                .map(|u| u.to_string())
+                .collect::<Vec<_>>()
+                .join(",");
+            if let Some(ref cmd) = add_cmd {
+                let _ = session.uid_store(&uid_set, cmd);
+            }
+            if let Some(ref cmd) = remove_cmd {
+                let _ = session.uid_store(&uid_set, cmd);
+            }
+        }
+    }
+    let _ = session.logout();
+    Ok(())
+}
+
+/// Marks all unread messages in a remote IMAP mailbox as `\Seen` in a single session.
+/// Uses `UID SEARCH UNSEEN` + 200-UID chunked `UID STORE`, falling back to `STORE 1:*`
+/// on servers that reject `UID SEARCH UNSEEN`.
+pub fn mark_mailbox_all_read_blocking(
+    rec: &AccountSecretRecord,
+    mailbox_name: &str,
+) -> Result<usize, String> {
+    let host = rec.account.imap_host.as_deref().unwrap_or("").trim();
+    let port = rec.account.imap_port.unwrap_or(993);
+    if host.is_empty() || rec.auth_code.is_empty() {
+        return Ok(0);
+    }
+
+    let mut session = login_imap_session(host, port, &rec.account.email, &rec.auth_code)?;
+    let mailbox = session
+        .select(mailbox_name)
+        .map_err(|e| format!("打开文件夹「{}」失败: {}", mailbox_name, e))?;
+
+    let marked = match session.uid_search("UNSEEN") {
+        Ok(unseen) => {
+            let mut uids: Vec<u32> = unseen.into_iter().collect();
+            uids.sort_unstable();
+            uids.dedup();
+            let count = uids.len();
+            for chunk in uids.chunks(200) {
+                let uid_set = chunk
+                    .iter()
+                    .map(|u| u.to_string())
+                    .collect::<Vec<_>>()
+                    .join(",");
+                let _ = session.uid_store(&uid_set, "+FLAGS.SILENT (\\Seen)");
+            }
+            count
+        }
+        Err(_) => {
+            if mailbox.exists > 0 {
+                let _ = session.store("1:*", "+FLAGS.SILENT (\\Seen)");
+            }
+            mailbox.exists as usize
+        }
+    };
+
+    let _ = session.logout();
+    Ok(marked)
+}
+
 pub fn refetch_attachment_blocking(
     rec: &AccountSecretRecord,
     mailbox_name: &str,
