@@ -4158,3 +4158,101 @@ LinenMail/                                # 唯一 Git 仓库
 
 ### 5. 给施工 AI 的可直接复制指令
 > 请严格参照本规格书 Batch 1（第 1–4 节）及仓库根目录 `GEMINI.md` 施工，完整 Prompt 见本次架构师对话输出《AI Studio 施工专用 Prompt》。
+
+---
+
+## 功能规格书（Batch 2）：鸿蒙原生端齐平列表批量多选、文件夹一键全部已读与自定义文件夹整体收起 (HarmonyOS Batch Actions, Mark-Folder-Read & Collapsible Custom Folders Spec)
+
+> **制定日期**：2026-12-29
+> **架构基线**：`0d80c65`（Batch 1 Rust 统一引擎与 OHOS N-API `markFolderAllRead` / `batchOperateEmails` 已编译就绪并落盘 `liblinenmail_ohos.so`）
+> **涉及平台**：纯鸿蒙原生端 `harmony/`（零 Rust / SQLite / 主仓 `src/` 改动；严守 ArkTS V2 强类型：零 `any`/`unknown`、零对象字面量索引、严禁 `ListItem() { Blank() }`）
+
+---
+
+### 1. 本批目标（三端 100% 能力齐平）
+
+在零改动 Rust 核心的前提下，直接对接 Batch 1 已导出的 `markFolderAllRead` 与 `batchOperateEmails` N-API 接口，在鸿蒙原生端完整落地与 PC/Android 同源的三大效率能力：
+1. **自定义云端文件夹整体收起/展开**（折叠态展示总未读数青碧徽章）；
+2. **当前文件夹「一键全部已读」**（带二次确认底栏抽屉，本地+云端一秒清零）；
+3. **邮件列表批量多选操作**（顶栏 `checklist` 按钮或长按邮件行进入多选，支持会话串整组打包、底部悬浮批量操作岛与系统侧滑返回优先退出多选）。
+
+---
+
+### 2. 精确改造明细（纯 `harmony/` 目录）
+
+#### 一、补齐 N-API 类型声明、原生桥接与 Store 方法
+1. **`harmony/entry/src/main/cpp/types/liblinenmail_ohos/index.d.ts`**：
+   - 在第 6 节（`emptyTrash` 下方）补齐 2 条与 `crates/linenmail-ohos/dist/index.d.ts` 严格一致的声明：
+     ```ts
+     export const markFolderAllRead: (
+       folderKey: string,
+       accountId?: string | null
+     ) => Promise<number>;
+     export const batchOperateEmails: (
+       emailIds: string[],
+       action: string,
+       value?: string | null
+     ) => Promise<number>;
+     ```
+2. **`harmony/entry/src/main/ets/service/LinenNativeBridge.ets`**：
+   - 新增 `static async markFolderAllRead(folderKey: string, accountId?: string): Promise<number>`；
+   - 新增 `static async batchOperateEmails(emailIds: string[], action: string, value?: string | null): Promise<number>`。
+3. **`harmony/entry/src/main/ets/store/LinenStore.ets`**：
+   - 新增 `@Trace customFoldersCollapsed: boolean = false;` 与 `toggleCustomFoldersCollapsed(): void`；
+   - 新增 `async markFolderAllReadNative(folderKey: string, accountId: string, folderLabel: string): Promise<string>`：
+     - 先乐观将本地匹配该文件夹（含 `inbox` / `archive` / `sent` / `trash` / `junk` / `imap:*`）及账户范围的未读邮件 `unread = false`；
+     - 若 `this.nativeReady`，调用 `LinenNativeBridge.markFolderAllRead(folderKey, accountId === 'all' ? undefined : accountId)` 并 `await this.reloadWorkspace()` 校准；
+     - 返回清爽提示文案如 `已将「${folderLabel}」全部标为已读`。
+   - 新增 `async batchOperateEmailsNative(emailIds: string[], action: string, value?: string | null, targetLabel?: string): Promise<string>`：
+     - 对 `emailIds` 去重判空；先做轻量本地乐观更新（支持 `mark_read` / `mark_unread` / `archive` / `delete` / `move_folder` / `set_tag`）；
+     - 若 `this.nativeReady`，调用 `LinenNativeBridge.batchOperateEmails(uniqueIds, action, value ?? null)` 并 `await this.reloadWorkspace()` 校准（异常时 `reloadWorkspace` 回滚并返回清晰错误提示）；
+     - 返回对应操作结果文案（如 `已将 N 封邮件标为已读`、`已将 N 封邮件移入「xxx」`、`已彻底删除 N 封邮件`）。
+
+#### 二、补齐 2 枚极简单色矢量图标
+- 新增 `harmony/entry/src/main/resources/base/media/ic_done_all.svg`（双勾图标）与 `ic_checklist.svg`（多选清单图标），严格 24×24 单色描边（`stroke="#000000" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"`）；
+- 在 `harmony/entry/src/main/ets/common/LinenIcon.ets` 注册 `doneAll` 与 `checklist` 分支。
+
+#### 三、鸿蒙收件箱落地三项交互（`harmony/entry/src/main/ets/view/InboxView.ets` + `pages/Index.ets`）
+1. **自定义云端文件夹整体收起/展开（`workspaceSheetContent`）**：
+   - 将原静态 `Text('自定义云端文件夹')` 升级为整行可点击折叠标题行（左侧 `chevronRight` / `chevronDown` + `自定义云端文件夹`，右侧折叠时若存在未读显示青碧柔底未读汇总微徽章 `#E4F4F1` / `#005A52` + 文件夹总数 `this.customImapFolders.length`），点击调用 `this.store.toggleCustomFoldersCollapsed()`；
+   - 仅当 `!this.store.customFoldersCollapsed` 时渲染自定义文件夹 `ForEach` 列表；文件夹行右侧优先高亮展示 `folderItem.unreadCount`（青碧微徽章），无未读时再展示 `folderItem.emailCount`。
+2. **文件夹「一键全部已读」（带二次确认抽屉）**：
+   - 计算属性 `get canMarkFolderAllRead(): boolean`：非搜索态且非草稿箱且（`this.folderUnread > 0` 或当前自定义文件夹 `unreadCount > 0`）；
+   - 顶栏右侧操作区（`search` 按钮左侧，`!this.selectionMode` 时）新增 `doneAll`（全部标为已读）与 `checklist`（批量选择，当列表非空时显示）图标钮；
+   - 点击 `doneAll` 打开底栏确认抽屉 `sheetMode = 'confirmMarkAllRead'`，展示「确认将「当前文件夹名」全部未读邮件（含云端未读）标为已读？」，确认后调用 `store.markFolderAllReadNative(...)` 并弹出 `showLinenToast`。
+3. **列表批量多选与底部悬浮批量操作岛**：
+   - 状态（使用 ArkUI V2 响应式数组确保重绘零丢失）：
+     - `@Local selectionMode: boolean = false;`
+     - `@Local selectedRowKeys: string[] = [];`
+     - `@Local batchBusy: boolean = false;`
+     - `@Local markingAllRead: boolean = false;`
+   - **进入/退出与安全守卫**：
+     - 点击顶栏 `checklist` 进入多选，或在列表项上通过 `.gesture(LongPressGesture({ repeat: false, duration: 480 }).onAction(() => { ... }))` 长按直接进入多选并勾选当前项；
+     - 进入多选时调用 `this.store.setHideBottomDock(true)` 隐藏主底部悬浮导航栏与悬浮写信 FAB / 回顶部按钮；退出多选（点取消 / 操作完成 / 切换文件夹 / 切换账户 / 切筛选 / 开搜索 / `aboutToDisappear`）统一调用 `clearSelection()` 清空 `selectedRowKeys` 并恢复 `this.store.setHideBottomDock(false)`；
+     - **系统侧滑返回优先退出多选**：在 `InboxView` 新增 `@Event onRegisterBackHandler: (handler: (() => boolean) | null) => void`，在 `pages/Index.ets` 中接入 `activeTab === 0` 的 `inboxBackHandler`（多选开启或抽屉打开时侧滑返回先关闭抽屉/退出多选，返回 `true` 拦截退出桌面！）。
+   - **会话串兼容**：
+     - 多选模式下勾选一条多封会话（`thread.threadId`）时，`getSelectedEmailIds()` 自动收集组内全部 `thread.messages` 的 `id` 去重提交，状态栏清晰展示 `已选 N 封`（若含多封会话可附 `· M 组`）。
+   - **UI 呈现（严格零文字药丸，`LinenRadii.button` 12vp / `LinenRadii.chip` 8vp）**：
+     - `EmailListRow` 新增 `@Param selectionMode: boolean = false` 与 `@Param rowSelected: boolean = false`：多选态下左侧 42vp 头像区切换为 22×22 圆角方形勾选框（选中态暖棕 `#903F00` + 白色 `check` 图标，整行 `#FFF1EB` 浅暖底高亮），轻点整行切换选中，隐藏右侧 `more` 按钮并禁用左滑手势；
+     - 多选态下顶栏 Tier 2 切换为清爽选择头（`全选` 勾选框 + `已选 N 封` + 右侧 `取消` 轻按钮）；
+     - 底部贴合安全区（`padding({ left: 14, right: 14, bottom: this.store.bottomSafeAreaVp + 8 })`）浮现暖白磨砂批量操作岛（`LinenRadii.floatingBar`，`#E6FFFFFF` + `BlurStyle.Thin`），均分 6 项紧凑图标+标签按钮：**已读**（`check`）、**未读**（`mail`）、**移动**（`folder`，弹出 `sheetMode = 'batchMove'` 抽屉选收件箱或自定义文件夹）、**标签**（`tag`，弹出 `sheetMode = 'batchTag'` 抽屉选个人标签或清除标签）、**归档**（`archive`）、**删除**（`trash`，回收站内先弹 `sheetMode = 'confirmBatchDelete'` 二次确认）。
+
+---
+
+### 3. QA 排雷与验收清单
+1. **鸿蒙 Release 零错误零警告**：`hvigorw clean --no-daemon && hvigorw assembleHap --mode module -p product=default -p buildMode=release --no-daemon` 全部 tasks `BUILD SUCCESSFUL`，**0 ArkTS Error、0 ArkTS Warning**。
+2. **底栏与返回手势无冲突**：多选开启时底部主 Dock、写信 FAB、回顶按钮均自动隐藏，底部批量操作岛零重叠；侧滑返回优先关闭抽屉或退出多选，且切到其他 Tab 或返回后 `hideBottomDock` 必恢复 `false`。
+3. **无回归边界**：Rust 核心、SQLite 与主仓 `src/` 零改动；关闭多选后点击邮件、会话串折叠展开、左滑已读与极速历史加载均保持原样。
+
+---
+
+### 4. Batch 2 改动文件范围（纯 `harmony/` 目录）
+- `harmony/entry/src/main/cpp/types/liblinenmail_ohos/index.d.ts`（补齐 `markFolderAllRead` / `batchOperateEmails` 声明）
+- `harmony/entry/src/main/ets/service/LinenNativeBridge.ets`（封装 2 个新原生桥接方法）
+- `harmony/entry/src/main/ets/store/LinenStore.ets`（新增 `customFoldersCollapsed`、`markFolderAllReadNative`、`batchOperateEmailsNative`）
+- `harmony/entry/src/main/resources/base/media/ic_done_all.svg` + `ic_checklist.svg` + `harmony/entry/src/main/ets/common/LinenIcon.ets`（新增 2 枚单色图标）
+- `harmony/entry/src/main/ets/view/InboxView.ets`（自定义文件夹折叠、顶栏一键全部已读 + 确认抽屉、列表长按/按钮批量多选、悬浮批量操作岛与移动/标签/确认删除抽屉）
+- `harmony/entry/src/main/ets/pages/Index.ets`（接入 `inboxBackHandler` 使系统侧滑返回优先退出多选/关闭抽屉）
+
+### 5. 给施工 AI 的可直接复制指令
+> 请严格参照本规格书 Batch 2（第 1–4 节）及仓库根目录 `GEMINI.md` 施工，完整 Prompt 见本次架构师对话输出《AI Studio 施工专用 Prompt》。
