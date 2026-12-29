@@ -3928,3 +3928,123 @@ LinenMail/                                # 唯一 Git 仓库
 
 ### 5. 给施工 AI 的可直接复制指令
 > 请严格参照本规格书第 1–4 节及仓库根目录 `GEMINI.md` 施工，完整 Prompt 见本次架构师对话输出《AI Studio 施工专用 Prompt》。
+
+---
+
+## 功能规格书：鸿蒙端齐平桌面端会话串（最新在上）+ 两项遗留排雷优化 (HarmonyOS Threading Parity & Two Polish Fixes Spec)
+
+> **制定日期**：2026-12-29
+> **架构基线**：`a9d592c`
+> **涉及平台**：统一 Rust 核心层 `crates/linenmail-core`（1 处核心排雷修复 + 单测）+ 鸿蒙原生端 `harmony/`（零 SQLite Schema 变更，零新增 IPC/N-API 命令，主仓 `src/` 零改动）
+
+---
+
+### 1. 本次解决的 3 项核心目标
+
+1. **【Rust 排雷修复】历史信头加载命中跨文件夹移动规则导致 `remote_uid` 置空**：
+   - 源码实证：`crates/linenmail-core/src/mail_protocol.rs:1203-1240` 的 `fetch_and_store_headers_uids` 仅拉取历史信头（尚未下载正文）。若收件箱过滤规则命中了「自动移入 `imap:*` 文件夹」，当前逻辑会将 `mail.remote_uid` 置空并执行 IMAP `UID COPY + \Deleted`，导致该条记录落入目标文件夹后**永久失去 `remote_uid`、无法按需水合正文**。
+2. **【鸿蒙体验补齐】详情页按需水合历史邮件时的轻量加载提示**：
+   - 源码实证：`harmony/entry/src/main/ets/view/EmailDetailView.ets:1370-1392` 打开刚用极速信头拉回的历史邮件时（`paragraphs.length === 0 && bodyHtml === ''`），后台拉取完整正文与附件的 0.5–1.5 秒期间正文区暂时纯空白，缺少加载态反馈。
+3. **【鸿蒙能力齐平】落地与桌面端 100% 同源的「会话串聚合阅读模式（最新在上）」**：
+   - 鸿蒙端 `SystemSettingsView.ets:775` 早已具备「会话串阅读模式」开关且 `EmailItem` 已完整映射 `messageId / inReplyTo / references`，但 `InboxView.ets` 与 `EmailDetailView.ets` 尚未接入会话聚合与倒序往来时间线，导致开启开关后视图无变化。
+
+---
+
+### 2. 全链路详细改造方案
+
+#### 模块一：Rust 核心层 — 保护未水合历史信头邮件的 `remote_uid`（`crates/linenmail-core/src/mail_protocol.rs`）
+1. **修复 `fetch_and_store_headers_uids`（约第 1203–1240 行）**：
+   - 历史信头记录在按需水合前尚未下载正文，**严禁在信头阶段触发跨 IMAP 文件夹移动并清空 `remote_uid`**！
+   - 调用 `let outcome = db.evaluate_incoming_email(&mut mail);` 后：
+     - 黑名单拦截（`if outcome.blocked { continue; }`）、自动贴个人标签、自动标星、自动已读、自动归档等无损元数据规则均正常生效；
+     - 若规则把 `mail.folder` 改成了与原 `folder_key` 不同的 `imap:*` 目标文件夹，**原地恢复 `mail.folder = folder_key.to_string()`，严禁清空 `mail.remote_uid`，并移除 `fetch_and_store_headers_uids` 中的 `pending_imap_moves` 与 `UID COPY / EXPUNGE` 代码块**（日常实时收信 `fetch_and_store_uids` 拉取完整正文后的自动移动 100% 保持不变）。
+2. **补充单元测试（`crates/linenmail-core/src/mail_protocol.rs`）**：
+   - 新增单测验证辅助逻辑或纯规则防护（例如抽取 `sanitize_header_only_rule_folder(mail: &mut EmailItem, original_folder_key: &str)`），断言历史信头邮件命中 `imap:*` 移动规则后 `mail.folder` 保持 `original_folder_key` 且 `mail.remote_uid` 保持 `Some(uid)` 不被置空。
+
+#### 模块二：鸿蒙端按需水合加载态闭环（`harmony/entry/src/main/ets/`）
+1. **补充 `remoteUid` 字段映射（`model/LinenModels.ets` + `service/LinenDtoMapper.ets`）**：
+   - `EmailSeed` 新增 `remoteUid?: number;`，`EmailItem` 新增 `remoteUid: number = 0;`（构造函数赋 `seed.remoteUid ?? 0`）；
+   - `LinenDtoMapper.ets::mapEmailFromDto` 补齐 `remoteUid: dto.remoteUid ?? 0`。
+2. **详情页水合加载提示（`view/EmailDetailView.ets`）**：
+   - 新增 `@Local hydratingBody: boolean = false;`（`resetDetailState` 中重置为 `false`）；
+   - `fetchHtmlForCurrentEmail()` 中：当目标邮件存在且 `item.paragraphs.length === 0 && item.bodyHtml.trim().length === 0 && item.remoteUid > 0` 时置 `this.hydratingBody = true`，异步拉取结束（`then / catch` 且校验 `this.detailEmailId === targetId && this.requestEpoch === epoch`）后置 `this.hydratingBody = false`；
+   - 正文渲染区当 `!this.hasHtmlBody && this.hydratingBody && item.paragraphs.length === 0` 时，展示清爽柔和的加载状态行：
+     ```ts
+     Row({ space: 8 }) {
+       LoadingProgress().width(18).height(18).color(LinenColors.primary)
+       Text('正在加载完整邮件正文与附件…')
+         .fontSize(13)
+         .fontColor(LinenColors.onSurfaceVariant)
+     }
+     .padding({ top: 12, bottom: 12 })
+     ```
+
+#### 模块三：鸿蒙原生端「会话串聚合阅读模式（最新在上）」（`harmony/entry/src/main/ets/`）
+> **ArkTS 强类型铁律**：全量使用显式 `class` / `interface` / `Map<K, V>` / `Set<T>`，**严禁 `any` / `unknown` / 无类型对象字面量索引**，严禁 `ListItem() { Blank() }`！
+
+1. **新增纯 ArkTS 会话聚合引擎 `harmony/entry/src/main/ets/common/EmailThreading.ets`**（与主仓 `src/utils/emailThreading.ts` 算法 100% 对齐）：
+   - 导出 `EmailThreadGroup` 类：
+     - `threadId: string`
+     - `messages: EmailItem[]`（底层时间升序：旧 → 新）
+     - `orderedMessages: EmailItem[]`（视图倒序：**新 → 旧**，最新一封固定索引 `0`，与桌面端方案 A 一致）
+     - `latestMessage: EmailItem`
+     - `displayMessage: EmailItem`
+     - `messageCount: number`
+     - `unreadCount: number`
+     - `hasUnread: boolean`
+     - `hasStarred: boolean`
+     - `hasAttachment: boolean`
+     - `subject: string`
+     - `participantSummary: string`（如 `胡本华、朱宏亮` 或 `林晨曦、我`）
+     - `sortTimestampMs: number`
+   - 实现 `normalizeMessageId`、`normalizeThreadSubject`（剥离 `Re:/Fwd:/回复：/转发：/[外部邮件]`，屏蔽泛化短主题）与并查集（Union-Find）聚合函数 `buildEmailThreads(visibleEmails, allScopedEmails, ownEmailsLower, sentFolderKeys): EmailThreadGroup[]`：
+     - 优先按 `messageId` / `inReplyTo` / `references` 精确串联（涵盖收件箱 + 已发送往来）；
+     - 无协议头时保守采用 30 天时间窗内同规范化主题合并；
+     - 同一会话内按 `timestampMs` 升序排列形成 `messages`，派生倒序 `orderedMessages`；外部会话列表按 `sortTimestampMs` 降序排列。
+   - 导出辅助函数 `findThreadForEmail(emailId, allScopedEmails, ownEmailsLower, sentFolderKeys): EmailThreadGroup | null`。
+2. **`LinenStore.ets` 扩展会话查询与批量已读**：
+   - 新增 `getOwnEmailsLower(): Set<string>` 与 `getSentFolderKeys(): Set<string>`；
+   - 新增 `getScopedAllEmails(): EmailItem[]`（当前选定账户下排除回收站与垃圾箱的全部邮件，用于跨收件箱/已发送串联）；
+   - 新增 `getVisibleThreads(visibleEmails: EmailItem[]): EmailThreadGroup[]` 与 `getThreadForEmail(emailId: string): EmailThreadGroup | null`；
+   - 新增 `markEmailsReadBatch(emailIds: string[]): void`（批量将指定未读邮件标记为已读并触发原生同步）。
+3. **鸿蒙 `InboxView.ets` 列表支持会话串聚合**：
+   - 定义 `get threadingActive(): boolean`：当 `this.store.profile.conversationThreading && this.store.activeFolder !== 'trash' && this.store.activeFolder !== 'junk'` 时开启；
+   - `EmailListRow` 新增可选参数 `@Param threadCount: number = 1`、`@Param threadParticipantSummary: string = ''`、`@Param threadSubject: string = ''`、`@Param threadUnread: boolean = false`、`@Param threadHasAttachment: boolean = false`：
+     - 当 `threadCount >= 2` 时，发件人行展示 `threadParticipantSummary` + 暖棕数字微徽章 `threadCount`（`LinenRadii.badge`、`backgroundColor(LinenColors.surfaceHigh)`、`fontColor(LinenColors.primary)`），标题行展示 `threadSubject`；
+   - 开启 `threadingActive` 时，`List` 渲染 `this.visibleThreads`（每条绑定 `thread.displayMessage` 与聚合元信息），点击某条多封会话行时先将组内其余未读邮件调用 `this.store.markEmailsReadBatch(...)` 一并标为已读，再跳转 `onOpenEmail(thread.latestMessage.id)`；
+   - 关闭「会话串阅读模式」时 100% 沿用现有扁平单封列表，零回归。
+4. **鸿蒙 `EmailDetailView.ets` 落地「倒序（最新在上）多封会话串阅读体验」**：
+   - 新增会话状态：
+     - `@Local expandedIds: string[] = [];`（ArkUI V2 `@Local` 数组追踪最稳健，零 `Map` 响应性坑！切换邮件时默认仅包含 `[latestMessage.id]` 以及组内未读邮件 ID）；
+     - `@Local hydratingCardId: string = '';`（记录正在按需水合的展开历史卡片 ID）；
+   - 计算属性 `get activeThread(): EmailThreadGroup | null` 与 `get isMultiThreadView(): boolean`（`this.store.profile.conversationThreading && activeThread !== null && activeThread.messageCount >= 2`）；
+   - **当 `isMultiThreadView === true` 时**：
+     - 主题标题下方展示紧凑会话信息行：`共 N 封往来` 微徽章 + 右侧轻按钮 **`全部展开` / `仅保留最新`**；
+     - **顶部最新一封（`thread.orderedMessages[0]`）**：完整呈现发件人头、附件条与现有 `ArkWeb` 单轨富文本沙箱（保证全页**最多仅存在 1 个 `Web` 组件实例**，绝对避免多 WebView 内存暴涨与滚动卡顿！）；
+     - **下方其余历史往来（`thread.orderedMessages[1..n]`，严格倒序如 `12月02日 → 11月25日`）**：
+       - **折叠态**：一行紧凑暖纸轻卡（`LinenColors.surfaceLow`、`LinenRadii.button`），显示小头像、发件人（若自己发出显示 `我发出` 微标）、单行摘要、附件/标星图标与短时间；点击切换展开；
+       - **展开态**：纯白暖框卡片（`LinenColors.surfaceLowest`、`LinenRadii.card`），顶部点击可收起（右上角附轻量「回复」图标直接针对该封历史邮件回复），下方渲染附件卡 + 原生正文段落（若该历史邮件尚未水合 `paragraphs.length === 0 && remoteUid > 0`，展开瞬间自动调用 `store.fetchEmailHtmlNative(msg.id)` 并展示 `LoadingProgress` + `正在加载正文…`）；
+     - 底部悬浮回复岛（回复 / 回复全部 / 转发 / 快捷回复）默认针对顶部最新一封 `thread.latestMessage`。
+   - **当 `isMultiThreadView === false`（单封邮件或关闭会话串模式）时**：100% 沿用现有单封阅读界面，零回归。
+
+---
+
+### 3. QA 排雷与验收清单
+1. **Rust 单测与零 Panic 红线**：`cargo test --manifest-path crates/linenmail-core/Cargo.toml` 全部通过（含新增历史信头防移动置空单测），`cargo test --manifest-path src-tauri/Cargo.toml --lib` 全绿，零新增 `.unwrap()` / `.expect()`。
+2. **鸿蒙 ArkTS 零错误零警告**：`hvigorw clean --no-daemon && hvigorw assembleHap --mode module -p product=default -p buildMode=release --no-daemon` 全部 tasks `BUILD SUCCESSFUL`，**0 ArkTS Error、0 ArkTS Warning**。
+3. **ArkWeb 性能红线**：多封会话全部展开时，整页严格仅存在 1 个 `Web` 沙箱实例（仅用于顶部最新一封），历史展开卡片采用原生 ArkUI 文本与附件列表，滑动 60fps 丝滑无 OOM。
+4. **验收后同步 `.so`**：本次涉及 `crates/linenmail-core` 改动，验收 `[PASS]` 后在本机重编最新 `harmony/entry/libs/arm64-v8a/liblinenmail_ohos.so` 给鸿蒙真机使用。
+
+---
+
+### 4. 改动文件范围
+- `crates/linenmail-core/src/mail_protocol.rs`（历史信头加载跳过自动跨文件夹移动，防止清空 `remote_uid` + 补单测）
+- `harmony/entry/src/main/ets/model/LinenModels.ets`（`EmailSeed` / `EmailItem` 新增 `remoteUid`）
+- `harmony/entry/src/main/ets/service/LinenDtoMapper.ets`（映射 `remoteUid`）
+- `harmony/entry/src/main/ets/common/EmailThreading.ets`（新增：纯 ArkTS RFC 5322 会话聚合引擎与倒序 `orderedMessages`）
+- `harmony/entry/src/main/ets/store/LinenStore.ets`（新增会话查询、`getOwnEmailsLower`、`getSentFolderKeys`、`markEmailsReadBatch`）
+- `harmony/entry/src/main/ets/view/InboxView.ets`（接入 `conversationThreading` 会话串聚合列表与计数徽章）
+- `harmony/entry/src/main/ets/view/EmailDetailView.ets`（补齐按需水合 `LoadingProgress` 加载提示 + 落地「最新在上」多封会话串折叠/展开阅读体验）
+
+### 5. 给施工 AI 的可直接复制指令
+> 请严格参照本规格书第 1–4 节及仓库根目录 `GEMINI.md` 施工，完整 Prompt 见本次架构师对话输出《AI Studio 施工专用 Prompt》。
