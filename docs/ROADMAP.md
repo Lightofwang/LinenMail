@@ -4048,3 +4048,113 @@ LinenMail/                                # 唯一 Git 仓库
 
 ### 5. 给施工 AI 的可直接复制指令
 > 请严格参照本规格书第 1–4 节及仓库根目录 `GEMINI.md` 施工，完整 Prompt 见本次架构师对话输出《AI Studio 施工专用 Prompt》。
+
+---
+
+## 功能规格书：列表批量多选操作、文件夹一键全部已读与自定义文件夹整体收起 (Batch Actions, Mark-Folder-Read & Collapsible Custom Folders Spec)
+
+> **制定日期**：2026-12-29
+> **架构基线**：`b8428bc`
+> **交付节奏**：分两批稳健落地——**Batch 1（本次施工）**：统一 Rust 核心批量引擎 + Tauri / OHOS 双壳命令暴露 + 主仓（PC 桌面端 + Android 移动端）完整功能；**Batch 2（后续齐平）**：鸿蒙原生端（`harmony/`）直连 Batch 1 已暴露的 N-API 补齐同源交互。
+
+---
+
+### 1. 真实办公场景痛点与架构防踩坑红线
+
+1. **千封未读通知清理低效**：企业邮箱中 `jenkins`、`禅道bug` 等文件夹常有数百至上千封未读邮件，逐封点击已读/移动/删除耗时极高。
+2. **自定义文件夹过多挤占「个人标签」视野**：当用户拥有 9+ 个自定义文件夹时，左侧栏展开态被一长串文件夹占满，下方的「个人标签」被挤出可视区，且收起态也会排满一长列相同文件夹图标。
+3. **协议层防雪崩铁律**：
+   - **严禁前端循环逐封调用单条 IPC**（1,000 封会触发 1,000 次 IMAP TLS 建连并遭企业邮限流）；
+   - 所有批量操作与文件夹全部已读必须在 Rust 核心层 **单 SQLite 事务落盘 + 按 `(account_id, mailbox_name)` 聚合为单次 IMAP 会话、`chunks(200)` 批量发送 `UID STORE` / `UID COPY`**！
+
+---
+
+### 2. Batch 1 详细改造方案（Rust 核心 + 双壳桥接 + 主仓 PC/Android）
+
+#### 模块一：统一 Rust 核心批量引擎与双壳命令暴露（零 SQLite Schema 变更）
+1. **协议层新增 2 个高效批量方法（`crates/linenmail-core/src/mail_protocol.rs`）**：
+   - **`sync_flags_batch_to_imap_blocking(rec: &AccountSecretRecord, items: &[(u32, String)], add_flags: &[&str], remove_flags: &[&str]) -> Result<(), String>`**：
+     - 将 `items` 按 `mailbox_name` 分组，单次登录 IMAP 会话；对每个文件夹内去重后的 UID 按 **`chunks(200)`** 拼接逗号分隔 `uid_set`，分别执行 `session.uid_store(&uid_set, format!("+FLAGS.SILENT ({})", ...))` 与 `-FLAGS.SILENT (...)`；退出前 `session.logout()`。
+   - **`mark_mailbox_all_read_blocking(rec: &AccountSecretRecord, mailbox_name: &str) -> Result<usize, String>`**：
+     - 单次登录 IMAP 并 `session.select(mailbox_name)`；
+     - 优先执行 `session.uid_search("UNSEEN")` 获取全部未读 UID：若非空，按 `chunks(200)` 执行 `session.uid_store(&uid_set, "+FLAGS.SILENT (\\Seen)")` 并返回标记数量；
+     - 若部分老旧/企业 IMAP 服务器对 `UID SEARCH UNSEEN` 返回报错，降级兜底执行 `session.store("1:*", "+FLAGS.SILENT (\\Seen)")`（确保连本地尚未拉取的云端未读也全部置为已读！）。
+2. **数据库层单事务批量更新（`crates/linenmail-core/src/db.rs`）**：
+   - **`mark_folder_all_read_local(&self, folder_key: &str, account_id: Option<&str>) -> Result<usize, String>`**：
+     - 单事务将匹配 `folder_key`（及可选 `account_id`）的 `emails` 行 `unread = 0`（注意 `inbox` 时限定 `archived = 0`；`archive` 时同时涵盖 `archived = 1 OR folder = 'archive'`）；若为 `imap:*` 文件夹或账户下对应 `imap_folders` 映射，同步将 `imap_folders.unread_count = 0`；返回实际由未读变为已读的行数。
+   - **`collect_email_remote_refs(&self, email_ids: &[String]) -> Result<Vec<(String, String, Option<(String, u32, String)>)>, String>`**：批量查出每封邮件的 `(email_id, current_folder, Option<(account_id, remote_uid, mailbox_name)>)`，供引擎层按账户聚合云端同步。
+   - **`batch_update_emails_local(&self, email_ids: &[String], action: &str, value: Option<&str>) -> Result<usize, String>`**：
+     - 单事务内按 `action` 执行本地更新：
+       - `"mark_read"` → `unread = 0`
+       - `"mark_unread"` → `unread = 1`
+       - `"archive"` → `archived = 1, folder = 'archive'`
+       - `"move_folder"` → 更新 `folder = target`（若 `target == "inbox"` 则 `archived = 0`，若 `target == "archive"` 则 `archived = 1`；若移动涉及远端变化且跨箱，按需清理旧 `remote_uid` 或保持一致）
+       - `"set_tag"` → `tag = value.unwrap_or("")`
+       - `"delete"` → 已在回收站的物理删除（含关联附件清理），非回收站的移入 `trash`（`archived = 0, folder = 'trash'`）
+     - 同步重算受影响 `imap_folders.unread_count`（或由既有计数查询兜底）。
+3. **引擎层暴露 2 个统一异步接口（`crates/linenmail-core/src/engine.rs`）**：
+   - **`pub async fn mark_folder_all_read(&self, folder_key: String, account_id: Option<String>) -> Result<usize, String>`**：
+     - 先在单事务更新本地数据库并收集需要同步的 `(AccountSecretRecord, mailbox_name)` 列表（解析 `inbox` → `"INBOX"`、`imap:*` → `imap_folders.raw_name`、`sent/archive/trash/junk` → 对应映射 `raw_name`）；
+     - 在 `tokio::task::spawn_blocking` 中逐账户/箱调用 `mark_mailbox_all_read_blocking`（单账户网络异常仅记录 stderr 不阻塞其余账户，绝不回滚本地已读）。
+   - **`pub async fn batch_operate_emails(&self, email_ids: Vec<String>, action: String, value: Option<String>) -> Result<usize, String>`**：
+     - 校验 `action` 白名单（`mark_read` / `mark_unread` / `archive` / `delete` / `move_folder` / `set_tag`），空数组直接返回 `Ok(0)`；
+     - 先收集远端引用、执行本地单事务更新，再将远端 IMAP 同步按 `account_id` 聚合并在 `spawn_blocking` 中复用既有 `move_emails_to_folder_batch_blocking`、`expunge_emails_batch_blocking` 与新增 `sync_flags_batch_to_imap_blocking` 一次性批量同步云端！
+   - **单元测试（`crates/linenmail-core/src/db.rs`）**：补充至少 2 个单测，覆盖 `mark_folder_all_read_local` 与 `batch_update_emails_local`（已读/贴标/归档/移入文件夹/软删与回收站硬删），严禁 `.unwrap()` / `.expect()`。
+4. **双壳薄层同步注册**：
+   - Tauri：`src-tauri/src/commands.rs` 新增 `mark_folder_all_read` 与 `batch_operate_emails`，并在 `src-tauri/src/lib.rs` 的 `invoke_handler!` 注册；
+   - 鸿蒙 N-API：`crates/linenmail-ohos/src/lib.rs` 同步新增 `#[napi] pub async fn mark_folder_all_read(...)` 与 `#[napi] pub async fn batch_operate_emails(...)`（为 Batch 2 鸿蒙端铺平原生桥接）。
+
+#### 模块二：自定义文件夹整体收起/展开（`src/components/MailFolderStrip.tsx`）
+1. **新增持久化折叠状态**：
+   - `const CUSTOM_FOLDERS_COLLAPSED_KEY = 'linenmail_custom_folders_collapsed_v1';`
+   - 新增状态 `customFoldersCollapsed`（初始化读 `localStorage`，默认 `false`），切换时持久化写回。
+2. **展开态侧栏 & 移动端抽屉分组标题升级为可点击折叠栏**：
+   - 将原静态「自定义文件夹 + 数量」标题（约第 470 行）改为整行可点击 `<button type="button" aria-expanded={!isCustomCollapsed}>`：
+     - 左侧：折叠箭头图标（收起 `chevron_right` / 展开 `expand_more`，`16px`）+ `自定义文件夹`；
+     - 右侧：若处于收起态且全部自定义文件夹总未读数 `customFoldersTotalUnread > 0`，显示紧凑柔和青碧未读总计徽章（`rounded-md bg-light-secondary-container text-light-on-secondary-container font-mono text-[11px]`）+ 文件夹数量 `9`；
+   - **智能防迷失联动**：当用户输入了文件夹筛选关键词（`normalizedFilter.length > 0`）时，自动强制视为展开以呈现搜索命中结果；点击收起后仅隐藏自定义文件夹列表，下方「个人标签」立刻上移露出。
+3. **收起态窄图标列（`isCompactRail === true`）同样支持一键收起自定义文件夹图标**：
+   - 在收起态系统文件夹与自定义文件夹之间（原 `w-6 h-px` 分割线处），放置一颗紧凑的 `w-10 h-7 rounded-lg` 折叠图标钮（`unfold_more` / `unfold_less` 或 `folder_open`，悬停 `title` 提示 `展开/收起 N 个自定义文件夹`；收起且含未读时右上角显示 2×2 青碧小圆点），避免 9 个相同的 📁 图标把窄侧栏拉得过长！
+
+#### 模块三：列表批量多选操作 + 文件夹「一键全部已读」（`src/services/mailService.ts` + `src/App.tsx` + `src/views/MainInboxView.tsx`）
+1. **服务层封装（`src/services/mailService.ts`）**：
+   - 新增 `markFolderAllRead(folderKey: string, accountId?: string | null): Promise<number>` 与 `batchOperateEmails(emailIds: string[], action: BatchEmailAction, value?: string | null): Promise<number>`（定义强类型 `BatchEmailAction = 'mark_read' | 'mark_unread' | 'archive' | 'delete' | 'move_folder' | 'set_tag'`，非桌面/Web 预览优雅兜底返回本地数量）。
+2. **状态与乐观更新（`src/App.tsx`）**：
+   - 新增 `handleMarkFolderAllRead(folderKey: MailFolder)` 与 `handleBatchOperateEmails(emailIds: string[], action: BatchEmailAction, value?: string | null)`：
+     - 先乐观更新本地 React `emails` 与 `imapFolders` 未读计数，即时零延迟反馈；
+     - 在桌面/Android 原生端调用 `mailService` 对应批量命令，完成后静默 `refreshFromSqlite()` 校准最终态并弹出简洁 `syncNotice`（如「已将 28 封邮件标为已读」「已将「jenkins」全部标为已读」）。
+3. **克制优雅的批量多选与「全部已读」交互（`src/views/MainInboxView.tsx`）**：
+   - **进入多选模式（默认 0 视觉噪音）**：
+     - 桌面端：筛选栏最右侧新增一颗极轻 `checklist` 图标钮（`title="批量选择"`）；同时每个邮件行在 `md:` 下支持 **hover 头像位置无缝切换为勾选框**（点击勾选直接进入多选模式；多选态下整行点击切换选中，支持 `Shift + 点击` 连续区间勾选、`Esc` 键一键退出多选）；
+     - 移动端（`< md`）：支持长按邮件行（500ms 且手指位移 `< 10px`，组件卸载清理 timer）或点击顶部多选入口进入多选模式，并接入 `useMobileBackHandler(selectionMode, clearSelection)` 支持系统返回键退出多选；
+     - **切文件夹 / 切账户 / 搜索变化时自动清空选中态并退出多选**（防跨文件夹误删！）；
+     - **会话串模式精准展开 ID**：勾选一条多封会话行时，操作对象为该会话内全部邮件 ID（UI 按已选会话/邮件条数清晰计数）。
+   - **批量操作工具栏（仅在 `selectionMode === true` 时替换筛选栏出现，严格零药丸 `8px/12px` 微圆角）**：
+     - 左侧：全选当前列表勾选框 + `已选 N 封`；右侧：`取消`；
+     - 操作按钮栏（柔和浅暖底 `rounded-xl`）：**标为已读**、`标为未读`、`移动`（下拉选择收件箱或任意自定义文件夹）、`标签`（下拉选择个人标签或清除标签）、`归档`、`删除`（回收站内点击删除弹二次确认防误清空）。
+   - **文件夹「一键全部已读」入口**：
+     - 当当前文件夹非草稿箱且存在未读邮件（或为自定义文件夹 `activeImapFolder?.unreadCount > 0` / 本地 `folderUnreadCount > 0`）时，在筛选栏右侧（多选按钮旁）展示一颗轻巧图标钮 **`done_all`**（`title="将当前文件夹全部标为已读"`）；
+     - 点击弹出轻量确认条/确认框（「将「当前文件夹名」全部未读邮件（含云端未读）标为已读？」），确认后触发 `onMarkFolderAllRead`。
+
+---
+
+### 3. QA 排雷与验收清单
+1. **Rust 单测 & 零 Panic**：`cargo test --manifest-path crates/linenmail-core/Cargo.toml` 全绿（含新增批量操作与文件夹全部已读单测）；`cargo test --manifest-path src-tauri/Cargo.toml --lib` 全绿；`cargo check --manifest-path crates/linenmail-ohos/Cargo.toml`（或宿主 check）无语法错误；零 `.unwrap()` / `.expect()`。
+2. **协议健壮性**：批量操作超过 200 封时自动分片 `UID STORE`，单账户离线或超时不导致其余账户或本地事务失败。
+3. **防误操作守卫**：切换文件夹/账户/筛选立即清空多选集合；回收站批量删除与文件夹「全部标为已读」均带二次确认；长按定时器在组件卸载时清理无泄漏。
+4. **前端全绿构建**：`fnm exec --using=22 cmd /c "npx tsc --noEmit && npm run build"` 退出码 `0`。
+
+---
+
+### 4. Batch 1 改动文件范围
+- `crates/linenmail-core/src/mail_protocol.rs`（新增 `sync_flags_batch_to_imap_blocking` 与 `mark_mailbox_all_read_blocking`）
+- `crates/linenmail-core/src/db.rs`（新增 `mark_folder_all_read_local`、`collect_email_remote_refs`、`batch_update_emails_local` + 单元测试）
+- `crates/linenmail-core/src/engine.rs`（新增 `mark_folder_all_read` 与 `batch_operate_emails`）
+- `src-tauri/src/commands.rs` + `src-tauri/src/lib.rs`（暴露并注册 2 个新 Tauri Command）
+- `crates/linenmail-ohos/src/lib.rs`（同步暴露 2 个新 N-API 异步方法，供 Batch 2 鸿蒙端调用）
+- `src/types/mail.ts` + `src/services/mailService.ts`（新增 `BatchEmailAction` 与批量调用封装）
+- `src/components/MailFolderStrip.tsx`（自定义文件夹整体收起/展开 + 持久化记忆 + 折叠态未读汇总徽章 + 收起态窄列折叠支持）
+- `src/App.tsx` + `src/views/MainInboxView.tsx`（批量多选模式、`Shift` 连选、移动端长按多选、批量操作条与文件夹「一键全部已读」）
+
+### 5. 给施工 AI 的可直接复制指令
+> 请严格参照本规格书 Batch 1（第 1–4 节）及仓库根目录 `GEMINI.md` 施工，完整 Prompt 见本次架构师对话输出《AI Studio 施工专用 Prompt》。
