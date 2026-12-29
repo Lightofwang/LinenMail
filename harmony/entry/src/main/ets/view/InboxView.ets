@@ -1,6 +1,7 @@
 import { LinenColors, LinenRadii } from '../theme/LinenTheme';
 import { LinenIcon } from '../common/LinenIcon';
 import { showLinenToast } from '../common/LinenToast';
+import { EmailThreadGroup } from '../common/EmailThreading';
 import {
   LinenAvatar,
   LinenBadge,
@@ -16,6 +17,11 @@ import { extractErrorMessage } from '../service/LinenNativeBridge';
 struct EmailListRow {
   @Require @Param rowEmail: EmailItem;
   @Param rowElevated: boolean = false;
+  @Param threadCount: number = 1;
+  @Param threadParticipantSummary: string = '';
+  @Param threadSubject: string = '';
+  @Param threadUnread: boolean = false;
+  @Param threadHasAttachment: boolean = false;
   @Event onRowTap: (emailId: string) => void = () => {
   };
   @Event onRowMore: (emailId: string) => void = () => {
@@ -28,6 +34,32 @@ struct EmailListRow {
     return this.rowEmail.initials.charCodeAt(0) % 5;
   }
 
+  get isMultiThread(): boolean {
+    return this.threadCount >= 2;
+  }
+
+  get effectiveUnread(): boolean {
+    return this.isMultiThread ? this.threadUnread : this.rowEmail.unread;
+  }
+
+  get effectiveSender(): string {
+    if (this.isMultiThread && this.threadParticipantSummary.length > 0) {
+      return this.threadParticipantSummary;
+    }
+    return this.rowEmail.sender;
+  }
+
+  get effectiveSubject(): string {
+    if (this.isMultiThread && this.threadSubject.length > 0) {
+      return this.threadSubject;
+    }
+    return this.rowEmail.subject;
+  }
+
+  get effectiveHasAttachment(): boolean {
+    return this.rowEmail.allAttachments.length > 0 || (this.isMultiThread && this.threadHasAttachment);
+  }
+
   build() {
     Row({ space: 10 }) {
       LinenAvatar({
@@ -38,17 +70,32 @@ struct EmailListRow {
 
       Column({ space: 3 }) {
         Row({ space: 5 }) {
-          if (this.rowEmail.unread) {
-            Circle({ width: 7, height: 7 })
-              .fill(LinenColors.secondary)
+          Row({ space: 5 }) {
+            if (this.effectiveUnread) {
+              Circle({ width: 7, height: 7 })
+                .fill(LinenColors.secondary)
+            }
+            Text(this.effectiveSender)
+              .fontSize(15)
+              .fontWeight(this.effectiveUnread ? FontWeight.Bold : FontWeight.Medium)
+              .fontColor(LinenColors.onSurface)
+              .maxLines(1)
+              .textOverflow({ overflow: TextOverflow.Ellipsis })
+              .flexShrink(1)
+            if (this.isMultiThread) {
+              Text(`${this.threadCount}`)
+                .fontSize(11)
+                .fontWeight(FontWeight.Medium)
+                .fontColor(LinenColors.primary)
+                .padding({ left: 6, right: 6, top: 1, bottom: 1 })
+                .borderRadius(LinenRadii.badge)
+                .backgroundColor(LinenColors.surfaceHigh)
+                .maxLines(1)
+            }
           }
-          Text(this.rowEmail.sender)
-            .fontSize(15)
-            .fontWeight(this.rowEmail.unread ? FontWeight.Bold : FontWeight.Medium)
-            .fontColor(LinenColors.onSurface)
-            .maxLines(1)
-            .textOverflow({ overflow: TextOverflow.Ellipsis })
-            .layoutWeight(1)
+          .layoutWeight(1)
+          .alignItems(VerticalAlign.Center)
+
           Text(this.rowEmail.timeLabel)
             .fontSize(12)
             .fontColor(LinenColors.onSurfaceVariant)
@@ -62,9 +109,9 @@ struct EmailListRow {
         }
         .width('100%')
 
-        Text(this.rowEmail.subject)
+        Text(this.effectiveSubject)
           .fontSize(14.5)
-          .fontWeight(this.rowEmail.unread ? FontWeight.Bold : FontWeight.Normal)
+          .fontWeight(this.effectiveUnread ? FontWeight.Bold : FontWeight.Normal)
           .fontColor(LinenColors.onSurface)
           .maxLines(1)
           .textOverflow({ overflow: TextOverflow.Ellipsis })
@@ -84,7 +131,7 @@ struct EmailListRow {
             .maxLines(1)
             .textOverflow({ overflow: TextOverflow.Ellipsis })
             .layoutWeight(1)
-          if (this.rowEmail.allAttachments.length > 0) {
+          if (this.effectiveHasAttachment) {
             LinenIcon({ iconName: 'paperclip', iconSize: 15, iconColor: LinenColors.onSurfaceVariant })
           }
         }
@@ -137,6 +184,15 @@ export struct InboxView {
     return this.store.getVisibleEmails(this.store.activeFolder, this.currentFilter, '');
   }
 
+  get threadingActive(): boolean {
+    return this.store.profile.conversationThreading &&
+      !this.store.isTrashOrJunkFolder(this.store.activeFolder);
+  }
+
+  get visibleThreads(): EmailThreadGroup[] {
+    return this.store.getVisibleThreads(this.visibleEmails);
+  }
+
   get folderUnread(): number {
     const summary: FolderSummary = this.store.folderSummary;
     if (this.store.activeFolder === 'inbox') {
@@ -168,6 +224,19 @@ export struct InboxView {
   handleRowTap(email: EmailItem): void {
     this.store.markRead(email.id);
     this.onOpenEmail(email.id);
+  }
+
+  handleThreadTap(thread: EmailThreadGroup): void {
+    const unreadIds: string[] = [];
+    for (let i: number = 0; i < thread.messages.length; i++) {
+      if (thread.messages[i].unread) {
+        unreadIds.push(thread.messages[i].id);
+      }
+    }
+    if (unreadIds.length > 0) {
+      this.store.markEmailsReadBatch(unreadIds);
+    }
+    this.onOpenEmail(thread.latestMessage.id);
   }
 
   aboutToDisappear(): void {
@@ -973,33 +1042,63 @@ export struct InboxView {
           })
         } else {
           List({ space: 4, scroller: this.mailListScroller }) {
-            ForEach(this.visibleEmails, (email: EmailItem, index: number) => {
-              ListItem() {
-                EmailListRow({
-                  rowEmail: email,
-                  rowElevated: index === 0 && email.unread,
-                  onRowTap: (emailId: string) => {
-                    const target = this.store.getEmailById(emailId);
-                    if (target !== null) {
-                      this.handleRowTap(target);
+            if (this.threadingActive) {
+              ForEach(this.visibleThreads, (thread: EmailThreadGroup, index: number) => {
+                ListItem() {
+                  EmailListRow({
+                    rowEmail: thread.displayMessage,
+                    rowElevated: index === 0 && thread.hasUnread,
+                    threadCount: thread.messageCount,
+                    threadParticipantSummary: thread.participantSummary,
+                    threadSubject: thread.subject,
+                    threadUnread: thread.hasUnread,
+                    threadHasAttachment: thread.hasAttachment,
+                    onRowTap: (_emailId: string) => {
+                      this.handleThreadTap(thread);
+                    },
+                    onRowMore: (_emailId: string) => {
+                      this.openActionSheet(thread.latestMessage);
                     }
-                  },
-                  onRowMore: (emailId: string) => {
-                    const target = this.store.getEmailById(emailId);
-                    if (target !== null) {
-                      this.openActionSheet(target);
+                  })
+                }
+                .swipeAction({
+                  end: {
+                    builder: () => {
+                      this.swipeReadBuilder(thread.latestMessage)
                     }
                   }
                 })
-              }
-              .swipeAction({
-                end: {
-                  builder: () => {
-                    this.swipeReadBuilder(email)
-                  }
+              }, (thread: EmailThreadGroup): string =>
+                `${thread.threadId}-${thread.messageCount}-${thread.unreadCount}-${thread.latestMessage.id}-${thread.displayMessage.id}`)
+            } else {
+              ForEach(this.visibleEmails, (email: EmailItem, index: number) => {
+                ListItem() {
+                  EmailListRow({
+                    rowEmail: email,
+                    rowElevated: index === 0 && email.unread,
+                    onRowTap: (emailId: string) => {
+                      const target = this.store.getEmailById(emailId);
+                      if (target !== null) {
+                        this.handleRowTap(target);
+                      }
+                    },
+                    onRowMore: (emailId: string) => {
+                      const target = this.store.getEmailById(emailId);
+                      if (target !== null) {
+                        this.openActionSheet(target);
+                      }
+                    }
+                  })
                 }
-              })
-            }, (email: EmailItem): string => email.id)
+                .swipeAction({
+                  end: {
+                    builder: () => {
+                      this.swipeReadBuilder(email)
+                    }
+                  }
+                })
+              }, (email: EmailItem): string => email.id)
+            }
 
             ListItem() {
               if (!this.searchOpen && this.currentFilter === 'all' &&

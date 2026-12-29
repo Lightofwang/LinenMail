@@ -49,6 +49,11 @@ import {
 } from '../service/LinenNativeDtos';
 import { extractErrorMessage, LinenNativeBridge } from '../service/LinenNativeBridge';
 import {
+  buildEmailThreads,
+  EmailThreadGroup,
+  findThreadForEmail
+} from '../common/EmailThreading';
+import {
   buildDraftDto,
   buildSendEmailPayloadDto,
   buildSystemSettingsDto,
@@ -546,6 +551,83 @@ export class LinenStore {
       (this.activeAccountId === 'all' || item.accountId === this.activeAccountId) && this.matchesQuery(item, term));
   }
 
+  getOwnEmailsLower(): Set<string> {
+    const own: Set<string> = new Set<string>();
+    for (let i: number = 0; i < this.accounts.length; i++) {
+      const addr: string = this.accounts[i].emailAddress.trim().toLowerCase();
+      if (addr.length > 0) {
+        own.add(addr);
+      }
+    }
+    const primary: string = this.profile.primaryEmail.trim().toLowerCase();
+    if (primary.length > 0) {
+      own.add(primary);
+    }
+    return own;
+  }
+
+  getSentFolderKeys(): Set<string> {
+    const keys: Set<string> = new Set<string>();
+    keys.add('sent');
+    for (let i: number = 0; i < this.imapFolders.length; i++) {
+      if (this.imapFolders[i].kind === 'sent') {
+        keys.add(this.imapFolders[i].folderKey);
+      }
+    }
+    return keys;
+  }
+
+  getExcludedThreadFolderKeys(): Set<string> {
+    const excluded: Set<string> = new Set<string>();
+    excluded.add('trash');
+    excluded.add('junk');
+    for (let i: number = 0; i < this.imapFolders.length; i++) {
+      const kind: string = this.imapFolders[i].kind;
+      if (kind === 'trash' || kind === 'junk') {
+        excluded.add(this.imapFolders[i].folderKey);
+      }
+    }
+    return excluded;
+  }
+
+  isTrashOrJunkFolder(folderKey: string): boolean {
+    return this.getExcludedThreadFolderKeys().has(folderKey);
+  }
+
+  getScopedAllEmails(): EmailItem[] {
+    const excluded: Set<string> = this.getExcludedThreadFolderKeys();
+    const scoped: EmailItem[] = [];
+    for (let i: number = 0; i < this.emails.length; i++) {
+      const item: EmailItem = this.emails[i];
+      if (excluded.has(item.folder)) {
+        continue;
+      }
+      if (this.activeAccountId !== 'all' && item.accountId !== this.activeAccountId) {
+        continue;
+      }
+      scoped.push(item);
+    }
+    return scoped;
+  }
+
+  getVisibleThreads(visibleEmails: EmailItem[]): EmailThreadGroup[] {
+    return buildEmailThreads(
+      visibleEmails,
+      this.getScopedAllEmails(),
+      this.getOwnEmailsLower(),
+      this.getSentFolderKeys()
+    );
+  }
+
+  getThreadForEmail(emailId: string): EmailThreadGroup | null {
+    return findThreadForEmail(
+      emailId,
+      this.getScopedAllEmails(),
+      this.getOwnEmailsLower(),
+      this.getSentFolderKeys()
+    );
+  }
+
   labelCount(tag: string): number {
     return this.emails.filter((item: EmailItem): boolean => item.tag === tag).length;
   }
@@ -900,6 +982,16 @@ export class LinenStore {
     }
   }
 
+  markEmailsReadBatch(emailIds: string[]): void {
+    for (let i: number = 0; i < emailIds.length; i++) {
+      const id: string = emailIds[i];
+      const item: EmailItem | null = this.getEmailById(id);
+      if (item !== null && item.unread) {
+        this.setUnread(id, false);
+      }
+    }
+  }
+
   moveEmail(emailId: string, folder: string): void {
     const item = this.getEmailById(emailId);
     if (item === null) {
@@ -1009,16 +1101,17 @@ export class LinenStore {
     const needsFullHydration: boolean = item !== null && item.paragraphs.length === 0;
     try {
       const fetched: string | null = await LinenNativeBridge.fetchEmailHtml(emailId);
-      if (fetched !== null) {
-        if (needsFullHydration) {
-          await this.reloadWorkspace();
-          const refreshed = this.getEmailById(emailId);
-          return refreshed !== null && refreshed.bodyHtml.length > 0 ? refreshed.bodyHtml : fetched;
+      if (needsFullHydration) {
+        await this.reloadWorkspace();
+        const refreshed = this.getEmailById(emailId);
+        if (refreshed !== null && refreshed.bodyHtml.length > 0) {
+          return refreshed.bodyHtml;
         }
-        if (fetched.length > 0 && item !== null) {
-          item.bodyHtml = fetched;
-          return fetched;
-        }
+        return fetched ?? '';
+      }
+      if (fetched !== null && fetched.length > 0 && item !== null) {
+        item.bodyHtml = fetched;
+        return fetched;
       }
     } catch (err) {
       hilog.warn(LOG_DOMAIN, LOG_TAG, 'fetchEmailHtml skipped: %{public}s', String(err));

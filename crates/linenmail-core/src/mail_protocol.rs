@@ -992,6 +992,14 @@ pub fn load_older_emails_blocking(
     Ok((total_fetched, remaining_after_batch > 0, remaining_after_batch))
 }
 
+/// Unhydrated header-only emails must never be moved across IMAP folders before full body
+/// hydration, otherwise `remote_uid` would be cleared and on-demand body loading would break.
+fn sanitize_header_only_rule_folder(mail: &mut EmailItem, original_folder_key: &str) {
+    if mail.folder != original_folder_key && mail.folder.starts_with("imap:") {
+        mail.folder = original_folder_key.to_string();
+    }
+}
+
 fn fetch_and_store_headers_uids<T: std::io::Read + std::io::Write>(
     session: &mut imap::Session<T>,
     db_mutex: &Mutex<Database>,
@@ -1010,7 +1018,6 @@ fn fetch_and_store_headers_uids<T: std::io::Read + std::io::Write>(
         .map_err(|e| format!("批量拉取历史邮件信头失败: {}", e))?;
 
     let mut fetched_count = 0usize;
-    let mut pending_imap_moves: Vec<(u32, String)> = Vec::new();
     let parser = MessageParser::default();
 
     for fetch in fetches.iter() {
@@ -1204,33 +1211,12 @@ fn fetch_and_store_headers_uids<T: std::io::Read + std::io::Write>(
             if outcome.blocked {
                 continue;
             }
-            if mail.folder.starts_with("imap:") {
-                if let Ok(Some(target_folder)) = db.get_imap_folder(&mail.folder) {
-                    if target_folder.account_id == rec.account.id {
-                        pending_imap_moves.push((uid, target_folder.raw_name));
-                        mail.remote_uid = None;
-                    }
-                }
-            }
+            sanitize_header_only_rule_folder(&mut mail, folder_key);
         }
 
         db.insert_email(&mail, msg_id.as_deref())?;
         let _ = db.upsert_directory_contacts_batch(&harvested_contacts);
         fetched_count += 1;
-    }
-
-    if !pending_imap_moves.is_empty() {
-        let mut expunge_needed = false;
-        for (move_uid, target_raw) in pending_imap_moves {
-            let uid_str = move_uid.to_string();
-            if session.uid_copy(&uid_str, &target_raw).is_ok() {
-                let _ = session.uid_store(&uid_str, "+FLAGS.SILENT (\\Deleted)");
-                expunge_needed = true;
-            }
-        }
-        if expunge_needed {
-            let _ = session.expunge();
-        }
     }
 
     Ok(fetched_count)
@@ -4607,6 +4593,50 @@ mod compose_mime_tests {
             assert_eq!(msg.message_id(), Some("hdr-only-1@example.com"));
             assert!(msg.date().is_none());
         }
+    }
+
+    #[test]
+    fn header_only_rule_folder_guard_preserves_remote_uid_and_folder() {
+        let mut mail = EmailItem {
+            id: "mail-imap-acc1-4242".to_string(),
+            account_id: Some("acc1".to_string()),
+            remote_uid: Some(4242),
+            sender: "Alice".to_string(),
+            email: "alice@example.com".to_string(),
+            recipient: Some("me@example.com".to_string()),
+            cc: None,
+            avatar_img: None,
+            initials: "A".to_string(),
+            subject: "Historical header test".to_string(),
+            preview: String::new(),
+            time: "12月01日".to_string(),
+            full_time: "2026-12-01 09:00".to_string(),
+            timestamp_ms: 1_764_550_800_000,
+            unread: true,
+            starred: false,
+            archived: false,
+            folder: "imap:acc1:CustomArchive".to_string(),
+            tag: "重要".to_string(),
+            attachment: None,
+            attachments: Vec::new(),
+            paragraphs: Vec::new(),
+            body_html: None,
+            signoff: String::new(),
+            message_id: Some("hdr-guard-4242@example.com".to_string()),
+            in_reply_to: None,
+            references: Vec::new(),
+        };
+
+        sanitize_header_only_rule_folder(&mut mail, "inbox");
+        assert_eq!(mail.folder, "inbox");
+        assert_eq!(mail.remote_uid, Some(4242));
+        assert_eq!(mail.tag, "重要");
+
+        // Non-imap local folder moves (e.g. archive) must remain untouched.
+        mail.folder = "archive".to_string();
+        sanitize_header_only_rule_folder(&mut mail, "inbox");
+        assert_eq!(mail.folder, "archive");
+        assert_eq!(mail.remote_uid, Some(4242));
     }
 }
 

@@ -4,6 +4,7 @@ import { pasteboard } from '@kit.BasicServicesKit';
 import { LinenColors, LinenRadii } from '../theme/LinenTheme';
 import { LinenIcon } from '../common/LinenIcon';
 import { showLinenToast } from '../common/LinenToast';
+import { EmailThreadGroup, isEmailSentBySelf } from '../common/EmailThreading';
 import { LinenAvatar, LinenIconButton, LinenTagPill } from '../common/LinenWidgets';
 import { EmailItem, MailAttachment } from '../model/LinenModels';
 import { LinenStore, ReplyAllTargets } from '../store/LinenStore';
@@ -127,6 +128,11 @@ export struct EmailDetailView {
   @Local webInitialPageEnded: boolean = false;
   @Local loadedHtmlSignature: string = '';
 
+  // On-demand hydration & reverse-chronological thread states
+  @Local hydratingBody: boolean = false;
+  @Local expandedIds: string[] = [];
+  @Local hydratingCardId: string = '';
+
   // Attachments & bottom sheet: '' | 'attachments' | 'ai' | 'more'
   @Local downloadingAttId: string = '';
   @Local sheetMode: string = '';
@@ -143,13 +149,32 @@ export struct EmailDetailView {
   @Monitor('detailEmailId')
   onDetailEmailIdChanged(): void {
     this.resetDetailState();
-    this.ensureHtmlLoaded(this.emailData.bodyHtml);
+    this.ensureHtmlLoaded(this.primaryEmail.bodyHtml);
     this.fetchHtmlForCurrentEmail();
   }
 
   aboutToAppear(): void {
     this.resetDetailState();
     this.fetchHtmlForCurrentEmail();
+  }
+
+  initThreadExpandedIds(): void {
+    const thread: EmailThreadGroup | null = this.activeThread;
+    if (thread === null || thread.messageCount < 2) {
+      this.expandedIds = [];
+      return;
+    }
+    const ids: string[] = [thread.latestMessage.id];
+    if (this.detailEmailId.length > 0 && ids.indexOf(this.detailEmailId) < 0) {
+      ids.push(this.detailEmailId);
+    }
+    for (let i: number = 0; i < thread.messages.length; i++) {
+      const msg: EmailItem = thread.messages[i];
+      if (msg.unread && ids.indexOf(msg.id) < 0) {
+        ids.push(msg.id);
+      }
+    }
+    this.expandedIds = ids;
   }
 
   resetDetailState(): void {
@@ -169,23 +194,38 @@ export struct EmailDetailView {
       this.webInitialPageEnded = false;
     }
     this.loadedHtmlSignature = '';
+    this.hydratingBody = false;
+    this.hydratingCardId = '';
     this.downloadingAttId = '';
     this.sheetMode = '';
+    this.initThreadExpandedIds();
   }
 
   fetchHtmlForCurrentEmail(): void {
-    const targetId: string = this.detailEmailId;
+    const item: EmailItem = this.primaryEmail;
+    const targetId: string = item.id;
+    const detailIdSnapshot: string = this.detailEmailId;
     const epoch: number = this.requestEpoch;
     if (targetId.length > 0 && this.store.nativeReady) {
+      const needsHydration: boolean =
+        item.paragraphs.length === 0 &&
+        item.bodyHtml.trim().length === 0 &&
+        item.remoteUid > 0;
+      if (needsHydration) {
+        this.hydratingBody = true;
+      }
       this.store.fetchEmailHtmlNative(targetId).then((html: string) => {
-        if (this.detailEmailId !== targetId || this.requestEpoch !== epoch) {
+        if (this.detailEmailId !== detailIdSnapshot || this.requestEpoch !== epoch) {
           return;
         }
+        this.hydratingBody = false;
         if (html.trim().length > 0) {
           this.ensureHtmlLoaded(html);
         }
       }).catch(() => {
-        // Plain-text paragraphs remain visible as fallback
+        if (this.detailEmailId === detailIdSnapshot && this.requestEpoch === epoch) {
+          this.hydratingBody = false;
+        }
       });
     }
   }
@@ -194,12 +234,45 @@ export struct EmailDetailView {
     return this.store.getEmailByIdOrEmpty(this.detailEmailId);
   }
 
+  get activeThread(): EmailThreadGroup | null {
+    if (!this.store.profile.conversationThreading) {
+      return null;
+    }
+    return this.store.getThreadForEmail(this.detailEmailId);
+  }
+
+  get isMultiThreadView(): boolean {
+    const thread: EmailThreadGroup | null = this.activeThread;
+    return this.store.profile.conversationThreading && thread !== null && thread.messageCount >= 2;
+  }
+
+  get primaryEmail(): EmailItem {
+    const thread: EmailThreadGroup | null = this.activeThread;
+    if (this.store.profile.conversationThreading && thread !== null && thread.messageCount >= 2) {
+      return thread.latestMessage;
+    }
+    return this.emailData;
+  }
+
+  get allThreadExpanded(): boolean {
+    const thread: EmailThreadGroup | null = this.activeThread;
+    if (thread === null || thread.orderedMessages.length < 2) {
+      return false;
+    }
+    for (let i: number = 0; i < thread.orderedMessages.length; i++) {
+      if (this.expandedIds.indexOf(thread.orderedMessages[i].id) < 0) {
+        return false;
+      }
+    }
+    return true;
+  }
+
   get emailExists(): boolean {
     return this.emailData.id.length > 0;
   }
 
   get hasHtmlBody(): boolean {
-    return this.emailData.bodyHtml.trim().length > 0;
+    return this.primaryEmail.bodyHtml.trim().length > 0;
   }
 
   get hasAiResult(): boolean {
@@ -207,15 +280,95 @@ export struct EmailDetailView {
   }
 
   get replyAllTargets(): ReplyAllTargets {
-    return this.store.resolveReplyAllTargets(this.emailData);
+    return this.store.resolveReplyAllTargets(this.primaryEmail);
   }
 
   get paletteIndex(): number {
-    const item = this.emailData;
-    if (item.initials.length === 0) {
+    return this.paletteIndexOf(this.primaryEmail);
+  }
+
+  paletteIndexOf(msg: EmailItem): number {
+    if (msg.initials.length === 0) {
       return 0;
     }
-    return item.initials.charCodeAt(0) % 5;
+    return msg.initials.charCodeAt(0) % 5;
+  }
+
+  isCardExpanded(emailId: string): boolean {
+    return this.expandedIds.indexOf(emailId) >= 0;
+  }
+
+  isSentByMe(msg: EmailItem): boolean {
+    return isEmailSentBySelf(msg, this.store.getOwnEmailsLower(), this.store.getSentFolderKeys());
+  }
+
+  getHistoricalPreview(msg: EmailItem): string {
+    if (msg.preview.trim().length > 0) {
+      return msg.preview.trim();
+    }
+    if (msg.paragraphs.length > 0 && msg.paragraphs[0].trim().length > 0) {
+      return msg.paragraphs[0].trim();
+    }
+    return '点击展开查看历史邮件内容';
+  }
+
+  hydrateHistoricalCardIfNeeded(msg: EmailItem): void {
+    if (!this.store.nativeReady || msg.paragraphs.length > 0 || msg.remoteUid <= 0) {
+      return;
+    }
+    const detailIdSnapshot: string = this.detailEmailId;
+    const epoch: number = this.requestEpoch;
+    const cardId: string = msg.id;
+    this.hydratingCardId = cardId;
+    this.store.fetchEmailHtmlNative(cardId).then(() => {
+      if (this.detailEmailId === detailIdSnapshot && this.requestEpoch === epoch && this.hydratingCardId === cardId) {
+        this.hydratingCardId = '';
+      }
+    }).catch(() => {
+      if (this.detailEmailId === detailIdSnapshot && this.requestEpoch === epoch && this.hydratingCardId === cardId) {
+        this.hydratingCardId = '';
+      }
+    });
+  }
+
+  toggleCardExpand(msg: EmailItem): void {
+    const idx: number = this.expandedIds.indexOf(msg.id);
+    if (idx >= 0) {
+      const next: string[] = [];
+      for (let i: number = 0; i < this.expandedIds.length; i++) {
+        if (this.expandedIds[i] !== msg.id) {
+          next.push(this.expandedIds[i]);
+        }
+      }
+      this.expandedIds = next;
+    } else {
+      this.expandedIds = this.expandedIds.concat([msg.id]);
+      this.hydrateHistoricalCardIfNeeded(msg);
+    }
+  }
+
+  toggleExpandAllThread(): void {
+    const thread: EmailThreadGroup | null = this.activeThread;
+    if (thread === null || thread.orderedMessages.length < 2) {
+      return;
+    }
+    if (this.allThreadExpanded) {
+      this.expandedIds = [thread.latestMessage.id];
+    } else {
+      const allIds: string[] = [];
+      let firstUnhydrated: EmailItem | null = null;
+      for (let i: number = 0; i < thread.orderedMessages.length; i++) {
+        const m: EmailItem = thread.orderedMessages[i];
+        allIds.push(m.id);
+        if (i > 0 && firstUnhydrated === null && m.paragraphs.length === 0 && m.remoteUid > 0) {
+          firstUnhydrated = m;
+        }
+      }
+      this.expandedIds = allIds;
+      if (firstUnhydrated !== null) {
+        this.hydrateHistoricalCardIfNeeded(firstUnhydrated);
+      }
+    }
   }
 
   petShowToast(message: string): void {
@@ -226,7 +379,7 @@ export struct EmailDetailView {
     const len: number = rawHtml.length;
     const head: string = rawHtml.substring(0, 48);
     const tail: string = len > 32 ? rawHtml.substring(len - 32) : rawHtml;
-    return `${this.detailEmailId}:${len}:${head}:${tail}`;
+    return `${this.primaryEmail.id}:${len}:${head}:${tail}`;
   }
 
   ensureHtmlLoaded(rawHtml: string): void {
@@ -270,12 +423,13 @@ export struct EmailDetailView {
 
   openFullReply(replyAll: boolean = false): void {
     const draft: string = this.replyText;
+    const targetEmailId: string = this.primaryEmail.id;
     this.replyText = '';
     this.quickReplyExpanded = false;
     if (replyAll && this.replyAllTargets.isMultiParty) {
-      this.onReplyAll(this.detailEmailId, draft);
+      this.onReplyAll(targetEmailId, draft);
     } else {
-      this.onReply(this.detailEmailId, draft);
+      this.onReply(targetEmailId, draft);
     }
   }
 
@@ -769,7 +923,7 @@ export struct EmailDetailView {
       })
       .onPageEnd(() => {
         this.webInitialPageEnded = true;
-        this.ensureHtmlLoaded(this.emailData.bodyHtml);
+        this.ensureHtmlLoaded(this.primaryEmail.bodyHtml);
       })
       .onDisAppear(() => {
         this.webAttached = false;
@@ -849,7 +1003,7 @@ export struct EmailDetailView {
             .width(38)
             .height(38)
             .borderRadius(LinenRadii.chip)
-            .onClick(() => this.onForward(this.detailEmailId))
+            .onClick(() => this.onForward(item.id))
           }
           .width('100%')
           .alignItems(VerticalAlign.Center)
@@ -1296,7 +1450,235 @@ export struct EmailDetailView {
   }
 
   @Builder
-  detailBody(item: EmailItem) {
+  threadSummaryBar(thread: EmailThreadGroup) {
+    Row({ space: 8 }) {
+      Text(`共 ${thread.messageCount} 封往来`)
+        .fontSize(11.5)
+        .fontWeight(FontWeight.Medium)
+        .fontColor(LinenColors.primary)
+        .padding({ left: 8, right: 8, top: 3, bottom: 3 })
+        .borderRadius(LinenRadii.badge)
+        .backgroundColor(LinenColors.surfaceHigh)
+
+      Text('最新在上')
+        .fontSize(11.5)
+        .fontColor(LinenColors.onSurfaceVariant)
+        .layoutWeight(1)
+        .maxLines(1)
+        .textOverflow({ overflow: TextOverflow.Ellipsis })
+
+      Text(this.allThreadExpanded ? '仅保留最新' : '全部展开')
+        .fontSize(12)
+        .fontWeight(FontWeight.Medium)
+        .fontColor(LinenColors.primary)
+        .padding({ left: 10, right: 10, top: 5, bottom: 5 })
+        .borderRadius(LinenRadii.chip)
+        .backgroundColor(LinenColors.surfaceLow)
+        .onClick(() => this.toggleExpandAllThread())
+    }
+    .width('100%')
+    .alignItems(VerticalAlign.Center)
+    .padding({ top: 2, bottom: 2 })
+  }
+
+  @Builder
+  historicalMessageCard(msg: EmailItem) {
+    if (!this.isCardExpanded(msg.id)) {
+      Row({ space: 10 }) {
+        LinenAvatar({
+          avatarLabel: msg.initials,
+          avatarSize: 32,
+          paletteIndex: this.paletteIndexOf(msg)
+        })
+
+        Column({ space: 3 }) {
+          Row({ space: 6 }) {
+            Row({ space: 5 }) {
+              Text(msg.sender)
+                .fontSize(13.5)
+                .fontWeight(FontWeight.Medium)
+                .fontColor(LinenColors.onSurface)
+                .maxLines(1)
+                .textOverflow({ overflow: TextOverflow.Ellipsis })
+                .flexShrink(1)
+
+              if (this.isSentByMe(msg)) {
+                Text('我发出')
+                  .fontSize(10.5)
+                  .fontWeight(FontWeight.Medium)
+                  .fontColor(LinenColors.primary)
+                  .padding({ left: 5, right: 5, top: 1, bottom: 1 })
+                  .borderRadius(LinenRadii.badge)
+                  .backgroundColor(LinenColors.surfaceHigh)
+                  .maxLines(1)
+              }
+            }
+            .layoutWeight(1)
+            .alignItems(VerticalAlign.Center)
+
+            if (msg.starred) {
+              LinenIcon({ iconName: 'starFilled', iconSize: 13, iconColor: LinenColors.primary })
+            }
+            if (msg.allAttachments.length > 0) {
+              LinenIcon({ iconName: 'paperclip', iconSize: 13, iconColor: LinenColors.onSurfaceVariant })
+            }
+            Text(msg.timeLabel)
+              .fontSize(11)
+              .fontColor(LinenColors.onSurfaceVariant)
+              .maxLines(1)
+          }
+          .width('100%')
+          .alignItems(VerticalAlign.Center)
+
+          Text(this.getHistoricalPreview(msg))
+            .fontSize(12)
+            .fontColor(LinenColors.onSurfaceVariant)
+            .maxLines(1)
+            .textOverflow({ overflow: TextOverflow.Ellipsis })
+            .width('100%')
+        }
+        .layoutWeight(1)
+        .alignItems(HorizontalAlign.Start)
+      }
+      .width('100%')
+      .padding({ left: 12, right: 12, top: 10, bottom: 10 })
+      .borderRadius(LinenRadii.button)
+      .backgroundColor(LinenColors.surfaceLow)
+      .alignItems(VerticalAlign.Center)
+      .onClick(() => this.toggleCardExpand(msg))
+    } else {
+      Column({ space: 10 }) {
+        Row({ space: 8 }) {
+          Row({ space: 10 }) {
+            LinenAvatar({
+              avatarLabel: msg.initials,
+              avatarSize: 34,
+              paletteIndex: this.paletteIndexOf(msg)
+            })
+
+            Column({ space: 2 }) {
+              Row({ space: 5 }) {
+                Text(msg.sender)
+                  .fontSize(14)
+                  .fontWeight(FontWeight.Bold)
+                  .fontColor(LinenColors.onSurface)
+                  .maxLines(1)
+                  .textOverflow({ overflow: TextOverflow.Ellipsis })
+                  .flexShrink(1)
+
+                if (this.isSentByMe(msg)) {
+                  Text('我发出')
+                    .fontSize(10.5)
+                    .fontWeight(FontWeight.Medium)
+                    .fontColor(LinenColors.primary)
+                    .padding({ left: 5, right: 5, top: 1, bottom: 1 })
+                    .borderRadius(LinenRadii.badge)
+                    .backgroundColor(LinenColors.surfaceHigh)
+                    .maxLines(1)
+                }
+              }
+              .width('100%')
+              .alignItems(VerticalAlign.Center)
+
+              Text(msg.fullTime)
+                .fontSize(11)
+                .fontColor(LinenColors.onSurfaceVariant)
+                .maxLines(1)
+            }
+            .layoutWeight(1)
+            .alignItems(HorizontalAlign.Start)
+          }
+          .layoutWeight(1)
+          .alignItems(VerticalAlign.Center)
+          .onClick(() => this.toggleCardExpand(msg))
+
+          LinenIconButton({
+            buttonIcon: 'reply',
+            buttonSize: 30,
+            buttonIconSize: 16,
+            buttonColor: LinenColors.primary,
+            buttonBackground: LinenColors.surfaceLow,
+            onButtonTap: () => {
+              this.onReply(msg.id, '');
+            }
+          })
+
+          LinenIconButton({
+            buttonIcon: 'chevronUp',
+            buttonSize: 28,
+            buttonIconSize: 16,
+            buttonColor: LinenColors.onSurfaceVariant,
+            onButtonTap: () => this.toggleCardExpand(msg)
+          })
+        }
+        .width('100%')
+        .alignItems(VerticalAlign.Center)
+
+        Divider()
+          .strokeWidth(0.5)
+          .color(LinenColors.outlineVariant)
+          .opacity(0.5)
+
+        if (msg.allAttachments.length > 0) {
+          Column({ space: 6 }) {
+            ForEach(msg.allAttachments, (att: MailAttachment) => {
+              this.attachmentCard(att)
+            }, (att: MailAttachment, idx: number): string => `hist-att-${msg.id}-${att.id}-${att.name}-${idx}`)
+          }
+          .width('100%')
+        }
+
+        if (this.hydratingCardId === msg.id && msg.paragraphs.length === 0) {
+          Row({ space: 8 }) {
+            LoadingProgress()
+              .width(16)
+              .height(16)
+              .color(LinenColors.primary)
+            Text('正在加载正文…')
+              .fontSize(12.5)
+              .fontColor(LinenColors.onSurfaceVariant)
+          }
+          .width('100%')
+          .padding({ top: 6, bottom: 6 })
+          .alignItems(VerticalAlign.Center)
+        } else if (msg.paragraphs.length > 0) {
+          Column({ space: 10 }) {
+            ForEach(msg.paragraphs, (paragraph: string) => {
+              Text(paragraph)
+                .fontSize(14)
+                .lineHeight(23)
+                .fontColor(LinenColors.onSurface)
+                .width('100%')
+            }, (paragraph: string, idx: number): string => `hist-p-${msg.id}-${idx}-${paragraph.substring(0, 10)}`)
+
+            if (msg.signoff.length > 0) {
+              Text(msg.signoff)
+                .fontSize(13.5)
+                .lineHeight(22)
+                .fontColor(LinenColors.onSurfaceVariant)
+                .width('100%')
+            }
+          }
+          .width('100%')
+        } else {
+          Text(msg.preview.trim().length > 0 ? msg.preview : '（此历史邮件暂无纯文本正文）')
+            .fontSize(13.5)
+            .lineHeight(22)
+            .fontColor(LinenColors.onSurfaceVariant)
+            .width('100%')
+        }
+      }
+      .width('100%')
+      .padding(12)
+      .borderRadius(LinenRadii.card)
+      .backgroundColor(LinenColors.surfaceLowest)
+      .border({ width: 0.5, color: LinenColors.outlineVariant })
+      .alignItems(HorizontalAlign.Start)
+    }
+  }
+
+  @Builder
+  detailBody(item: EmailItem, thread: EmailThreadGroup | null) {
     Stack({ alignContent: Alignment.Bottom }) {
       Column() {
         this.headerBar(item)
@@ -1320,7 +1702,7 @@ export struct EmailDetailView {
                 }
               }
 
-              Text(item.subject)
+              Text(thread !== null && thread.messageCount >= 2 ? thread.subject : item.subject)
                 .fontSize(21)
                 .fontWeight(FontWeight.Bold)
                 .fontColor(LinenColors.onSurface)
@@ -1329,6 +1711,10 @@ export struct EmailDetailView {
             }
             .alignItems(HorizontalAlign.Start)
             .width('100%')
+
+            if (this.isMultiThreadView && thread !== null) {
+              this.threadSummaryBar(thread)
+            }
 
             this.senderRow(item)
 
@@ -1369,6 +1755,19 @@ export struct EmailDetailView {
 
             if (this.hasHtmlBody && !this.webRenderFailed) {
               this.htmlSandboxBlock()
+            } else if (this.hydratingBody && item.paragraphs.length === 0) {
+              Row({ space: 8 }) {
+                LoadingProgress()
+                  .width(18)
+                  .height(18)
+                  .color(LinenColors.primary)
+                Text('正在加载完整邮件正文与附件…')
+                  .fontSize(13)
+                  .fontColor(LinenColors.onSurfaceVariant)
+              }
+              .width('100%')
+              .padding({ top: 12, bottom: 12 })
+              .alignItems(VerticalAlign.Center)
             } else {
               Column({ space: 14 }) {
                 ForEach(item.paragraphs, (paragraph: string) => {
@@ -1386,6 +1785,25 @@ export struct EmailDetailView {
                     .fontColor(LinenColors.onSurfaceVariant)
                     .width('100%')
                 }
+              }
+              .width('100%')
+              .margin({ top: 4 })
+            }
+
+            if (this.isMultiThreadView && thread !== null && thread.orderedMessages.length > 1) {
+              Column({ space: 8 }) {
+                Row({ space: 6 }) {
+                  Text(`更早往来（${thread.orderedMessages.length - 1} 封）`)
+                    .fontSize(12)
+                    .fontWeight(FontWeight.Medium)
+                    .fontColor(LinenColors.onSurfaceVariant)
+                }
+                .width('100%')
+                .padding({ top: 10, bottom: 2 })
+
+                ForEach(thread.orderedMessages.slice(1), (histMsg: EmailItem) => {
+                  this.historicalMessageCard(histMsg)
+                }, (histMsg: EmailItem): string => histMsg.id)
               }
               .width('100%')
               .margin({ top: 4 })
@@ -1471,7 +1889,7 @@ export struct EmailDetailView {
         .justifyContent(FlexAlign.Center)
         .backgroundColor(LinenColors.background)
       } else {
-        this.detailBody(this.emailData)
+        this.detailBody(this.primaryEmail, this.activeThread)
       }
     }
     .hideTitleBar(true)

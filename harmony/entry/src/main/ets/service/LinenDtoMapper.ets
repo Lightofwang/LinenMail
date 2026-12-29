@@ -115,9 +115,19 @@ export function mapEmailFromDto(dto: EmailItemDto): EmailItem {
     primaryAttachment = mappedList[0];
   }
 
+  const remoteUid: number = dto.remoteUid ?? 0;
+  const isUnhydratedHeader: boolean =
+    dto.paragraphs.length === 0 &&
+    (dto.bodyHtml === undefined || dto.bodyHtml === null || dto.bodyHtml.trim().length === 0) &&
+    remoteUid > 0;
+  const mappedParagraphs: string[] = dto.paragraphs.length > 0
+    ? dto.paragraphs
+    : (!isUnhydratedHeader && dto.preview.trim().length > 0 ? [dto.preview] : []);
+
   return new EmailItem({
     id: dto.id,
     accountId: dto.accountId ?? '',
+    remoteUid: remoteUid,
     sender: dto.sender,
     emailAddress: dto.email,
     initials: dto.initials.length > 0 ? dto.initials : computeInitials(dto.sender, dto.email),
@@ -133,7 +143,7 @@ export function mapEmailFromDto(dto: EmailItemDto): EmailItem {
     tag: dto.tag,
     attachment: primaryAttachment,
     attachments: mappedList,
-    paragraphs: dto.paragraphs.length > 0 ? dto.paragraphs : [dto.preview],
+    paragraphs: mappedParagraphs,
     bodyHtml: dto.bodyHtml ?? '',
     signoff: dto.signoff,
     to: dto.recipient ?? '',

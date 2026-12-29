@@ -36,6 +36,7 @@ export class MailAttachment {
 export interface EmailSeed {
   id: string;
   accountId: string;
+  remoteUid?: number;
   sender: string;
   emailAddress: string;
   initials: string;
@@ -65,6 +66,7 @@ export interface EmailSeed {
 export class EmailItem {
   id: string = '';
   accountId: string = '';
+  remoteUid: number = 0;
   sender: string = '';
   emailAddress: string = '';
   initials: string = '';
@@ -92,6 +94,7 @@ export class EmailItem {
   constructor(seed: EmailSeed) {
     this.id = seed.id;
     this.accountId = seed.accountId;
+    this.remoteUid = seed.remoteUid ?? 0;
     this.sender = seed.sender;
     this.emailAddress = seed.emailAddress;
     this.initials = seed.initials;
