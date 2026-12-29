@@ -1018,9 +1018,9 @@ export const MainInboxView: React.FC<MainInboxViewProps> = ({
 
     if (threadChanged) {
       const initial: Record<string, boolean> = {};
-      const lastIdx = activeThread.messages.length - 1;
-      activeThread.messages.forEach((m, i) => {
-        initial[m.id] = i === lastIdx || m.unread;
+      const latestId = activeThread.latestMessage.id;
+      activeThread.messages.forEach((m) => {
+        initial[m.id] = m.id === latestId || m.unread;
       });
       setExpandedThreadMap(initial);
     } else if (countGrew) {
@@ -1031,6 +1031,13 @@ export const MainInboxView: React.FC<MainInboxViewProps> = ({
     lastExpandedThreadIdRef.current = activeThread.threadId;
     lastExpandedThreadCountRef.current = activeThread.messages.length;
   }, [isMultiMessageThreadView, activeThread]);
+
+  // Reset reading pane scroll position to top when switching emails or threads
+  useEffect(() => {
+    if (readerBodyRef.current) {
+      readerBodyRef.current.scrollTop = 0;
+    }
+  }, [activeMail?.id, activeThread?.threadId]);
 
   const allThreadMessagesExpanded = useMemo(() => {
     if (!activeThread || activeThread.messages.length < 2) return false;

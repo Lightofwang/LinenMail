@@ -110,9 +110,14 @@ export const ThreadConversationReader: React.FC<ThreadConversationReaderProps> =
   const activeThreadIdRef = useRef<string>(thread.threadId);
   const summaryReqSeqByIdRef = useRef<Record<string, number>>({});
   const [headerDetailsById, setHeaderDetailsById] = useState<Record<string, boolean>>({});
-  const latestCardRef = useRef<HTMLDivElement>(null);
+  const latestCardRef = useRef<HTMLElement>(null);
   const prevCountRef = useRef<number>(thread.messages.length);
   const prevThreadIdRef = useRef<string>(thread.threadId);
+
+  const orderedMessages = useMemo(
+    () => [...thread.messages].reverse(),
+    [thread.messages]
+  );
 
   // Reset per-card transient panels when switching threads & invalidate in-flight summary requests
   useEffect(() => {
@@ -122,13 +127,13 @@ export const ThreadConversationReader: React.FC<ThreadConversationReaderProps> =
     setSummariesById({});
   }, [thread.threadId]);
 
-  // Smoothly bring newly appended reply into view when user sends a quick reply in-thread
+  // Smoothly bring newly appended reply into view at top when user sends a quick reply in-thread
   useEffect(() => {
     if (
       prevThreadIdRef.current === thread.threadId &&
       thread.messages.length > prevCountRef.current
     ) {
-      latestCardRef.current?.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+      latestCardRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' });
     }
     prevThreadIdRef.current = thread.threadId;
     prevCountRef.current = thread.messages.length;
@@ -347,8 +352,9 @@ export const ThreadConversationReader: React.FC<ThreadConversationReaderProps> =
 
   return (
     <div className="flex flex-col gap-3" aria-label="会话往来时间线">
-      {thread.messages.map((msg, idx) => {
-        const isLatest = idx === thread.messages.length - 1;
+      {orderedMessages.map((msg, idx) => {
+        const isLatest = msg.id === thread.latestMessage.id;
+        const chronologicalIndex = thread.messages.length - idx;
         const isExpanded = Boolean(expandedMap[msg.id]);
         const sentBySelf = isEmailSentBySelf(msg, ownEmailsLower, sentFolderIds);
         const mailAttachments =
@@ -433,7 +439,7 @@ export const ThreadConversationReader: React.FC<ThreadConversationReaderProps> =
           <article
             key={msg.id}
             ref={isLatest ? latestCardRef : undefined}
-            aria-label={`第 ${idx + 1} 封往来邮件`}
+            aria-label={isLatest ? '最新往来邮件' : `第 ${chronologicalIndex} 封往来邮件`}
             className={`rounded-xl bg-light-surface-container-lowest border transition-colors ${
               isLatest
                 ? 'border-light-primary/25 shadow-[0_8px_28px_-10px_rgba(35,25,20,0.08)]'
