@@ -295,7 +295,6 @@ export const MainInboxView: React.FC<MainInboxViewProps> = ({
   loadAllProgress = null,
   remainingOlderCount = null,
   hasMoreOlder = false,
-  lastSyncText = '刚刚',
   syncNotice,
   onSyncNow,
   onSyncActiveFolder,
@@ -3036,53 +3035,29 @@ export const MainInboxView: React.FC<MainInboxViewProps> = ({
           </div>
         )}
 
-        {/* Keyboard Shortcut Legend (Desktop / Tablet only) */}
-        <div className="hidden md:flex shrink-0 items-center justify-between gap-2 px-1 pt-2 border-t border-light-outline-variant/25 text-light-on-surface-variant min-w-0">
-          {!isMobileNative && (
-            <div className="flex items-center gap-gutter-md font-label text-label-sm shrink-0">
-              <span className="inline-flex items-center gap-gutter-xs whitespace-nowrap">
-                <kbd className="font-mono text-mono-sm px-1.5 py-0.5 rounded-sm bg-light-surface-container-low text-light-on-surface-variant">
-                  J/K
-                </kbd>{' '}
-                切换
-              </span>
-              <span className="inline-flex items-center gap-gutter-xs whitespace-nowrap">
-                <kbd className="font-mono text-mono-sm px-1.5 py-0.5 rounded-sm bg-light-surface-container-low text-light-on-surface-variant">
-                  E
-                </kbd>{' '}
-                归档
-              </span>
-              <span className="inline-flex items-center gap-gutter-xs whitespace-nowrap">
-                <kbd className="font-mono text-mono-sm px-1.5 py-0.5 rounded-sm bg-light-surface-container-low text-light-on-surface-variant">
-                  R
-                </kbd>{' '}
-                回复
-              </span>
-            </div>
-          )}
-          <button
-            type="button"
-            onClick={() => onSyncNow?.()}
-            disabled={syncing}
-            title={syncNotice || `已同步 · ${lastSyncText}`}
-            className="ml-auto inline-flex items-center gap-1 font-label text-label-sm hover:text-light-on-surface transition-colors cursor-pointer min-w-0 max-w-[160px]"
-          >
-            <span
-              className={`material-symbols-outlined text-body-md shrink-0 ${syncing ? 'animate-spin' : ''}`}
-              aria-hidden="true"
-            >
-              sync
+        {/* Keyboard Shortcut Legend (Desktop / Tablet non-native only) */}
+        {!isMobileNative && (
+          <div className="hidden md:flex shrink-0 items-center gap-gutter-md px-1 pt-2 border-t border-light-outline-variant/25 font-label text-label-sm text-light-on-surface-variant min-w-0">
+            <span className="inline-flex items-center gap-gutter-xs whitespace-nowrap">
+              <kbd className="font-mono text-mono-sm px-1.5 py-0.5 rounded-sm bg-light-surface-container-low text-light-on-surface-variant">
+                J/K
+              </kbd>{' '}
+              切换
             </span>
-            <span className="truncate">
-              {syncing
-                ? '正在同步...'
-                : syncNotice &&
-                  (syncNotice.includes('失败') || syncNotice.includes('提醒') || syncNotice.includes('错误'))
-                ? '同步异常'
-                : `已同步 · ${lastSyncText}`}
+            <span className="inline-flex items-center gap-gutter-xs whitespace-nowrap">
+              <kbd className="font-mono text-mono-sm px-1.5 py-0.5 rounded-sm bg-light-surface-container-low text-light-on-surface-variant">
+                E
+              </kbd>{' '}
+              归档
             </span>
-          </button>
-        </div>
+            <span className="inline-flex items-center gap-gutter-xs whitespace-nowrap">
+              <kbd className="font-mono text-mono-sm px-1.5 py-0.5 rounded-sm bg-light-surface-container-low text-light-on-surface-variant">
+                R
+              </kbd>{' '}
+              回复
+            </span>
+          </div>
+        )}
       </section>
 
       {/* Right Column: Full-Height Editorial Reading Sheet */}

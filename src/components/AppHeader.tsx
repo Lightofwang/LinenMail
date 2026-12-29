@@ -14,6 +14,7 @@ interface AppHeaderProps {
   userEmail: string;
   syncing?: boolean;
   lastSyncText?: string;
+  syncNotice?: string | null;
   onSyncNow?: () => void;
   onSelectMailWorkspace: () => void;
   onNavigate: (route: AppRoute) => void;
@@ -31,6 +32,7 @@ export const AppHeader: React.FC<AppHeaderProps> = ({
   userEmail,
   syncing = false,
   lastSyncText = '刚刚',
+  syncNotice = null,
   onSyncNow,
   onSelectMailWorkspace,
   onNavigate,
@@ -68,6 +70,11 @@ export const AppHeader: React.FC<AppHeaderProps> = ({
   const isMailActive = activeRoute === 'inbox' || activeRoute === 'drafts';
   const showDesktopSearch =
     activeRoute !== 'compose' && activeRoute !== 'system-settings' && activeRoute !== 'account';
+  const hasSyncWarning = Boolean(
+    !syncing &&
+      syncNotice &&
+      (syncNotice.includes('失败') || syncNotice.includes('提醒') || syncNotice.includes('错误'))
+  );
 
   return (
     <header className="shrink-0 w-full bg-light-surface-container-lowest md:bg-transparent rounded-xl md:rounded-none px-3 md:px-0 py-2 md:py-1.5 shadow-[0_8px_28px_-6px_rgba(35,25,20,0.06)] md:shadow-none md:border-b md:border-light-outline-variant/35 z-30">
@@ -354,34 +361,43 @@ export const AppHeader: React.FC<AppHeaderProps> = ({
           <div className="flex-1" aria-hidden="true" />
         )}
 
-        {/* Zone 3: Quiet Sync Status + Sync Utility + Circular Account Avatar */}
+        {/* Zone 3: Single Unified Sync Entry + Circular Account Avatar */}
         <div className="flex items-center gap-2 shrink-0">
-          {onSyncNow && (
-            <div className="hidden xl:inline-flex items-center gap-1.5 pr-1 font-label text-label-sm text-light-on-surface-variant tabular-nums whitespace-nowrap select-none">
-              <span
-                className={`w-1.5 h-1.5 rounded-full shrink-0 ${
-                  syncing ? 'bg-light-primary animate-pulse' : 'bg-emerald-600/80'
-                }`}
-                aria-hidden="true"
-              />
-              <span>{syncing ? '正在同步…' : `已同步 · ${lastSyncText}`}</span>
-            </div>
-          )}
-
           {onSyncNow && (
             <button
               type="button"
               onClick={onSyncNow}
               disabled={syncing}
-              aria-label="立即同步全部邮箱"
-              title={syncing ? '正在同步邮箱...' : `立即同步邮箱（上次同步：${lastSyncText}）`}
-              className="inline-flex items-center justify-center w-8 h-8 rounded-lg text-light-on-surface-variant transition-colors duration-state-change ease-state-change hover:bg-light-surface-container-low hover:text-light-on-surface focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-light-primary cursor-pointer disabled:opacity-60"
+              aria-label={syncing ? '正在同步邮箱' : '立即同步全部邮箱'}
+              title={syncNotice || `立即同步邮箱（上次同步：${lastSyncText}）`}
+              className="inline-flex items-center gap-1.5 h-8 px-2.5 rounded-lg text-light-on-surface-variant hover:bg-light-surface-container-low hover:text-light-on-surface transition-colors duration-state-change focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-light-primary cursor-pointer disabled:opacity-65"
             >
               <span
-                className={`material-symbols-outlined text-[20px] ${syncing ? 'animate-spin text-light-primary' : ''}`}
+                className={`material-symbols-outlined text-[17px] shrink-0 ${
+                  syncing
+                    ? 'animate-spin text-light-primary'
+                    : hasSyncWarning
+                    ? 'text-light-error'
+                    : ''
+                }`}
                 aria-hidden="true"
               >
                 sync
+              </span>
+              <span
+                className={`hidden lg:inline font-label text-label-sm tabular-nums whitespace-nowrap ${
+                  syncing
+                    ? 'text-light-primary'
+                    : hasSyncWarning
+                    ? 'text-light-error'
+                    : ''
+                }`}
+              >
+                {syncing
+                  ? '正在同步…'
+                  : hasSyncWarning
+                  ? '同步异常'
+                  : `已同步 · ${lastSyncText}`}
               </span>
             </button>
           )}

@@ -2456,8 +2456,9 @@ export default function App() {
           userInitial={profile.initial}
           userName={profile.name}
           userEmail={activeScopeAccount?.email || defaultAccount?.email || profile.primaryEmail}
-          syncing={syncing}
+          syncing={syncing || syncingFolder}
           lastSyncText={lastSyncText}
+          syncNotice={syncNotice}
           onSyncNow={() => void handleSyncNow()}
           onSelectMailWorkspace={handleSelectMailWorkspace}
           onNavigate={handleNavigateRoute}
