@@ -377,10 +377,10 @@ export const MailFolderStrip: React.FC<MailFolderStripProps> = ({
 
   const renderVerticalFolderList = (isCompactRail: boolean, isMobileList: boolean) => {
     const rowPadding = isCompactRail
-      ? 'justify-center px-0 py-2'
+      ? 'w-10 h-9 px-0 justify-center'
       : isMobileList
-      ? 'justify-between px-3 py-2.5 min-h-[44px]'
-      : 'justify-between px-2.5 py-2';
+      ? 'w-full justify-between px-3 py-2.5 min-h-[44px]'
+      : 'w-full justify-between px-2.5 py-2';
 
     const activeRowClass = isMobileList
       ? 'bg-light-surface-container-lowest text-light-primary font-semibold shadow-[0_2px_10px_-2px_rgba(35,25,20,0.1)] ring-1 ring-light-primary/25'
@@ -393,7 +393,11 @@ export const MailFolderStrip: React.FC<MailFolderStripProps> = ({
       <nav
         ref={navRef}
         aria-label="邮箱文件夹列表"
-        className="flex-1 min-h-0 overflow-y-auto linen-scroll flex flex-col gap-0.5 pr-0.5"
+        className={
+          isCompactRail
+            ? 'w-full flex-1 min-h-0 overflow-y-auto linen-scroll-hidden flex flex-col items-center gap-1 pr-0'
+            : 'flex-1 min-h-0 overflow-y-auto linen-scroll flex flex-col gap-0.5 pr-0.5'
+        }
       >
         {visibleCoreFolders.map((folder) => {
           const selected = !isMobileList && tagFilter ? false : isCoreActive(folder.key);
@@ -412,7 +416,7 @@ export const MailFolderStrip: React.FC<MailFolderStripProps> = ({
               title={isCompactRail ? `${folder.label}${folder.count > 0 ? ` (${folder.count})` : ''}` : folder.label}
               onClick={() => handlePickCore(folder.key)}
               aria-current={selected ? 'page' : undefined}
-              className={`relative shrink-0 w-full flex items-center gap-2 rounded-lg font-label text-label-md transition-all duration-state-change focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-light-primary cursor-pointer ${rowPadding} ${
+              className={`relative shrink-0 flex items-center gap-2 rounded-lg font-label text-label-md transition-colors duration-state-change focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-light-primary cursor-pointer ${rowPadding} ${
                 selected ? activeRowClass : idleRowClass
               }`}
             >
@@ -462,7 +466,7 @@ export const MailFolderStrip: React.FC<MailFolderStripProps> = ({
         {customFolders.length > 0 && (
           <>
             {isCompactRail ? (
-              <div className="my-1.5 mx-2 h-px bg-light-outline-variant/35 shrink-0" aria-hidden="true" />
+              <div className="w-6 h-px my-1 bg-light-outline-variant/35 shrink-0" aria-hidden="true" />
             ) : (
               <div className="shrink-0 flex items-center justify-between gap-2 px-2.5 pt-3 pb-1 mt-1 border-t border-light-outline-variant/25">
                 <span className="font-label text-label-sm text-light-on-surface-variant/85">
@@ -494,7 +498,7 @@ export const MailFolderStrip: React.FC<MailFolderStripProps> = ({
                   title={tooltip}
                   onClick={() => handlePickCustom(folder)}
                   aria-current={selected ? 'page' : undefined}
-                  className={`relative shrink-0 w-full flex items-center gap-2 rounded-lg font-label text-label-md transition-all duration-state-change focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-light-primary cursor-pointer ${rowPadding} ${
+                  className={`relative shrink-0 flex items-center gap-2 rounded-lg font-label text-label-md transition-colors duration-state-change focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-light-primary cursor-pointer ${rowPadding} ${
                     selected ? activeRowClass : idleRowClass
                   }`}
                 >
@@ -562,7 +566,7 @@ export const MailFolderStrip: React.FC<MailFolderStripProps> = ({
             {isCompactRail ? (
               labels.length > 0 && (
                 <>
-                  <div className="my-1.5 mx-2 h-px bg-light-outline-variant/35 shrink-0" aria-hidden="true" />
+                  <div className="w-6 h-px my-1 bg-light-outline-variant/35 shrink-0" aria-hidden="true" />
                   {labels.slice(0, 6).map((lbl) => {
                     const selected = tagFilter === lbl.name;
                     return (
@@ -572,7 +576,7 @@ export const MailFolderStrip: React.FC<MailFolderStripProps> = ({
                         title={`标签：${lbl.name}${lbl.count > 0 ? ` (${lbl.count})` : ''}`}
                         onClick={() => onSelectTagFilter?.(selected ? null : lbl.name)}
                         aria-current={selected ? 'page' : undefined}
-                        className={`relative shrink-0 w-full flex items-center justify-center py-2 rounded-lg transition-colors cursor-pointer ${
+                        className={`relative shrink-0 w-10 h-9 px-0 flex items-center justify-center rounded-lg transition-colors cursor-pointer ${
                           selected ? activeRowClass : idleRowClass
                         }`}
                       >
@@ -875,8 +879,8 @@ export const MailFolderStrip: React.FC<MailFolderStripProps> = ({
   return (
     <aside
       aria-label="邮箱文件夹侧边栏"
-      className={`hidden md:flex shrink-0 flex-col gap-2.5 min-h-0 h-full bg-transparent pr-1 transition-[width] duration-200 ${
-        collapsed ? 'w-[52px]' : 'w-[196px] lg:w-[212px] xl:w-[220px]'
+      className={`hidden md:flex shrink-0 flex-col gap-2.5 min-h-0 h-full bg-transparent [contain:layout_style] ${
+        collapsed ? 'w-[52px] pr-0 items-center' : 'w-[196px] lg:w-[212px] xl:w-[220px] pr-1'
       }`}
     >
       {/* Top Primary Compose CTA (40px rounded-xl, zero pill) */}
@@ -899,7 +903,7 @@ export const MailFolderStrip: React.FC<MailFolderStripProps> = ({
 
       {/* Sidebar Header */}
       <div
-        className={`shrink-0 flex items-center ${
+        className={`shrink-0 w-full flex items-center ${
           collapsed ? 'justify-center' : 'justify-between px-1.5'
         }`}
       >
@@ -953,7 +957,9 @@ export const MailFolderStrip: React.FC<MailFolderStripProps> = ({
             onClick={toggleCollapsed}
             aria-label={collapsed ? '展开文件夹侧边栏' : '收起文件夹侧边栏'}
             title={collapsed ? '展开文件夹侧边栏' : '收起文件夹侧边栏'}
-            className="inline-flex items-center justify-center w-7 h-7 rounded-lg text-light-on-surface-variant hover:bg-light-surface-container-low hover:text-light-on-surface transition-colors duration-state-change focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-light-primary cursor-pointer"
+            className={`inline-flex items-center justify-center rounded-lg text-light-on-surface-variant hover:bg-light-surface-container-low hover:text-light-on-surface transition-colors duration-state-change focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-light-primary cursor-pointer ${
+              collapsed ? 'w-10 h-9' : 'w-7 h-7'
+            }`}
           >
             <span className="material-symbols-outlined text-title-md" aria-hidden="true">
               {collapsed ? 'left_panel_open' : 'left_panel_close'}

@@ -315,6 +315,18 @@ body,
   display: none;
 }
 
+.linen-scroll-hidden {
+  scrollbar-width: none;
+  -ms-overflow-style: none;
+  -webkit-overflow-scrolling: touch;
+}
+
+.linen-scroll-hidden::-webkit-scrollbar {
+  width: 0px;
+  height: 0px;
+  display: none;
+}
+
 .linen-search-hit {
   background-color: #FDE2B8;
   color: #231914;
