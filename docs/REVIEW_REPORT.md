@@ -1,35 +1,36 @@
 # LinenMail 架构与质量验收报告 (Review Report)
 
-- **验收批次**：列表批量多选操作、文件夹一键全部已读与自定义文件夹整体收起（Batch 1 — 复验）
-- **验收提交**：`f05b381` + 修复提交 `0ee1c92`（`feat(ui): add mark all read and batch select actions to inbox`）
+- **验收批次**：鸿蒙原生端齐平列表批量多选、文件夹一键全部已读与自定义文件夹整体收起（Batch 2）
+- **验收提交**：`fec53af`（`feat(harmony): add batch operations and folder sync for emails`）
 - **验收时间**：2026-12-29
-- **最终结论**：**[PASS]**（4 项跨端编译、Rust 24+9 单测与 OHOS `arm64-v8a` N-API 交叉编译 100% 全绿通过）
+- **最终结论**：**[PASS]**（纯 `harmony/` 8 文件精准落地，鸿蒙 Release 33/33 全绿 0 Error / 0 Warning，三端 100% 能力齐平）
 
 ---
 
-## 一、编译与自动化测试门禁结果
+## 一、编译与自动化校验门禁
 
 | 校验项 | 执行命令 | 结果 | 详情 |
 | :--- | :--- | :--- | :--- |
-| **统一 Rust 核心单测** | `cargo test --manifest-path crates/linenmail-core/Cargo.toml` | **PASS** | `24 passed; 0 failed`（含新增 2 组批量与文件夹全已读单测；0 新增警告） |
-| **Tauri 桌面壳单测** | `cargo test --manifest-path src-tauri/Cargo.toml --lib` | **PASS** | `9 passed; 0 failed`（零回归） |
-| **主仓前端类型检查 & 构建** | `fnm exec --using=22 cmd /c "npx tsc --noEmit && npm run build"` | **PASS** | 0 错误，Vite 439ms 成功打包 |
-| **鸿蒙 N-API 交叉编译** | `ohrs build -a arm64 --release` | **PASS** | Release 编译与 `index.d.ts` 生成零错误（`OHRS_EXIT=0`） |
+| **鸿蒙原生 Release 构建** | `hvigorw clean --no-daemon && hvigorw assembleHap --mode module -p product=default -p buildMode=release --no-daemon` | **PASS** | `33 tasks` 全部 `BUILD SUCCESSFUL`，**0 ArkTS Error / 0 ArkTS Warning** |
+| **架构范围与零越界检查** | `git show --stat fec53af` | **PASS** | 严格仅改 `harmony/` 内 8 个文件，零 Rust / SQLite / 主仓 `src/` 触碰 |
 
 ---
 
-## 二、复验闭环核对
+## 二、架构师与 QA 双视角审查结论
 
-1. **`[严重/编译阻断]` 已彻底修复**：`crates/linenmail-core/src/db.rs:9` 已为 `AccountSecretRecord` 补齐 `#[derive(Clone)]`，`linenmail-core` / `src-tauri` / `linenmail-ohos` 三目标全线编译通过，零新增 `.unwrap()` / `.expect()`。
-2. **`[逻辑/体验级]` 桌面筛选栏防挤压已优化**：`src/views/MainInboxView.tsx` 已将桌面端 `done_all`（全部标为已读）与 `checklist`（批量选择）按钮移至上方列表标题行右侧（`w-7 h-7 rounded-lg`，与移动端顶栏位置一致），下方 4 段筛选器与「会话串」按钮空间舒展。
-3. **Batch 1 全链路验收通过**：
-   - 统一 Rust 批量引擎（`mark_folder_all_read` + `batch_operate_emails`）单事务落盘 + 单会话 200-UID 分片回写 IMAP，杜绝千封建连雪崩；
-   - Tauri 与 OHOS 双壳均已注册暴露新命令（最新 `liblinenmail_ohos.so` 已同步更新至鸿蒙工程）；
-   - 主仓 PC 桌面端与 Android 移动端完整支持批量多选（hover 勾选 / `Shift` 连选 / `Esc` 退出 / 移动端长按 + 返回键退出 / 会话串全组打包）、文件夹一键全部已读（含二次确认）及自定义文件夹整体折叠（含持久化记忆、折叠未读汇总徽章与收起态窄列折叠支持）。
+1. **N-API 类型与 Store 桥接完备（`index.d.ts` / `LinenNativeBridge.ets` / `LinenStore.ets`）**：
+   - `harmony/entry/src/main/cpp/types/liblinenmail_ohos/index.d.ts` 与 Batch 1 编译的 `liblinenmail_ohos.so` 严格签名一致；
+   - `LinenStore.ets` 完整实现 `customFoldersCollapsed`、`markFolderAllReadNative` 与 `batchOperateEmailsNative`（先乐观更新本地列表，再调用原生引擎批量同步云端并 `reloadWorkspace()` 校准，失败自动回滚不脏状态）。
+2. **鸿蒙端三大高频能力完整齐平（`InboxView.ets` / `Index.ets` / `LinenIcon.ets`）**：
+   - **自定义云端文件夹整体收起/展开**：`workspaceSheetContent` 标题行点击可整体折叠/展开，折叠态以青碧柔底 `#E4F4F1` / `#005A52` 汇总展示未读总数与文件夹计数；展开时各自定义文件夹亦优先高亮青碧未读数。
+   - **文件夹一键全部已读**：`effectiveFolderUnread` 取本地与云端未读最大值，非草稿箱有未读时顶栏展示 `doneAll`（新增 `ic_done_all.svg`），点击弹出 `confirmMarkAllRead` 二次确认抽屉后本地+云端一秒清零。
+   - **列表批量多选 + 底部悬浮批量操作岛**：支持顶栏 `checklist`（新增 `ic_checklist.svg`）或列表项 480ms 长按进多选；使用 ArkUI V2 `selectedRowKeys: string[]` 不可变重赋保障 100% 响应重绘；会话串模式自动展开组内全部邮件 ID；通过 `syncDockVisibility()` 统筹隐藏主 Dock / 写信 FAB / 回顶部按钮，底部浮现暖白磨砂 6 项操作岛（已读 / 未读 / 移动 / 标签 / 归档 / 删除，配齐 `batchMove` / `batchTag` / `confirmBatchDelete` 底部抽屉）。
+3. **手势与状态清理无隐患**：
+   - `Index.ets` 接入 `inboxBackHandler`，系统侧滑返回按「关抽屉 → 退多选 → 关搜索」优先级精准拦截；切换文件夹/账户/筛选、开搜索与 `aboutToDisappear` 均彻底复位选中态并恢复主底栏可见。
 
 ---
 
-## 三、下一步建议
+## 三、三端齐平里程碑达成
 
-- Batch 1（PC 桌面端 + Android 移动端 + Rust 统一底座）已完整就绪；
-- 如需继续推进 **Batch 2（鸿蒙原生端 `harmony/` 齐平批量多选、文件夹一键全部已读与自定义文件夹整体折叠）**，可直接告知架构师落盘 Batch 2 规格书，或先直接打包发布 `v1.2.0` Release。
+- **Windows 桌面端 + Android 移动端 + 鸿蒙 NEXT 原生端**现已全部齐平：会话串倒序（最新在上）、极速信头批量历史加载 & 一键加载全部、列表批量多选、文件夹一键全部已读及自定义文件夹整体折叠；
+- 最新 `liblinenmail_ohos.so` 已于 Batch 1 验收时同步落盘，鸿蒙端无需重编 `.so`，可直接在 DevEco Studio 推真机体验；如需发版，可直接打 **`v1.2.0`** 标签触发 Windows + Android Release 流水线。
