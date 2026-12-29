@@ -3873,3 +3873,58 @@ LinenMail/                                # 唯一 Git 仓库
 
 ### 5. 给施工 AI 的可直接复制指令
 > 请严格参照本规格书第 1–4 节及仓库根目录 `GEMINI.md` 施工，完整 Prompt 见本次架构师对话输出《AI Studio 施工专用 Prompt》。
+
+---
+
+## 功能规格书：桌面端同步状态入口唯一化收口 (Deduplicate Desktop Sync Status Spec)
+
+> **制定日期**：2026-12-29
+> **架构基线**：`44386d9`
+> **涉及平台**：主仓前端（`src/`，仅 3 个文件：`src/views/MainInboxView.tsx`、`src/components/AppHeader.tsx`、`src/App.tsx`；零 Rust / SQLite / 鸿蒙变更）
+
+---
+
+### 1. 现状问题与根因
+
+- 桌面端三栏界面中同时存在 **2 处重复的「正在同步…」状态与触发按钮**：
+  1. **右上角一体式顶栏**（`src/components/AppHeader.tsx:359-388`）：全局同步状态提示 + 旋转同步图标；
+  2. **左下角邮件列表底栏**（`src/views/MainInboxView.tsx:3063-3084`）：D1 重构前遗留在快捷键提示栏（`J/K 切换  E 归档  R 回复`）右侧的旧同步按钮。
+- 此外，`AppHeader.tsx` 同步区目前将「状态文字」与「同步按钮」拆成两个相邻元素，且未接收 `syncingFolder` 与 `syncNotice` 异常提示。
+
+---
+
+### 2. 精准改造方案（仅 3 个文件）
+
+1. **移除邮件列表底栏的重复同步按钮（`src/views/MainInboxView.tsx:3039-3085`）**：
+   - 删除快捷键提示栏右侧的 `<button onClick={() => onSyncNow?.()}>` 同步按钮（第 3063–3084 行）；
+   - 底栏在非移动端原生环境（`!isMobileNative`）下回归纯粹轻盈的键盘快捷键提示条（`J/K 切换 · E 归档 · R 回复`）；若 `isMobileNative` 为真则不渲染空底栏容器（避免留白横线）；
+   - 保留列表顶部的异常提示横幅（`syncNotice` 报错时的重试条）与移动端顶部同步按钮不变。
+2. **收口右上角顶栏为桌面端唯一同步入口（`src/components/AppHeader.tsx`）**：
+   - `AppHeaderProps` 新增可选属性 `syncNotice?: string | null;`；
+   - 将原本拆分的「静态状态 div + 独立 sync 图标按钮」（第 359–388 行）合二为一，收口为**一颗干净的一体式轻按钮**（`inline-flex items-center gap-1.5 h-8 px-2.5 rounded-lg text-light-on-surface-variant hover:bg-light-surface-container-low hover:text-light-on-surface transition-colors duration-state-change cursor-pointer disabled:opacity-65`）：
+     - 图标：`sync`（`text-[17px]`，同步中 `animate-spin text-light-primary`；异常时 `text-light-error`）；
+     - 文案（`hidden lg:inline font-label text-label-sm tabular-nums whitespace-nowrap`）：
+       - `syncing` → `正在同步…`（文字 `text-light-primary`）
+       - `hasSyncWarning`（`syncNotice` 含「失败 / 提醒 / 错误」）→ `同步异常`（文字 `text-light-error`）
+       - 其余 → `已同步 · ${lastSyncText}`；
+     - `title` 保留完整 `syncNotice || \`立即同步邮箱（上次同步：${lastSyncText}）\``，避免小圆点与旋转图标双元素挤在一起，观感更利落清爽。
+3. **联动自定义文件夹同步与异常状态（`src/App.tsx:2451-2466`）**：
+   - 传给 `<AppHeader>` 的 props 同步升级为：`syncing={syncing || syncingFolder}`、`syncNotice={syncNotice}`，使自定义文件夹同步和同步异常均通过右上角唯一入口精准反馈。
+
+---
+
+### 3. QA 排雷与验收清单
+1. **桌面端全屏仅有 1 处同步入口**：点击顶栏同步按钮或自动后台同步时，仅右上角顶栏一处展示「正在同步…」，左下角快捷键栏不再出现重复同步提示。
+2. **中等宽度无裁切**：在 `md` / `lg` / `xl` 桌面窗口宽度下，顶栏搜索框、一体式同步按钮与头像间距舒展，零文字重叠或图标裁切。
+3. **移动端零回归**：`< md` 移动端收件箱顶部同步按钮与状态反馈保持原样。
+4. **全绿构建**：`fnm exec --using=22 cmd /c "npx tsc --noEmit && npm run build"` 退出码 `0`。
+
+---
+
+### 4. 改动文件范围
+- `src/views/MainInboxView.tsx`（移除列表底栏重复同步按钮）
+- `src/components/AppHeader.tsx`（合并状态文字与同步图标为唯一一体式轻按钮，支持同步异常反馈）
+- `src/App.tsx`（透传 `syncing={syncing || syncingFolder}` 与 `syncNotice={syncNotice}` 至 `AppHeader`）
+
+### 5. 给施工 AI 的可直接复制指令
+> 请严格参照本规格书第 1–4 节及仓库根目录 `GEMINI.md` 施工，完整 Prompt 见本次架构师对话输出《AI Studio 施工专用 Prompt》。
