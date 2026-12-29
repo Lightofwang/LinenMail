@@ -3801,3 +3801,75 @@ LinenMail/                                # 唯一 Git 仓库
 
 ### 5. 给施工 AI 的可直接复制指令
 > 请严格参照本规格书第 1–4 节及仓库根目录 `GEMINI.md` 施工，完整 Prompt 见本次架构师对话输出《AI Studio 施工专用 Prompt》。
+
+---
+
+## 功能规格书：桌面文件夹侧栏零卡顿瞬切与收起态全列严格中轴对齐 (Sidebar Collapse Performance & Compact Rail Alignment Spec)
+
+> **制定日期**：2026-12-29
+> **架构基线**：`95052ce`
+> **涉及平台**：主仓前端（`src/`，仅 2 个文件：`src/index.css` + `src/components/MailFolderStrip.tsx`；零 Rust / SQLite / 鸿蒙变更）
+
+---
+
+### 1. 真机截图实证痛点与根因
+
+1. **收起/展开动画极度卡顿掉帧**：
+   - 源码实证：`src/components/MailFolderStrip.tsx:890` 对三栏 Flex 左侧 `<aside>` 使用了 **`transition-[width] duration-200`**，且侧栏子项按钮（第 413、505 行）使用了 `transition-all`。
+   - **根因**：点击收起/展开时，`transition-[width]` 在 200ms 内逐帧（~12–16 帧）触发整棵三栏 DOM 树的 **全页 Layout / Reflow**——右侧包含上百条邮件列表与复杂富文本 HTML/表格/图片的阅读区被迫每帧重算排版，同时侧栏内部文字/搜索框瞬间挂载卸载，造成肉眼可见的严重卡顿和挤压闪烁。
+2. **收起态图标明显歪斜不对齐**：
+   - 源码实证：`MailFolderStrip.tsx:396` 文件夹列表容器 `<nav className="... overflow-y-auto linen-scroll ... pr-0.5">` 在自定义文件夹较多时会渲染 **6px 宽的垂直滚动条**，叠加 `pr-0.5`（2px）共从右侧挤占 **8px**；
+   - 而 `<nav>` 上方的「写新邮件」（`w-10 h-10 mx-auto`）和「展开侧栏」按钮（`w-7 h-7`，位于 `justify-center` div 内）不受滚动条挤压，导致上方 2 颗按钮中心线位于 `24px`，下方整排文件夹图标中心线被挤偏到 `20px`，整整错位 **4px**！同时窄图标列旁紧贴一根灰竖滚动条，视觉逼仄。
+
+---
+
+### 2. 精准改造方案（仅 2 个文件）
+
+#### 一、新增隐形纵向滚动工具类（`src/index.css`）
+- 紧邻 `.linen-scroll-x`（约第 316 行）新增 `.linen-scroll-hidden`：
+  ```css
+  .linen-scroll-hidden {
+    scrollbar-width: none;
+    -ms-overflow-style: none;
+    -webkit-overflow-scrolling: touch;
+  }
+
+  .linen-scroll-hidden::-webkit-scrollbar {
+    width: 0px;
+    height: 0px;
+    display: none;
+  }
+  ```
+  收起态隐藏占位滚动条，同时 100% 保留鼠标滚轮与触控板流畅滚动能力。
+
+#### 二、根治侧栏卡顿 + 收起态全列严格同轴对齐（`src/components/MailFolderStrip.tsx`）
+1. **彻底消除宽度重排卡顿（零连续 Reflow）**：
+   - 移除 `<aside>`（第 890 行）上的 **`transition-[width] duration-200`**，改为即时零卡顿切换（布局仅发生 1 次 Reflow 而非连续 15 帧重排！），并添加 `[contain:layout_style]` 隔离侧栏渲染层，避免侧栏内悬停/滚动触发右侧阅读区重排；
+   - 将侧栏所有文件夹行按钮（第 413、505 行）上的 `transition-all` 全部收敛为 **`transition-colors`**（绝不动画几何属性）。
+2. **收起态全列 100% 严格中轴对齐（0px 偏移）**：
+   - 收起态 `<aside>` 使用 **`w-[52px] pr-0 items-center`**（展开态保留 `w-[196px] lg:w-[212px] xl:w-[220px] pr-1`）；
+   - `<nav>` 容器（第 396 行）：
+     - 收起态（`isCompactRail === true`）：使用 **`w-full flex-1 min-h-0 overflow-y-auto linen-scroll-hidden flex flex-col items-center gap-1 pr-0`**（零滚动条占位、零右侧偏移！）；
+     - 展开态（`isCompactRail === false`）：保留 `flex-1 min-h-0 overflow-y-auto linen-scroll flex flex-col gap-0.5 pr-0.5`。
+   - **收起态从上到下全列统一 `w-10`（40px）宽度与中轴线**：
+     1. 顶部「写新邮件」按钮：保持 `w-10 h-10 rounded-xl`；
+     2. 「展开侧栏」按钮容器：外层 `w-full flex items-center justify-center`，按钮在收起态由 `w-7 h-7` 升级为 **`w-10 h-9 rounded-lg`**（与上下 40px 图标完全等宽同轴，点击热区也更舒适；展开态保持 `w-7 h-7` 不变）；
+     3. 收起态核心文件夹、自定义文件夹与个人标签按钮：统一为 **`w-10 h-9 px-0 justify-center rounded-lg`**（`rowPadding` 在 `isCompactRail` 下改用 `w-10 h-9 px-0 justify-center` 替代原先 `w-full px-0 py-2`），未读状态小圆点继续锚定在按钮右上角 `top-1.5 right-1.5`；
+     4. 收起态分割线（自定义文件夹/个人标签上方）：统一为 `w-6 h-px my-1 bg-light-outline-variant/35 shrink-0` 严格居中。
+
+---
+
+### 3. QA 排雷与验收清单
+1. **动画零卡顿验证**：在打开复杂 HTML 邮件 + 上百封邮件列表的三栏视图下，连续快速点击收起/展开侧栏按钮，切换干脆利落、无掉帧卡顿、无文字挤压闪烁。
+2. **全列垂直对齐验证**：在拥有 10+ 自定义文件夹的收起态下，从上到下「写新邮件 → 展开侧栏 → 收件箱/已发送/草稿箱/归档/回收站/垃圾邮件 → 自定义文件夹 → 个人标签圆点」的水平中心线偏差 **0px**，且滚轮仍可顺畅滚动查看全部自定义文件夹。
+3. **展开态与移动端零回归**：展开态保留 `.linen-scroll` 细滚动条与原有布局；`layout="mobile-inline"` 手机抽屉行为 100% 保持原样。
+4. **全绿构建**：`fnm exec --using=22 cmd /c "npx tsc --noEmit && npm run build"` 退出码 `0`。
+
+---
+
+### 4. 改动文件范围
+- `src/index.css`（新增 `.linen-scroll-hidden` 隐形纵向滚动类）
+- `src/components/MailFolderStrip.tsx`（移除 `<aside>` 宽度动画并隔离布局层、收敛 `transition-all` → `transition-colors`、收起态隐藏占位滚动条并统一全列 `w-10` 垂直中轴对齐）
+
+### 5. 给施工 AI 的可直接复制指令
+> 请严格参照本规格书第 1–4 节及仓库根目录 `GEMINI.md` 施工，完整 Prompt 见本次架构师对话输出《AI Studio 施工专用 Prompt》。
