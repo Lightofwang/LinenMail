@@ -8,6 +8,7 @@
 - [x] **AI 助手与桌面体验**：多模型接口润色/翻译/摘要、系统托盘常驻、定时发信调度、夜间免打扰通知
 
 ## 待补齐架构加固与演进池 (Backlog)
+- [ ] **P0 - 历史邮件分页跳年断层根治（按真实 `INTERNALDATE` 时间倒序分页 + 废除 `MIN(remote_uid)` 锚点截断）**：彻底修复“今年 5 月下一封直接跳到 2020 年、中间年份缺失”的 3 重根因——废除 `select_older_uids_batch` 中 `u < MIN(remote_uid)` 过滤导致的早期小 UID 锚点中毒跳过中间数年邮件；引入压缩序列段 `UID FETCH (UID INTERNALDATE)` 与进程级 TTL 缓存，使初次同步（30 封）与「加载更早邮件」均严格按真实服务器接收时间 `(internal_date DESC, uid DESC)` 从新到旧无缝推进（免疫腾讯企业邮/迁移邮箱非单调 UID 与移回老邮件大 UID），且初次同步游标取服务器最大 UID 防止旧邮件误触发新来信通知；全量正文拉取补齐 `INTERNALDATE` 与合法日期区间兜底
 - [ ] **P0 - 安全边界加固**：确认 `aiClient.ts` 的 API 请求走 Rust 后端转发，确保解密后的 API Key 彻底不出 Rust 内存
 - [ ] **P0 - Android / 鸿蒙卓易通端加密备份文件选择与导出修复**：移除移动端 `<input type="file">` 对自定义扩展名 `.linenbackup` 的 `accept` 过滤（解决 Tauri/wry `MimeTypeMap` 丢弃未知后缀导致文件置灰不可选），在 `MainActivity.kt` 新增原生 Android SAF（`ACTION_OPEN_DOCUMENT` / `ACTION_CREATE_DOCUMENT` + `ACTION_SEND`）JS Bridge `LinenAndroidBackup` 彻底兼容鸿蒙卓易通与各类安卓 ROM，并加固 `isMobileUserAgent` 鸿蒙 UA 识别防止误走桌面空命令
 - [x] **P1 - Monorepo 合并与统一 Rust 后端（`crates/linenmail-core` + `crates/linenmail-ohos` + `harmony/`）**：保住根目录 React + Tauri 结构零破坏，将鸿蒙原生 ArkUI 工程脱敏迁入 `harmony/`，抽离零 Tauri 依赖的纯 Rust 共享引擎 `crates/linenmail-core`，通过独立入口 `path` 依赖保持既有 Win/macOS/Android CI 路径不变，鸿蒙端经 `napi-ohos`（`ohrs`）编译 `liblinenmail_ohos.so` 对接原生前端
@@ -4355,6 +4356,107 @@ LinenMail/                                # 唯一 Git 仓库
 - `crates/linenmail-ohos/src/lib.rs` + `harmony/entry/src/main/cpp/types/liblinenmail_ohos/index.d.ts`（同步暴露 2 个新 N-API 命令）
 - `src/utils/folderMatching.ts` + `harmony/entry/src/main/ets/view/InboxView.ets`（双端前端空壳虚拟容器兜底过滤）
 - `src/services/mailService.ts` + `src/App.tsx` + `src/views/MainInboxView.tsx` + `src/components/MailFolderStrip.tsx`（桌面侧栏右键菜单、重命名弹窗、删除确认弹窗与任意文件夹快捷同步/全已读）
+
+### 5. 给施工 AI 的可直接复制指令
+> 请严格参照本规格书第 1–4 节及仓库根目录 `GEMINI.md` 施工，完整 Prompt 见本次架构师对话输出《AI Studio 施工专用 Prompt》。
+
+
+---
+
+## 功能规格书：历史邮件分页跳年断层根治（按真实 `INTERNALDATE` 倒序分页 + 废除 `MIN(remote_uid)` 锚点截断）(Chronological History Pagination Spec)
+
+> **制定日期**：2026-12-30
+> **架构基线**：`c235d3e`
+> **涉及平台**：纯统一 Rust 核心层 `crates/linenmail-core`（一次修复同时惠及 Windows / macOS / Android / 鸿蒙 NEXT；零 SQLite 表结构变更、零前端/IPC 契约改动、老库已有断层点「加载更早邮件」自动无损自愈）
+
+---
+
+### 1. 真机反馈与 3 重根因实证
+
+真机实测发现：在收件箱滚动并点击「加载更早邮件」时，**今年 05 月 01 日**的邮件紧接着下一封直接跳到了 **2020/08/18**（早期初始邮件），中间 2020 年底至今年 4 月的大片邮件未按顺序出现。
+前端列表与 SQLite 查询均严格按 `timestamp_ms DESC` 排序，问题 **100% 源自 Rust 协议层拉取与选批逻辑的 3 重叠加根因**：
+
+1. **根因一（代码级锚点中毒）：`select_older_uids_batch` 使用 `u < MIN(remote_uid)` 截断缺失集合，跳过中间全部年份**
+   - `crates/linenmail-core/src/db.rs:1194` 的 `get_oldest_remote_uid` 取 `SELECT MIN(remote_uid) ...`（且未排除 `deleted = 1` / `archived = 1` 残留行）；
+   - `crates/linenmail-core/src/mail_protocol.rs:996-1003` 在 `older_pool = missing.filter(|&u| u < min_u)` 非空时**强制抛弃 `u > min_u` 的全部缺失邮件**；
+   - 一旦本地夹杂任意 1 封早期小 UID 邮件（例如 2020 年的 `UID = 20`），`min_u` 瞬间塌缩至 `20`，此后点「加载更早邮件」会优先拉取 `1..19`（2020 年），把 `21..4970`（整整 5 年的中间邮件）整段跳过！
+2. **根因二（协议级盲区）：盲目假设 IMAP `UID` 大小严格等于邮件时间先后**
+   - `sync_account_blocking`（初次 30 封）、`sync_imap_folder_blocking`（初次 30 封）与 `load_older_emails_blocking`（每次 100 封）均直接对 `UID SEARCH ALL` 结果按整数 `UID` 排序后 `split_off` 尾部；
+   - 在腾讯企业邮（Exmail）、QQ 邮箱、网易企业邮及跨系统迁移邮箱中，老邮件被移动/恢复/重索引/导入后往往分配到**极大或非单调的 UID**（例如 2020/08/18 邮件被移回收件箱获得接近今年的超大 UID），按纯 `UID` 截断会直接将 2020 年老邮件抓进初次 30 封或首轮历史批次，造成严重跳年断层。
+3. **根因三（日期兜底漏洞）：全量拉取 `fetch_and_store_uids` 未请求 `INTERNALDATE` 且无异常 `Date` 头防御**
+   - `fetch_and_store_uids` 未在 `uid_fetch` 中拉取 `INTERNALDATE`，一旦旧系统邮件缺失或格式错误 `Date` 头，`parsed.date()` 返回 `None` 直接落到 `Local::now()`，导致 2020 年邮件错乱置顶；同时异常伪造/错写年份的 `Date` 头（`< 1990` 或 `> now + 7 天`）也应回退至服务器权威接收时间 `INTERNALDATE`。
+
+---
+
+### 2. 架构级根治方案（`crates/linenmail-core/src/mail_protocol.rs`）
+
+#### 模块一：RFC 3501 Sequence Set 压缩器与轻量 `(UID INTERNALDATE)` 时间索引缓存
+1. **新增纯函数 `compress_uid_sequence_set(sorted_uids: &[u32]) -> String`**：
+   - 将升序去重后的 UID 切片压缩为标准 IMAP 范围串（如 `[1, 2, 3, 5, 7, 8, 9]` → `"1:3,5,7:9"`），杜绝数千个 UID 拼接触发服务器 `BAD Command line too long`；
+   - 提供安全分片迭代器/函数 `chunk_uid_sequence_sets(sorted_uids: &[u32], max_uids_per_chunk: usize, max_str_len: usize) -> Vec<String>`（建议 `max_uids_per_chunk = 500`, `max_str_len = 3500`），保证兼容所有国产与海外 IMAP 服务器。
+2. **新增进程级内存 TTL 缓存（零重复扫描）**：
+   - 使用 `OnceLock<Mutex<HashMap<(String, String), CachedUidDates>>>`（key 为 `(account_id, folder_key)`，记录 `updated_at: Instant` 与 `dates: HashMap<u32, i64>`，TTL = 15 分钟）；
+   - 连续点击多次「加载更早邮件」或「一键加载全部」时，仅首次向服务器查询缺失 UID 的 `(UID INTERNALDATE)`（每封仅 ~50 字节，1000 封约 50 KB / ~150ms），后续批次全部直接命中缓存，0 额外网络开销。
+3. **新增轻量拉取函数 `fetch_uid_internal_dates_in_session<T>(session, account_id, folder_key, target_uids, limit) -> HashMap<u32, i64>`**：
+   - 先从缓存读取未过期的已知 `uid -> internal_date_ms`，仅筛出 `uncached` 集合；
+   - **中小邮箱（`uncached.len() <= 8000`，覆盖 95%+ 场景）**：按 `chunk_uid_sequence_sets` 分片执行 `session.uid_fetch(&seq_set, "(UID INTERNALDATE)")`，将全部 `internal_date` 写入缓存并返回完整映射；
+   - **万级超大邮箱（`uncached.len() > 8000`）**：
+     1. 先从 `uncached` 均匀抽样 24 个 UID（含首 6 + 中 12 + 尾 6）发起 1 次轻量 `UID FETCH (UID INTERNALDATE)`；
+     2. 校验抽样序列是否满足时间随 UID 基本单调递增（例如 `>= 90%` 相邻样本满足 `date[i] <= date[i+1] + 86_400_000`）：
+        - **单调正常大邮箱**：仅查询 `uncached` 末尾最多 `max(limit * 5, 1000)` 个最大 UID 的 `INTERNALDATE` 写入缓存（既纠偏近期移回老邮件大 UID，又无需首次拉数万条）；
+        - **非单调/乱序/迁移大邮箱**：分片拉取最多 `20_000` 个 UID 的 `INTERNALDATE` 建立完整时间索引缓存；
+   - **异常降级**：若某服务器对 `(UID INTERNALDATE)` 报错或返回空，绝不中断主流程，记录 `eprintln!` 日志并返回已获取部分或空 Map，下游自动优雅退化为 `uid DESC`。
+
+#### 模块二：彻底重构纯函数 `select_older_uids_by_time`（废除 `u < MIN(remote_uid)` 截断！）
+1. **新增核心选批纯函数**：
+   ```rust
+   pub fn select_older_uids_by_time(
+       server_uids: &[u32],
+       existing_uids: &std::collections::HashSet<u32>,
+       uid_dates_ms: Option<&std::collections::HashMap<u32, i64>>,
+       limit: usize,
+   ) -> (Vec<u32>, usize)
+   ```
+   - 计算全量未同步差集 `missing`（过滤 `u > 0 && !existing_uids.contains(&u)` 并去重）；
+   - **彻底废除 `oldest_local_uid` / `u < min_u` 过滤逻辑**！
+   - 排序策略：
+     - 当 `uid_dates_ms` 为 `Some(map)` 且至少部分缺失 UID 有有效时间时：按 `(map.get(&u).copied().unwrap_or(i64::MIN) DESC, u DESC)` 降序排序（确保有真实服务器时间的最新历史邮件永远优先于未知时间邮件），截取前 `limit` 个；
+     - 当 `uid_dates_ms` 为 `None` 或全空时：按 `u DESC` 降序排序，截取前 `limit` 个；
+   - 返回 `(batch, total_missing.saturating_sub(batch.len()))`。
+2. **兼容更新 `select_older_uids_batch`**：
+   - 将既有 `select_older_uids_batch` 内部直接委托给 `select_older_uids_by_time(server_uids, existing_uids, None, limit)`（不再按 `oldest_local_uid` 跳过中间缺口），同时保留签名避免破坏既有调用。
+3. **`load_older_emails_blocking` 全链路接入**：
+   - 检索全量 `server_uids`：优先 `session.uid_search("ALL")`，失败依次回退 `session.uid_search("UID 1:*")` → `UID 1:{min_u - 1}`；
+   - 计算 `missing` 列表，调用 `fetch_uid_internal_dates_in_session` 获取真实服务器接收时间映射，传入 `select_older_uids_by_time(&server_uids, &existing_uids, Some(&uid_dates), limit)` 选出本批严格按时间从新到旧排列的 `batch_uids`；
+   - **老库自动自愈**：对已出现「2026-05 → 2020-08」断层的现有用户，无需清库或重绑，再点一次「加载更早邮件」即可立刻按时间倒序将 2026-04 ~ 2020-09 缺失邮件无缝补回中间！
+
+#### 模块三：初次同步（30 封）时间序加固 + 游标防旧信误报 + 统一日期防错兜底
+1. **初次同步选最新 30 封（`sync_account_blocking` & `sync_imap_folder_blocking`）**：
+   - 当 `is_initial_sync && uids.len() > 30` 时，先保存全量服务器水位线 `let server_max_uid = uids.iter().copied().max().unwrap_or(0);`；
+   - 通过 `fetch_uid_internal_dates_in_session` 获取真实 `INTERNALDATE`，按 `(internal_date DESC, uid DESC)` 选出时间上**真正最新的 30 封**拉取全量正文；
+   - **关键防坑（严禁遗漏）**：初次同步结束写回 `last_uid` 游标时，使用 `max_uid.max(server_max_uid)`（即记录服务器当前最高 UID 水位线）！避免某封 2020 年老邮件拥有比今年最新邮件更大的 UID 时，下次增量同步 `UID (last_uid + 1):*` 把这封 2020 年老邮件误当成“刚收到的新邮件”弹出桌面通知；同时该老邮件会在后续点击「加载更早邮件」时通过全量差集按真实时间正常拉回。
+2. **统一日期防错解析器 `resolve_email_timestamp_ms(parsed_date_secs: Option<i64>, internal_date_ms: Option<i64>) -> i64`**：
+   - 合理时间边界：`MIN_VALID_TS_MS = 631_152_000_000`（`1990-01-01T00:00:00Z`）至 `now_ms + 7 * 86_400_000`（允许最多 +7 天时钟偏差）；
+   - `parsed_date_secs` 转换毫秒后若在合理区间内则优先采用；否则回退 `internal_date_ms`（同样校验非负合理值）；两者皆无才回退 `Local::now().timestamp_millis()`。
+   - **修复 `fetch_and_store_uids`**：将其 `uid_fetch` 查询字段补充 `INTERNALDATE`（改为 `"(UID FLAGS INTERNALDATE BODY.PEEK[])"`），并与 `fetch_and_store_headers_uids` 统一调用 `resolve_email_timestamp_ms`。
+
+---
+
+### 3. QA 排雷与单元测试清单
+1. **Rust 零 Panic 红线**：`crates/linenmail-core` 新增代码严禁使用任何 `.unwrap()` 或 `.expect()`（缓存锁统一使用 `.lock().ok()` 或 `unwrap_or_else(|e| e.into_inner())` 防毒锁）。
+2. **必补单元测试（`crates/linenmail-core/src/mail_protocol.rs`）**：
+   - `compress_uid_sequence_set_and_chunking_handles_edge_cases`：覆盖空、单 UID、连续范围、间断混合及长列表分片长度上限；
+   - `select_older_uids_by_time_never_skips_middle_years_when_ancient_uid_exists`：模拟本地已有 2026 年 `[4971..5000]` + 1 封 2020 年 `UID = 20`，验证下一批返回 2026 年紧邻缺口而非跳到 `1..19`；
+   - `select_older_uids_by_time_orders_by_internaldate_even_when_uids_are_non_monotonic`：模拟 2020 年移回老邮件拥有最大 `UID = 9999`，而 2026 年 4 月邮件为 `UID = 4000`，验证严格按 `INTERNALDATE DESC` 先拉 2026 年 4 月；
+   - `resolve_email_timestamp_ms_falls_back_to_internaldate_on_missing_or_corrupt_date`：覆盖缺失 `Date`、1970 异常日期、2099 未来日期回退 `INTERNALDATE` 的边界。
+3. **编译与全量测试门禁**：
+   - `cargo test --manifest-path crates/linenmail-core/Cargo.toml` 全绿；
+   - `cargo check --manifest-path src-tauri/Cargo.toml` & `cargo test --manifest-path src-tauri/Cargo.toml --lib` 全绿；
+   - `cargo check --manifest-path crates/linenmail-ohos/Cargo.toml` 全绿。
+
+### 4. 改动文件范围
+- `crates/linenmail-core/src/mail_protocol.rs`（核心改造：序列压缩、`(UID INTERNALDATE)` 轻量拉取与进程级 TTL 缓存、`select_older_uids_by_time`、初次同步 30 封时间排序与水位线游标加固、`resolve_email_timestamp_ms`、`fetch_and_store_uids` 补充 `INTERNALDATE` + 4 组单测）
+- （可选清理）`crates/linenmail-core/src/db.rs`：保持 `get_oldest_remote_uid` 向后兼容（仅作 `UID SEARCH ALL` 与 `UID 1:*` 双失败时的最后回退），零 SQLite 表结构变更。
 
 ### 5. 给施工 AI 的可直接复制指令
 > 请严格参照本规格书第 1–4 节及仓库根目录 `GEMINI.md` 施工，完整 Prompt 见本次架构师对话输出《AI Studio 施工专用 Prompt》。
