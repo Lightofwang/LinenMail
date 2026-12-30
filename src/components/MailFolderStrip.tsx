@@ -28,6 +28,13 @@ interface MailFolderStripProps {
   onOpenLabelSettings?: () => void;
   onRefreshFolders?: () => void;
   onCreateFolder?: (folderName: string) => Promise<void>;
+  systemUnreadCounts?: Partial<Record<'inbox' | 'sent' | 'archive' | 'trash' | 'junk', number>>;
+  onSyncFolder?: (folder: ImapFolderItem) => Promise<void> | void;
+  onSyncSystemFolder?: (kind: 'inbox' | 'sent' | 'archive' | 'trash' | 'junk') => Promise<void> | void;
+  onMarkFolderAllRead?: (folderKey: MailFolder, folderLabel?: string) => Promise<void> | void;
+  onRenameFolder?: (folder: ImapFolderItem, newName: string) => Promise<void>;
+  onDeleteFolder?: (folder: ImapFolderItem) => Promise<void>;
+  onEmptyTrash?: () => void;
   mobileOpenControlled?: boolean;
   onMobileOpenChange?: (open: boolean) => void;
   hideMobileTriggerBar?: boolean;
@@ -41,6 +48,20 @@ interface CoreFolderEntry {
   count: number;
   countTone: 'secondary' | 'primary' | 'muted';
 }
+
+type FolderContextMenuState =
+  | {
+      kind: 'custom';
+      folder: ImapFolderItem;
+      x: number;
+      y: number;
+    }
+  | {
+      kind: 'system';
+      core: CoreFolderEntry & { key: 'inbox' | 'sent' | 'archive' | 'trash' | 'junk' };
+      x: number;
+      y: number;
+    };
 
 export const MailFolderStrip: React.FC<MailFolderStripProps> = ({
   layout = 'sidebar',
@@ -62,6 +83,13 @@ export const MailFolderStrip: React.FC<MailFolderStripProps> = ({
   onOpenLabelSettings,
   onRefreshFolders,
   onCreateFolder,
+  systemUnreadCounts,
+  onSyncFolder,
+  onSyncSystemFolder,
+  onMarkFolderAllRead,
+  onRenameFolder,
+  onDeleteFolder,
+  onEmptyTrash,
   mobileOpenControlled,
   onMobileOpenChange,
   hideMobileTriggerBar = false,
@@ -69,6 +97,8 @@ export const MailFolderStrip: React.FC<MailFolderStripProps> = ({
 }) => {
   const navRef = useRef<HTMLElement>(null);
   const inputRef = useRef<HTMLInputElement>(null);
+  const renameInputRef = useRef<HTMLInputElement>(null);
+  const ctxMenuRef = useRef<HTMLDivElement>(null);
 
   const [collapsed, setCollapsed] = useState<boolean>(() => {
     try {
@@ -91,6 +121,17 @@ export const MailFolderStrip: React.FC<MailFolderStripProps> = ({
   const [newFolderName, setNewFolderName] = useState('');
   const [creating, setCreating] = useState(false);
   const [createError, setCreateError] = useState<string | null>(null);
+
+  const [ctxMenu, setCtxMenu] = useState<FolderContextMenuState | null>(null);
+
+  const [renameTarget, setRenameTarget] = useState<ImapFolderItem | null>(null);
+  const [renameValue, setRenameValue] = useState('');
+  const [renaming, setRenaming] = useState(false);
+  const [renameError, setRenameError] = useState<string | null>(null);
+
+  const [deleteTarget, setDeleteTarget] = useState<ImapFolderItem | null>(null);
+  const [deleting, setDeleting] = useState(false);
+  const [deleteError, setDeleteError] = useState<string | null>(null);
 
   const isMobileOpen =
     mobileOpenControlled !== undefined ? mobileOpenControlled : mobileOpenInternal;
@@ -238,6 +279,65 @@ export const MailFolderStrip: React.FC<MailFolderStripProps> = ({
     };
   }, [createOpen, creating]);
 
+  useEffect(() => {
+    if (!ctxMenu) return;
+    const onPointerDown = (e: MouseEvent) => {
+      if (ctxMenuRef.current && ctxMenuRef.current.contains(e.target as Node)) {
+        return;
+      }
+      setCtxMenu(null);
+    };
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        setCtxMenu(null);
+      }
+    };
+    const onDismiss = () => setCtxMenu(null);
+    window.addEventListener('mousedown', onPointerDown, true);
+    window.addEventListener('keydown', onKeyDown);
+    window.addEventListener('scroll', onDismiss, true);
+    window.addEventListener('resize', onDismiss);
+    window.addEventListener('blur', onDismiss);
+    return () => {
+      window.removeEventListener('mousedown', onPointerDown, true);
+      window.removeEventListener('keydown', onKeyDown);
+      window.removeEventListener('scroll', onDismiss, true);
+      window.removeEventListener('resize', onDismiss);
+      window.removeEventListener('blur', onDismiss);
+    };
+  }, [ctxMenu]);
+
+  useEffect(() => {
+    if (!renameTarget) return;
+    const timer = window.setTimeout(() => {
+      renameInputRef.current?.focus();
+      renameInputRef.current?.select();
+    }, 30);
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape' && !renaming) {
+        setRenameTarget(null);
+      }
+    };
+    window.addEventListener('keydown', onKey);
+    return () => {
+      window.clearTimeout(timer);
+      window.removeEventListener('keydown', onKey);
+    };
+  }, [renameTarget, renaming]);
+
+  useEffect(() => {
+    if (!deleteTarget) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape' && !deleting) {
+        setDeleteTarget(null);
+      }
+    };
+    window.addEventListener('keydown', onKey);
+    return () => {
+      window.removeEventListener('keydown', onKey);
+    };
+  }, [deleteTarget, deleting]);
+
   const toggleCollapsed = () => {
     setCollapsed((prev) => {
       const next = !prev;
@@ -332,6 +432,96 @@ export const MailFolderStrip: React.FC<MailFolderStripProps> = ({
     if (layout === 'mobile-inline') {
       setMobileOpenState(false);
       setFolderFilter('');
+    }
+  };
+
+  const clampContextPosition = (clientX: number, clientY: number, menuHeight: number) => {
+    const menuWidth = 196;
+    const margin = 8;
+    const vw = typeof window !== 'undefined' ? window.innerWidth : 1280;
+    const vh = typeof window !== 'undefined' ? window.innerHeight : 800;
+    return {
+      x: Math.max(margin, Math.min(clientX, vw - menuWidth - margin)),
+      y: Math.max(margin, Math.min(clientY, vh - menuHeight - margin)),
+    };
+  };
+
+  const openCustomContextMenu = (e: React.MouseEvent, folder: ImapFolderItem) => {
+    e.preventDefault();
+    e.stopPropagation();
+    const pos = clampContextPosition(e.clientX, e.clientY, 178);
+    setCtxMenu({ kind: 'custom', folder, x: pos.x, y: pos.y });
+  };
+
+  const openSystemContextMenu = (e: React.MouseEvent, core: CoreFolderEntry) => {
+    if (core.key === 'drafts') return;
+    const hasSync = Boolean(onSyncSystemFolder);
+    const hasMarkAll = Boolean(onMarkFolderAllRead);
+    const hasEmptyTrash = core.key === 'trash' && trashCount > 0 && Boolean(onEmptyTrash);
+    if (!hasSync && !hasMarkAll && !hasEmptyTrash) return;
+    e.preventDefault();
+    e.stopPropagation();
+    const pos = clampContextPosition(e.clientX, e.clientY, hasEmptyTrash ? 140 : 102);
+    setCtxMenu({
+      kind: 'system',
+      core: core as CoreFolderEntry & { key: 'inbox' | 'sent' | 'archive' | 'trash' | 'junk' },
+      x: pos.x,
+      y: pos.y,
+    });
+  };
+
+  const openRenameDialog = (folder: ImapFolderItem) => {
+    setCtxMenu(null);
+    setRenameTarget(folder);
+    setRenameValue(folder.displayName);
+    setRenameError(null);
+  };
+
+  const handleConfirmRename = async () => {
+    if (!renameTarget || !onRenameFolder || renaming) return;
+    const trimmed = renameValue.trim();
+    if (!trimmed) {
+      setRenameError('请输入新的文件夹名称');
+      return;
+    }
+    if (/[\\/*%]/.test(trimmed)) {
+      setRenameError('文件夹名称不能包含 /、\\、* 或 % 等特殊字符');
+      return;
+    }
+    if (trimmed === renameTarget.displayName) {
+      setRenameTarget(null);
+      return;
+    }
+    setRenaming(true);
+    setRenameError(null);
+    try {
+      await onRenameFolder(renameTarget, trimmed);
+      setRenameTarget(null);
+      setRenameValue('');
+    } catch (err) {
+      setRenameError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setRenaming(false);
+    }
+  };
+
+  const openDeleteDialog = (folder: ImapFolderItem) => {
+    setCtxMenu(null);
+    setDeleteTarget(folder);
+    setDeleteError(null);
+  };
+
+  const handleConfirmDelete = async () => {
+    if (!deleteTarget || !onDeleteFolder || deleting) return;
+    setDeleting(true);
+    setDeleteError(null);
+    try {
+      await onDeleteFolder(deleteTarget);
+      setDeleteTarget(null);
+    } catch (err) {
+      setDeleteError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setDeleting(false);
     }
   };
 
@@ -451,6 +641,11 @@ export const MailFolderStrip: React.FC<MailFolderStripProps> = ({
               type="button"
               title={isCompactRail ? `${folder.label}${folder.count > 0 ? ` (${folder.count})` : ''}` : folder.label}
               onClick={() => handlePickCore(folder.key)}
+              onContextMenu={
+                !isMobileList
+                  ? (e) => openSystemContextMenu(e, folder)
+                  : undefined
+              }
               aria-current={selected ? 'page' : undefined}
               className={`relative shrink-0 flex items-center gap-2 rounded-lg font-label text-label-md transition-colors duration-state-change focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-light-primary cursor-pointer ${rowPadding} ${
                 selected ? activeRowClass : idleRowClass
@@ -589,6 +784,11 @@ export const MailFolderStrip: React.FC<MailFolderStripProps> = ({
                   type="button"
                   title={tooltip}
                   onClick={() => handlePickCustom(folder)}
+                  onContextMenu={
+                    !isMobileList
+                      ? (e) => openCustomContextMenu(e, folder)
+                      : undefined
+                  }
                   aria-current={selected ? 'page' : undefined}
                   className={`relative shrink-0 flex items-center gap-2 rounded-lg font-label text-label-md transition-colors duration-state-change focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-light-primary cursor-pointer ${rowPadding} ${
                     selected ? activeRowClass : idleRowClass
@@ -1082,6 +1282,354 @@ export const MailFolderStrip: React.FC<MailFolderStripProps> = ({
       {!collapsed && renderInlineCreateForm()}
 
       {renderVerticalFolderList(collapsed, false)}
+
+      {/* Desktop Folder Context Menu */}
+      {ctxMenu && (
+        <div
+          ref={ctxMenuRef}
+          role="menu"
+          aria-label="文件夹快捷操作菜单"
+          style={{ left: ctxMenu.x, top: ctxMenu.y }}
+          className="fixed z-50 w-[196px] rounded-xl bg-light-surface-container-lowest border border-light-outline-variant/35 p-1.5 shadow-[0_14px_36px_-8px_rgba(35,25,20,0.22)] flex flex-col gap-0.5"
+        >
+          {ctxMenu.kind === 'custom' ? (
+            <>
+              <div className="px-2.5 py-1 border-b border-light-outline-variant/20 mb-0.5">
+                <p className="font-label text-label-sm font-medium text-light-on-surface truncate">
+                  {ctxMenu.folder.displayName}
+                </p>
+              </div>
+
+              {onSyncFolder && (
+                <button
+                  type="button"
+                  role="menuitem"
+                  onClick={() => {
+                    const target = ctxMenu.folder;
+                    setCtxMenu(null);
+                    void onSyncFolder(target);
+                  }}
+                  className="w-full flex items-center gap-2.5 px-2.5 py-1.5 rounded-lg font-label text-label-md text-light-on-surface hover:bg-light-surface-container-low transition-colors text-left cursor-pointer"
+                >
+                  <span className="material-symbols-outlined text-[17px] text-light-on-surface-variant" aria-hidden="true">
+                    sync
+                  </span>
+                  <span>同步此文件夹</span>
+                </button>
+              )}
+
+              {onMarkFolderAllRead && (
+                <button
+                  type="button"
+                  role="menuitem"
+                  disabled={ctxMenu.folder.unreadCount <= 0}
+                  onClick={() => {
+                    const target = ctxMenu.folder;
+                    setCtxMenu(null);
+                    void onMarkFolderAllRead(target.folderKey, target.displayName);
+                  }}
+                  className="w-full flex items-center gap-2.5 px-2.5 py-1.5 rounded-lg font-label text-label-md text-light-on-surface hover:bg-light-surface-container-low transition-colors text-left cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed disabled:hover:bg-transparent"
+                >
+                  <span className="material-symbols-outlined text-[17px] text-light-on-surface-variant" aria-hidden="true">
+                    done_all
+                  </span>
+                  <span className="flex-1 truncate">全部标为已读</span>
+                  {ctxMenu.folder.unreadCount > 0 && (
+                    <span className="font-mono text-[11px] tabular-nums text-light-secondary">
+                      {ctxMenu.folder.unreadCount}
+                    </span>
+                  )}
+                </button>
+              )}
+
+              {onRenameFolder && (
+                <button
+                  type="button"
+                  role="menuitem"
+                  onClick={() => openRenameDialog(ctxMenu.folder)}
+                  className="w-full flex items-center gap-2.5 px-2.5 py-1.5 rounded-lg font-label text-label-md text-light-on-surface hover:bg-light-surface-container-low transition-colors text-left cursor-pointer"
+                >
+                  <span className="material-symbols-outlined text-[17px] text-light-on-surface-variant" aria-hidden="true">
+                    drive_file_rename_outline
+                  </span>
+                  <span>重命名文件夹</span>
+                </button>
+              )}
+
+              {onDeleteFolder && (
+                <>
+                  <div className="my-1 border-t border-light-outline-variant/25" role="separator" />
+                  <button
+                    type="button"
+                    role="menuitem"
+                    onClick={() => openDeleteDialog(ctxMenu.folder)}
+                    className="w-full flex items-center gap-2.5 px-2.5 py-1.5 rounded-lg font-label text-label-md text-light-error hover:bg-light-error/8 transition-colors text-left cursor-pointer"
+                  >
+                    <span className="material-symbols-outlined text-[17px] text-light-error" aria-hidden="true">
+                      delete_outline
+                    </span>
+                    <span>删除文件夹</span>
+                  </button>
+                </>
+              )}
+            </>
+          ) : (
+            (() => {
+              const unreadForSystem =
+                ctxMenu.core.key === 'inbox'
+                  ? inboxUnreadCount
+                  : systemUnreadCounts?.[ctxMenu.core.key] ?? 0;
+              const showEmptyTrash =
+                ctxMenu.core.key === 'trash' && trashCount > 0 && Boolean(onEmptyTrash);
+              return (
+                <>
+                  <div className="px-2.5 py-1 border-b border-light-outline-variant/20 mb-0.5">
+                    <p className="font-label text-label-sm font-medium text-light-on-surface truncate">
+                      {ctxMenu.core.label}
+                    </p>
+                  </div>
+
+                  {onSyncSystemFolder && (
+                    <button
+                      type="button"
+                      role="menuitem"
+                      onClick={() => {
+                        const targetKey = ctxMenu.core.key;
+                        setCtxMenu(null);
+                        void onSyncSystemFolder(targetKey);
+                      }}
+                      className="w-full flex items-center gap-2.5 px-2.5 py-1.5 rounded-lg font-label text-label-md text-light-on-surface hover:bg-light-surface-container-low transition-colors text-left cursor-pointer"
+                    >
+                      <span className="material-symbols-outlined text-[17px] text-light-on-surface-variant" aria-hidden="true">
+                        sync
+                      </span>
+                      <span>立即同步</span>
+                    </button>
+                  )}
+
+                  {onMarkFolderAllRead && (
+                    <button
+                      type="button"
+                      role="menuitem"
+                      disabled={unreadForSystem <= 0}
+                      onClick={() => {
+                        const targetKey = ctxMenu.core.key;
+                        const targetLabel = ctxMenu.core.label;
+                        setCtxMenu(null);
+                        void onMarkFolderAllRead(targetKey, targetLabel);
+                      }}
+                      className="w-full flex items-center gap-2.5 px-2.5 py-1.5 rounded-lg font-label text-label-md text-light-on-surface hover:bg-light-surface-container-low transition-colors text-left cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed disabled:hover:bg-transparent"
+                    >
+                      <span className="material-symbols-outlined text-[17px] text-light-on-surface-variant" aria-hidden="true">
+                        done_all
+                      </span>
+                      <span className="flex-1 truncate">全部标为已读</span>
+                      {unreadForSystem > 0 && (
+                        <span className="font-mono text-[11px] tabular-nums text-light-secondary">
+                          {unreadForSystem}
+                        </span>
+                      )}
+                    </button>
+                  )}
+
+                  {showEmptyTrash && onEmptyTrash && (
+                    <>
+                      <div className="my-1 border-t border-light-outline-variant/25" role="separator" />
+                      <button
+                        type="button"
+                        role="menuitem"
+                        onClick={() => {
+                          setCtxMenu(null);
+                          onEmptyTrash();
+                        }}
+                        className="w-full flex items-center gap-2.5 px-2.5 py-1.5 rounded-lg font-label text-label-md text-light-error hover:bg-light-error/8 transition-colors text-left cursor-pointer"
+                      >
+                        <span className="material-symbols-outlined text-[17px] text-light-error" aria-hidden="true">
+                          delete_sweep
+                        </span>
+                        <span>清空已删除</span>
+                      </button>
+                    </>
+                  )}
+                </>
+              );
+            })()
+          )}
+        </div>
+      )}
+
+      {/* Rename Custom Folder Modal */}
+      {renameTarget && (
+        <div
+          role="dialog"
+          aria-modal="true"
+          aria-label="重命名文件夹"
+          onClick={() => {
+            if (!renaming) setRenameTarget(null);
+          }}
+          className="fixed inset-0 z-50 bg-light-scrim/35 flex items-center justify-center p-4"
+        >
+          <div
+            onClick={(e) => e.stopPropagation()}
+            className="w-full max-w-[360px] rounded-xl bg-light-surface-container-lowest border border-light-outline-variant/30 p-5 shadow-[0_20px_48px_-12px_rgba(35,25,20,0.28)] flex flex-col gap-3.5"
+          >
+            <div className="flex items-center justify-between gap-2">
+              <div className="flex items-center gap-2 min-w-0">
+                <span className="material-symbols-outlined text-[20px] text-light-primary shrink-0" aria-hidden="true">
+                  drive_file_rename_outline
+                </span>
+                <h3 className="font-title text-title-md font-semibold text-light-on-surface truncate">
+                  重命名文件夹
+                </h3>
+              </div>
+              <button
+                type="button"
+                disabled={renaming}
+                aria-label="关闭重命名窗口"
+                onClick={() => setRenameTarget(null)}
+                className="inline-flex items-center justify-center w-7 h-7 rounded-lg text-light-on-surface-variant hover:bg-light-surface-container-low cursor-pointer disabled:opacity-50"
+              >
+                <span className="material-symbols-outlined text-[18px]" aria-hidden="true">
+                  close
+                </span>
+              </button>
+            </div>
+
+            <div className="flex flex-col gap-1.5">
+              <label
+                htmlFor="linen-rename-folder-input"
+                className="font-label text-label-sm text-light-on-surface-variant"
+              >
+                新文件夹名称（将同步更新至邮箱服务器）
+              </label>
+              <input
+                id="linen-rename-folder-input"
+                ref={renameInputRef}
+                type="text"
+                value={renameValue}
+                disabled={renaming}
+                onChange={(e) => {
+                  setRenameValue(e.target.value);
+                  if (renameError) setRenameError(null);
+                }}
+                onKeyDown={(e) => {
+                  if (e.key === 'Enter') {
+                    e.preventDefault();
+                    void handleConfirmRename();
+                  }
+                }}
+                placeholder="输入新名称"
+                className="w-full px-3 py-2 rounded-lg bg-light-surface-container-low border border-light-outline-variant/35 font-body text-body-md text-light-on-surface placeholder:text-light-on-surface-variant focus:ring-1 focus:ring-light-primary focus:border-light-primary focus:outline-none disabled:opacity-60"
+              />
+            </div>
+
+            {renameError && (
+              <p className="font-body text-label-sm text-light-error leading-snug" role="alert">
+                {renameError}
+              </p>
+            )}
+
+            <div className="flex items-center justify-end gap-2 pt-1">
+              <button
+                type="button"
+                disabled={renaming}
+                onClick={() => setRenameTarget(null)}
+                className="px-3.5 py-1.5 rounded-lg bg-light-surface-container-low hover:bg-light-surface-container text-light-on-surface-variant font-label text-label-md transition-colors cursor-pointer disabled:opacity-50"
+              >
+                取消
+              </button>
+              <button
+                type="button"
+                disabled={renaming || !renameValue.trim()}
+                onClick={() => void handleConfirmRename()}
+                className="inline-flex items-center gap-1.5 px-4 py-1.5 rounded-lg bg-light-primary hover:bg-light-primary-container text-light-on-primary font-label text-label-md font-medium transition-colors cursor-pointer disabled:opacity-50"
+              >
+                {renaming && (
+                  <span className="material-symbols-outlined text-[16px] animate-spin" aria-hidden="true">
+                    progress_activity
+                  </span>
+                )}
+                <span>{renaming ? '重命名中...' : '确认重命名'}</span>
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Delete Custom Folder Confirmation Modal */}
+      {deleteTarget && (
+        <div
+          role="dialog"
+          aria-modal="true"
+          aria-label="删除文件夹"
+          onClick={() => {
+            if (!deleting) setDeleteTarget(null);
+          }}
+          className="fixed inset-0 z-50 bg-light-scrim/35 flex items-center justify-center p-4"
+        >
+          <div
+            onClick={(e) => e.stopPropagation()}
+            className="w-full max-w-[380px] rounded-xl bg-light-surface-container-lowest border border-light-outline-variant/30 p-5 shadow-[0_20px_48px_-12px_rgba(35,25,20,0.28)] flex flex-col gap-3.5"
+          >
+            <div className="flex items-center gap-2.5">
+              <span className="inline-flex items-center justify-center w-9 h-9 rounded-lg bg-light-error/10 text-light-error shrink-0">
+                <span className="material-symbols-outlined text-[20px]" aria-hidden="true">
+                  delete_outline
+                </span>
+              </span>
+              <div className="min-w-0">
+                <h3 className="font-title text-title-md font-semibold text-light-on-surface truncate">
+                  删除文件夹「{deleteTarget.displayName}」
+                </h3>
+                <p className="font-body text-label-sm text-light-on-surface-variant">
+                  此操作将同步删除邮箱服务器上的该文件夹
+                </p>
+              </div>
+            </div>
+
+            <div className="rounded-lg bg-light-surface-container-low/80 border border-light-outline-variant/25 px-3 py-2.5 flex flex-col gap-1">
+              <p className="font-body text-body-sm text-light-on-surface leading-relaxed">
+                删除后将同时清理本地关联记录与分拣规则中的目标文件夹引用，此操作不可撤销。
+              </p>
+              {deleteTarget.emailCount > 0 && (
+                <p className="font-body text-label-sm text-light-primary leading-relaxed">
+                  提示：当前本地显示该文件夹内有 {deleteTarget.emailCount} 封邮件。若邮箱服务器不允许删除非空文件夹，请先移走或清空内含邮件。
+                </p>
+              )}
+            </div>
+
+            {deleteError && (
+              <p className="font-body text-label-sm text-light-error leading-snug" role="alert">
+                {deleteError}
+              </p>
+            )}
+
+            <div className="flex items-center justify-end gap-2 pt-1">
+              <button
+                type="button"
+                disabled={deleting}
+                onClick={() => setDeleteTarget(null)}
+                className="px-3.5 py-1.5 rounded-lg bg-light-surface-container-low hover:bg-light-surface-container text-light-on-surface-variant font-label text-label-md transition-colors cursor-pointer disabled:opacity-50"
+              >
+                取消
+              </button>
+              <button
+                type="button"
+                disabled={deleting}
+                onClick={() => void handleConfirmDelete()}
+                className="inline-flex items-center gap-1.5 px-4 py-1.5 rounded-lg bg-light-error hover:bg-light-error/90 text-light-on-error font-label text-label-md font-medium transition-colors cursor-pointer disabled:opacity-50"
+              >
+                {deleting && (
+                  <span className="material-symbols-outlined text-[16px] animate-spin" aria-hidden="true">
+                    progress_activity
+                  </span>
+                )}
+                <span>{deleting ? '删除中...' : '确认删除'}</span>
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
     </aside>
   );
 };

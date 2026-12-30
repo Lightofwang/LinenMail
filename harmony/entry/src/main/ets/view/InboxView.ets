@@ -283,8 +283,25 @@ export struct InboxView {
     return `${this.store.accounts.length}账户`;
   }
 
+  isVirtualContainerFolder(folder: ImapFolderItemDto): boolean {
+    if (folder.emailCount > 0) {
+      return false;
+    }
+    const lower: string = folder.displayName.trim().toLowerCase();
+    return lower === '其他文件夹' ||
+      lower === '我的文件夹' ||
+      lower === 'other folders' ||
+      lower === '[gmail]' ||
+      lower === '[google mail]' ||
+      lower === '[qqmail]' ||
+      lower === '[exmail]';
+  }
+
   get customImapFolders(): ImapFolderItemDto[] {
-    return this.store.imapFolders.filter((folder: ImapFolderItemDto): boolean => folder.kind === 'custom');
+    return this.store.imapFolders.filter(
+      (folder: ImapFolderItemDto): boolean =>
+        folder.kind === 'custom' && !this.isVirtualContainerFolder(folder)
+    );
   }
 
   get customFoldersTotalUnread(): number {

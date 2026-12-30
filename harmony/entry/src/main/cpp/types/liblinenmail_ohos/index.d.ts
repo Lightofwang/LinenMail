@@ -46,6 +46,8 @@ export const createImapFolder: (
   folderName: string,
   accountId?: string | null
 ) => Promise<string>;
+export const renameImapFolder: (folderId: string, newName: string) => Promise<string>;
+export const deleteImapFolder: (folderId: string) => Promise<void>;
 export const moveEmailToFolder: (emailId: string, targetFolderKey: string) => Promise<void>;
 
 // 6. Send, Drafts, Scheduled Queue & Message Operations

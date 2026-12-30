@@ -759,6 +759,45 @@ export const mailService = {
     };
   },
 
+  async renameImapFolder(folderId: string, newName: string): Promise<ImapFolderItem> {
+    const clean = newName.trim();
+    if (!clean) {
+      throw new Error('新文件夹名称不能为空');
+    }
+    if (/[\\/*%]/.test(clean)) {
+      throw new Error('文件夹名称不能包含 /、\\、* 或 % 等特殊字符');
+    }
+    if (isTauriRuntime()) {
+      return invoke<ImapFolderItem>('rename_imap_folder', {
+        folderId,
+        newName: clean,
+      });
+    }
+    const colonIdx = folderId.indexOf(':');
+    const accId = colonIdx > 0 ? folderId.slice(0, colonIdx) : 'local';
+    const nextId = `${accId}:${clean}`;
+    return {
+      id: nextId,
+      accountId: accId,
+      accountEmail: '',
+      rawName: clean,
+      displayName: clean,
+      folderKey: `imap:${accId}:${clean}`,
+      delimiter: '/',
+      kind: 'custom',
+      lastUid: 0,
+      syncedAt: null,
+      emailCount: 0,
+      unreadCount: 0,
+    };
+  },
+
+  async deleteImapFolder(folderId: string): Promise<void> {
+    if (isTauriRuntime()) {
+      await invoke('delete_imap_folder', { folderId });
+    }
+  },
+
   async moveEmailToFolder(emailId: string, targetFolderKey: string): Promise<void> {
     if (isTauriRuntime()) {
       await invoke('move_email_to_folder', { emailId, targetFolderKey });

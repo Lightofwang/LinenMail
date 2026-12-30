@@ -325,6 +325,25 @@ pub async fn create_imap_folder(
 }
 
 #[napi]
+pub async fn rename_imap_folder(folder_id: String, new_name: String) -> Result<String> {
+    let engine = get_engine()?;
+    let folder = engine
+        .rename_imap_folder(folder_id, new_name)
+        .await
+        .map_err(Error::from_reason)?;
+    to_json(&folder)
+}
+
+#[napi]
+pub async fn delete_imap_folder(folder_id: String) -> Result<()> {
+    let engine = get_engine()?;
+    engine
+        .delete_imap_folder(folder_id)
+        .await
+        .map_err(Error::from_reason)
+}
+
+#[napi]
 pub async fn move_email_to_folder(email_id: String, target_folder_key: String) -> Result<()> {
     let engine = get_engine()?;
     engine

@@ -524,6 +524,8 @@ pub fn run() {
             commands::refresh_imap_folders,
             commands::sync_imap_folder,
             commands::create_imap_folder,
+            commands::rename_imap_folder,
+            commands::delete_imap_folder,
             commands::move_email_to_folder,
             commands::fetch_email_html,
             commands::get_app_version_info,

@@ -418,6 +418,42 @@ pub fn sync_account_blocking(
     Ok((fetched_count, notifications))
 }
 
+/// Returns true when a decoded IMAP mailbox name represents a provider-specific
+/// virtual container node (e.g. QQ/Exmail "其他文件夹", Gmail "[Gmail]") rather than
+/// a selectable user folder.
+pub fn is_virtual_container_folder(
+    decoded: &str,
+    delimiter: &str,
+    all_decoded: &[String],
+) -> bool {
+    let trimmed = decoded.trim();
+    if trimmed.is_empty() {
+        return true;
+    }
+    let lower = trimmed.to_lowercase();
+    if matches!(
+        lower.as_str(),
+        "其他文件夹"
+            | "我的文件夹"
+            | "other folders"
+            | "[gmail]"
+            | "[google mail]"
+            | "[qqmail]"
+            | "[exmail]"
+    ) {
+        return true;
+    }
+    let clean_delim = if delimiter.is_empty() { "/" } else { delimiter };
+    let prefix_lower = format!("{}{}", lower, clean_delim.to_lowercase());
+    let has_children = all_decoded
+        .iter()
+        .any(|other| other.trim().to_lowercase().starts_with(&prefix_lower));
+    if has_children && lower.starts_with('[') && lower.ends_with(']') {
+        return true;
+    }
+    false
+}
+
 fn discover_imap_folders_in_session<T: std::io::Read + std::io::Write>(
     session: &mut imap::Session<T>,
     db_mutex: &Mutex<Database>,
@@ -427,8 +463,13 @@ fn discover_imap_folders_in_session<T: std::io::Read + std::io::Write>(
         .list(Some(""), Some("*"))
         .map_err(|e| format!("获取邮箱文件夹列表失败: {}", e))?;
 
+    let all_decoded: Vec<String> = mailboxes
+        .iter()
+        .map(|mbx| decode_imap_utf7(mbx.name()))
+        .collect();
+
     let mut discovered: Vec<ImapFolderItem> = Vec::new();
-    for mbx in mailboxes.iter() {
+    for (idx, mbx) in mailboxes.iter().enumerate() {
         if mbx
             .attributes()
             .iter()
@@ -441,7 +482,13 @@ fn discover_imap_folders_in_session<T: std::io::Read + std::io::Write>(
             continue;
         }
         let delimiter = mbx.delimiter().map(|d| d.to_string()).unwrap_or_else(|| "/".into());
-        let decoded = decode_imap_utf7(&raw_name);
+        let decoded = all_decoded
+            .get(idx)
+            .cloned()
+            .unwrap_or_else(|| decode_imap_utf7(&raw_name));
+        if is_virtual_container_folder(&decoded, &delimiter, &all_decoded) {
+            continue;
+        }
         let (kind, display_name) = classify_imap_folder(&raw_name, &decoded);
 
         let folder_id = format!("{}:{}", rec.account.id, raw_name);
@@ -594,6 +641,83 @@ pub fn create_imap_folder_blocking(
         let _ = db.upsert_single_imap_folder(&fallback);
     }
     Ok(fallback)
+}
+
+/// Builds the new Modified UTF-7 IMAP mailbox path when renaming a folder leaf,
+/// preserving any provider parent prefix (e.g. "&UXZO1mWHTvZZOQ-/").
+pub fn build_renamed_raw_folder_name(
+    old_raw_name: &str,
+    delimiter: &str,
+    new_leaf_name: &str,
+) -> Result<String, String> {
+    let clean_leaf = new_leaf_name.trim();
+    if clean_leaf.is_empty() {
+        return Err("新文件夹名称不能为空".into());
+    }
+    if clean_leaf.contains('/')
+        || clean_leaf.contains('\\')
+        || clean_leaf.contains('*')
+        || clean_leaf.contains('%')
+    {
+        return Err("文件夹名称不能包含 /、\\、* 或 % 等特殊字符".into());
+    }
+    let encoded_leaf = encode_imap_utf7(clean_leaf);
+    let sep = if delimiter.is_empty() { "/" } else { delimiter };
+    if let Some(idx) = old_raw_name.rfind(sep) {
+        let prefix = &old_raw_name[..idx + sep.len()];
+        Ok(format!("{}{}", prefix, encoded_leaf))
+    } else {
+        Ok(encoded_leaf)
+    }
+}
+
+/// Renames an existing custom IMAP mailbox on the remote server and returns the new raw mailbox name.
+pub fn rename_imap_folder_blocking(
+    rec: &AccountSecretRecord,
+    old_raw_name: &str,
+    delimiter: &str,
+    new_leaf_name: &str,
+) -> Result<String, String> {
+    let new_raw_name = build_renamed_raw_folder_name(old_raw_name, delimiter, new_leaf_name)?;
+    if new_raw_name == old_raw_name {
+        return Err("新文件夹名称与当前名称相同".into());
+    }
+    let host = rec.account.imap_host.as_deref().unwrap_or("").trim();
+    let port = rec.account.imap_port.unwrap_or(993);
+    if host.is_empty() || rec.auth_code.is_empty() {
+        return Err("请先配置并连接邮箱账户后再重命名文件夹".into());
+    }
+
+    let mut session = login_imap_session(host, port, &rec.account.email, &rec.auth_code)?;
+    let res = session
+        .rename(old_raw_name, &new_raw_name)
+        .map_err(|e| format!("重命名服务器文件夹失败：{}", e));
+    let _ = session.logout();
+    res?;
+    Ok(new_raw_name)
+}
+
+/// Deletes an existing custom IMAP mailbox on the remote server.
+pub fn delete_imap_folder_blocking(
+    rec: &AccountSecretRecord,
+    raw_name: &str,
+) -> Result<(), String> {
+    let clean_raw = raw_name.trim();
+    if clean_raw.is_empty() || clean_raw.eq_ignore_ascii_case("INBOX") {
+        return Err("不允许删除系统收件箱".into());
+    }
+    let host = rec.account.imap_host.as_deref().unwrap_or("").trim();
+    let port = rec.account.imap_port.unwrap_or(993);
+    if host.is_empty() || rec.auth_code.is_empty() {
+        return Err("请先配置并连接邮箱账户后再删除文件夹".into());
+    }
+
+    let mut session = login_imap_session(host, port, &rec.account.email, &rec.auth_code)?;
+    let res = session
+        .delete(clean_raw)
+        .map_err(|e| format!("删除服务器文件夹失败（请先清空该文件夹内邮件或检查权限）：{}", e));
+    let _ = session.logout();
+    res
 }
 
 /// Moves an email between IMAP mailboxes using RFC 3501 UID COPY + STORE \Deleted + EXPUNGE.
@@ -4742,6 +4866,61 @@ mod compose_mime_tests {
         assert_eq!(mail.folder, "archive");
         assert_eq!(mail.remote_uid, Some(4242));
     }
+
+    #[test]
+    fn virtual_container_folder_filtering_skips_containers_and_keeps_children() {
+        let all = vec![
+            "INBOX".to_string(),
+            "其他文件夹".to_string(),
+            "其他文件夹/git合并".to_string(),
+            "其他文件夹/禅道bug".to_string(),
+            "[Gmail]".to_string(),
+            "[Gmail]/Sent Mail".to_string(),
+            "工作项目".to_string(),
+            "工作项目/子目录".to_string(),
+        ];
+
+        assert!(is_virtual_container_folder("其他文件夹", "/", &all));
+        assert!(is_virtual_container_folder("我的文件夹", "/", &all));
+        assert!(is_virtual_container_folder("Other Folders", "/", &all));
+        assert!(is_virtual_container_folder("[Gmail]", "/", &all));
+        assert!(is_virtual_container_folder("[Google Mail]", "/", &all));
+        assert!(is_virtual_container_folder("[QQMail]", "/", &all));
+        assert!(is_virtual_container_folder("[Exmail]", "/", &all));
+
+        // Real user folders (including children under 其他文件夹/) must NOT be filtered out
+        assert!(!is_virtual_container_folder("其他文件夹/git合并", "/", &all));
+        assert!(!is_virtual_container_folder("其他文件夹/禅道bug", "/", &all));
+        assert!(!is_virtual_container_folder("工作项目", "/", &all));
+        assert!(!is_virtual_container_folder("工作项目/子目录", "/", &all));
+    }
+
+    #[test]
+    fn build_renamed_raw_folder_name_preserves_parent_prefix_and_validates_input() {
+        let qq_parent = encode_imap_utf7("其他文件夹");
+        let old_qq = format!("{}/{}", qq_parent, encode_imap_utf7("禅道bug"));
+        let renamed_qq = build_renamed_raw_folder_name(&old_qq, "/", "缺陷追踪");
+        assert!(renamed_qq.is_ok());
+        if let Ok(raw) = renamed_qq {
+            assert!(raw.starts_with(&format!("{}/", qq_parent)));
+            assert_eq!(decode_imap_utf7(&raw), "其他文件夹/缺陷追踪");
+        }
+
+        // Top-level folder without parent prefix
+        let renamed_top = build_renamed_raw_folder_name("OldWork", "/", "项目归档");
+        assert!(renamed_top.is_ok());
+        if let Ok(raw) = renamed_top {
+            assert_eq!(decode_imap_utf7(&raw), "项目归档");
+        }
+
+        // Validation guards
+        assert!(build_renamed_raw_folder_name(&old_qq, "/", "   ").is_err());
+        assert!(build_renamed_raw_folder_name(&old_qq, "/", "a/b").is_err());
+        assert!(build_renamed_raw_folder_name(&old_qq, "/", "a\\b").is_err());
+        assert!(build_renamed_raw_folder_name(&old_qq, "/", "a*b").is_err());
+        assert!(build_renamed_raw_folder_name(&old_qq, "/", "a%b").is_err());
+    }
 }
+
 
 

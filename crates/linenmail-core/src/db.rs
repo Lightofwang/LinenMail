@@ -3743,6 +3743,114 @@ impl Database {
         Ok(())
     }
 
+    /// Atomically renames a custom IMAP folder in local SQLite and cascades the updated
+    /// `folder_key` / `display_name` to `emails` and `filter_rules` in a single transaction.
+    pub fn rename_imap_folder_local(
+        &self,
+        old_folder_id: &str,
+        new_raw_name: &str,
+        new_display_name: &str,
+    ) -> Result<ImapFolderItem, String> {
+        let existing = self
+            .get_imap_folder(old_folder_id)?
+            .ok_or_else(|| "未找到对应的邮箱文件夹".to_string())?;
+        if existing.kind != "custom" {
+            return Err("系统默认文件夹不支持重命名".into());
+        }
+
+        let clean_raw = new_raw_name.trim();
+        let clean_display = new_display_name.trim();
+        if clean_raw.is_empty() || clean_display.is_empty() {
+            return Err("新文件夹名称不能为空".into());
+        }
+
+        let new_id = format!("{}:{}", existing.account_id, clean_raw);
+        let new_folder_key = format!("imap:{}:{}", existing.account_id, clean_raw);
+        if new_id != existing.id && self.get_imap_folder(&new_id)?.is_some() {
+            return Err("已存在同名文件夹".into());
+        }
+
+        let tx = self
+            .conn
+            .unchecked_transaction()
+            .map_err(|e| format!("开启重命名文件夹事务失败: {}", e))?;
+
+        tx.execute(
+            "UPDATE imap_folders
+             SET id = ?1, raw_name = ?2, display_name = ?3, folder_key = ?4
+             WHERE id = ?5",
+            params![
+                new_id,
+                clean_raw,
+                clean_display,
+                new_folder_key,
+                existing.id,
+            ],
+        )
+        .map_err(|e| format!("更新本地文件夹记录失败: {}", e))?;
+
+        tx.execute(
+            "UPDATE emails SET folder = ?1 WHERE folder = ?2",
+            params![new_folder_key, existing.folder_key],
+        )
+        .map_err(|e| format!("迁移文件夹内邮件归属失败: {}", e))?;
+
+        tx.execute(
+            "UPDATE filter_rules
+             SET action_folder = ?1, action_folder_name = ?2
+             WHERE action_folder = ?3",
+            params![new_folder_key, clean_display, existing.folder_key],
+        )
+        .map_err(|e| format!("同步更新自动化分拣规则失败: {}", e))?;
+
+        tx.commit()
+            .map_err(|e| format!("提交重命名文件夹事务失败: {}", e))?;
+
+        self.get_imap_folder(&new_id)?
+            .ok_or_else(|| "重命名后读取文件夹信息失败".to_string())
+    }
+
+    /// Atomically removes a custom IMAP folder from local SQLite, marks any residual emails
+    /// in that folder as deleted so no dangling references remain, and clears matching
+    /// `filter_rules.action_folder` pointers.
+    pub fn delete_imap_folder_local(&self, folder_id: &str) -> Result<(), String> {
+        let existing = self
+            .get_imap_folder(folder_id)?
+            .ok_or_else(|| "未找到对应的邮箱文件夹".to_string())?;
+        if existing.kind != "custom" {
+            return Err("系统默认文件夹不支持删除".into());
+        }
+
+        let tx = self
+            .conn
+            .unchecked_transaction()
+            .map_err(|e| format!("开启删除文件夹事务失败: {}", e))?;
+
+        tx.execute(
+            "DELETE FROM imap_folders WHERE id = ?1",
+            params![existing.id],
+        )
+        .map_err(|e| format!("删除本地文件夹记录失败: {}", e))?;
+
+        tx.execute(
+            "UPDATE emails SET deleted = 1 WHERE folder = ?1",
+            params![existing.folder_key],
+        )
+        .map_err(|e| format!("清理已删除文件夹的残留邮件失败: {}", e))?;
+
+        tx.execute(
+            "UPDATE filter_rules
+             SET action_folder = NULL, action_folder_name = NULL
+             WHERE action_folder = ?1",
+            params![existing.folder_key],
+        )
+        .map_err(|e| format!("清理分拣规则文件夹引用失败: {}", e))?;
+
+        tx.commit()
+            .map_err(|e| format!("提交删除文件夹事务失败: {}", e))?;
+        Ok(())
+    }
+
     pub fn list_imap_folders(&self) -> Result<Vec<ImapFolderItem>, String> {
         let mut counts: std::collections::HashMap<String, (i64, i64)> =
             std::collections::HashMap::new();
@@ -5677,4 +5785,141 @@ mod tests {
         drop(db);
         let _ = fs::remove_dir_all(&dir);
     }
+
+    #[test]
+    fn rename_and_delete_custom_imap_folder_cascades_emails_and_filter_rules() {
+        let dir = std::env::temp_dir().join(format!(
+            "linenmail_folder_manage_test_{}",
+            Uuid::new_v4()
+        ));
+        let db = match Database::open_in_test_dir(dir.clone()) {
+            Ok(d) => d,
+            Err(e) => panic!("open db failed: {}", e),
+        };
+
+        let old_raw = "&UXZO1mWHTvZZOQ-/OldBugs";
+        let old_key = format!("imap:acc-1:{}", old_raw);
+        let old_id = format!("acc-1:{}", old_raw);
+        let custom_folder = ImapFolderItem {
+            id: old_id.clone(),
+            account_id: "acc-1".into(),
+            account_email: "dev@example.com".into(),
+            raw_name: old_raw.into(),
+            display_name: "旧缺陷".into(),
+            folder_key: old_key.clone(),
+            delimiter: "/".into(),
+            kind: "custom".into(),
+            last_uid: 10,
+            synced_at: Some("10:00:00".into()),
+            email_count: 0,
+            unread_count: 0,
+        };
+        let system_folder = ImapFolderItem {
+            id: "acc-1:Sent".into(),
+            account_id: "acc-1".into(),
+            account_email: "dev@example.com".into(),
+            raw_name: "Sent".into(),
+            display_name: "已发送".into(),
+            folder_key: "imap:acc-1:Sent".into(),
+            delimiter: "/".into(),
+            kind: "sent".into(),
+            last_uid: 5,
+            synced_at: None,
+            email_count: 0,
+            unread_count: 0,
+        };
+        assert!(db.upsert_single_imap_folder(&custom_folder).is_ok());
+        assert!(db.upsert_single_imap_folder(&system_folder).is_ok());
+
+        // Guard: system folders must reject rename & delete
+        assert!(db
+            .rename_imap_folder_local("acc-1:Sent", "MySent", "我的已发送")
+            .is_err());
+        assert!(db.delete_imap_folder_local("acc-1:Sent").is_err());
+
+        // Seed an email and a filter rule pointing at the custom folder
+        let mail = make_test_batch_email("fm-1", "acc-1", &old_key, true, false, Some(301));
+        assert!(db.insert_email(&mail, mail.message_id.as_deref()).is_ok());
+
+        let rule = FilterRuleItem {
+            id: "rule-fm-1".into(),
+            name: "缺陷自动归类".into(),
+            condition: "主题包含 bug".into(),
+            action: "移入 旧缺陷".into(),
+            hits: 0,
+            enabled: true,
+            logic: Some("all".into()),
+            conditions: None,
+            has_attachment: None,
+            action_tag: None,
+            action_folder: Some(old_key.clone()),
+            action_folder_name: Some("旧缺陷".into()),
+            action_archive: Some(false),
+            action_mark_read: Some(false),
+            action_star: Some(false),
+            notify_enabled: None,
+            notify_color: None,
+            notify_style: None,
+        };
+        assert!(db.save_filter_rule(&rule, false).is_ok());
+
+        // Rename custom folder and verify emails + filter_rules migrated atomically
+        let new_raw = "&UXZO1mWHTvZZOQ-/NewBugs";
+        let renamed = match db.rename_imap_folder_local(&old_id, new_raw, "缺陷追踪") {
+            Ok(f) => f,
+            Err(e) => panic!("rename failed: {}", e),
+        };
+        let expected_new_key = format!("imap:acc-1:{}", new_raw);
+        assert_eq!(renamed.id, format!("acc-1:{}", new_raw));
+        assert_eq!(renamed.folder_key, expected_new_key);
+        assert_eq!(renamed.display_name, "缺陷追踪");
+        assert_eq!(renamed.email_count, 1);
+        assert_eq!(renamed.unread_count, 1);
+
+        let emails_after_rename = match db.list_emails() {
+            Ok(v) => v,
+            Err(e) => panic!("list emails failed: {}", e),
+        };
+        let moved_mail = emails_after_rename.iter().find(|e| e.id == "fm-1");
+        assert!(moved_mail.is_some());
+        if let Some(m) = moved_mail {
+            assert_eq!(m.folder, expected_new_key);
+        }
+
+        let rules_after_rename = match db.list_filters() {
+            Ok(v) => v,
+            Err(e) => panic!("list filters failed: {}", e),
+        };
+        let updated_rule = rules_after_rename.iter().find(|r| r.id == "rule-fm-1");
+        assert!(updated_rule.is_some());
+        if let Some(r) = updated_rule {
+            assert_eq!(r.action_folder.as_deref(), Some(expected_new_key.as_str()));
+            assert_eq!(r.action_folder_name.as_deref(), Some("缺陷追踪"));
+        }
+
+        // Delete renamed folder and verify cleanup of folder, residual emails, and rule pointer
+        assert!(db.delete_imap_folder_local(&renamed.id).is_ok());
+        assert!(matches!(db.get_imap_folder(&renamed.id), Ok(None)));
+
+        let emails_after_delete = match db.list_emails() {
+            Ok(v) => v,
+            Err(e) => panic!("list emails after delete failed: {}", e),
+        };
+        assert!(emails_after_delete.iter().all(|e| e.id != "fm-1"));
+
+        let rules_after_delete = match db.list_filters() {
+            Ok(v) => v,
+            Err(e) => panic!("list filters after delete failed: {}", e),
+        };
+        let cleared_rule = rules_after_delete.iter().find(|r| r.id == "rule-fm-1");
+        assert!(cleared_rule.is_some());
+        if let Some(r) = cleared_rule {
+            assert!(r.action_folder.is_none());
+            assert!(r.action_folder_name.is_none());
+        }
+
+        drop(db);
+        let _ = fs::remove_dir_all(&dir);
+    }
 }
+

@@ -130,6 +130,10 @@ interface MainInboxViewProps {
   onSelectImapFolder: (folder: ImapFolderItem) => void;
   onRefreshFolders?: () => void;
   onCreateFolder?: (folderName: string) => Promise<void>;
+  onSyncSpecificFolder?: (folder: ImapFolderItem) => Promise<void> | void;
+  onSyncSystemFolder?: (kind: 'inbox' | 'sent' | 'archive' | 'trash' | 'junk') => Promise<void> | void;
+  onRenameFolder?: (folder: ImapFolderItem, newName: string) => Promise<void>;
+  onDeleteFolder?: (folder: ImapFolderItem) => Promise<void>;
   onMoveEmailToFolder?: (emailId: string, targetFolderKey: string, targetLabel: string) => void;
   onDownloadAttachment: (email: EmailItem, att: EmailAttachment) => Promise<string>;
   onSelectEmail: (id: string) => void;
@@ -314,6 +318,10 @@ export const MainInboxView: React.FC<MainInboxViewProps> = ({
   onSelectImapFolder,
   onRefreshFolders,
   onCreateFolder,
+  onSyncSpecificFolder,
+  onSyncSystemFolder,
+  onRenameFolder,
+  onDeleteFolder,
   onMoveEmailToFolder,
   onDownloadAttachment,
   onSelectEmail,
@@ -352,6 +360,36 @@ export const MainInboxView: React.FC<MainInboxViewProps> = ({
   const [tagPickerOpen, setTagPickerOpen] = useState(false);
   const [aiMenuOpen, setAiMenuOpen] = useState(false);
   const [headerDetailsExpanded, setHeaderDetailsExpanded] = useState(false);
+
+  const systemUnreadCounts = useMemo(() => {
+    const counts: Record<'inbox' | 'sent' | 'archive' | 'trash' | 'junk', number> = {
+      inbox: inboxUnreadCount,
+      sent: 0,
+      archive: 0,
+      trash: 0,
+      junk: 0,
+    };
+    for (const m of emails) {
+      if (!m.unread) continue;
+      if (emailBelongsToFolder(m, 'sent', imapFolders)) counts.sent += 1;
+      else if (emailBelongsToFolder(m, 'archive', imapFolders)) counts.archive += 1;
+      else if (emailBelongsToFolder(m, 'trash', imapFolders)) counts.trash += 1;
+      else if (emailBelongsToFolder(m, 'junk', imapFolders)) counts.junk += 1;
+    }
+    for (const f of imapFolders) {
+      if (
+        f.kind === 'sent' ||
+        f.kind === 'archive' ||
+        f.kind === 'trash' ||
+        f.kind === 'junk'
+      ) {
+        if ((f.unreadCount || 0) > counts[f.kind]) {
+          counts[f.kind] = f.unreadCount;
+        }
+      }
+    }
+    return counts;
+  }, [emails, imapFolders, inboxUnreadCount]);
 
   const [translating, setTranslating] = useState(false);
   const [showTranslation, setShowTranslation] = useState(false);
@@ -2139,6 +2177,13 @@ export const MainInboxView: React.FC<MainInboxViewProps> = ({
         onOpenLabelSettings={onOpenLabelSettings}
         onRefreshFolders={onRefreshFolders}
         onCreateFolder={onCreateFolder}
+        systemUnreadCounts={systemUnreadCounts}
+        onSyncFolder={onSyncSpecificFolder}
+        onSyncSystemFolder={onSyncSystemFolder}
+        onMarkFolderAllRead={onMarkFolderAllRead}
+        onRenameFolder={onRenameFolder}
+        onDeleteFolder={onDeleteFolder}
+        onEmptyTrash={onEmptyTrash ? () => setEmptyTrashConfirmOpen(true) : undefined}
       />
 
       {/* Middle Column: Account Switcher + Single-List Triage */}

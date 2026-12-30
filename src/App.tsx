@@ -1298,6 +1298,97 @@ export default function App() {
     [activeScopeAccount?.id, defaultAccount?.id, refreshFromSqlite]
   );
 
+  const handleRenameImapFolder = useCallback(
+    async (folder: ImapFolderItem, newName: string) => {
+      const renamed = await mailService.renameImapFolder(folder.id, newName);
+      if (activeFolder === folder.folderKey) {
+        setActiveFolder(renamed.folderKey);
+      }
+      if (mailService.isDesktop()) {
+        await refreshFromSqlite();
+      } else {
+        setImapFolders((prev) =>
+          prev.map((f) =>
+            f.id === folder.id
+              ? {
+                  ...f,
+                  id: renamed.id,
+                  rawName: renamed.rawName,
+                  displayName: renamed.displayName,
+                  folderKey: renamed.folderKey,
+                }
+              : f
+          )
+        );
+        setEmails((prev) =>
+          prev.map((m) =>
+            m.folder === folder.folderKey ? { ...m, folder: renamed.folderKey } : m
+          )
+        );
+        setFilters((prev) =>
+          prev.map((r) =>
+            r.actionFolder === folder.folderKey
+              ? { ...r, actionFolder: renamed.folderKey, actionFolderName: renamed.displayName }
+              : r
+          )
+        );
+      }
+      setSyncNotice(`已将文件夹重命名为「${renamed.displayName}」`);
+      setTimeout(() => setSyncNotice(null), 3500);
+    },
+    [activeFolder, refreshFromSqlite]
+  );
+
+  const handleDeleteImapFolder = useCallback(
+    async (folder: ImapFolderItem) => {
+      await mailService.deleteImapFolder(folder.id);
+      if (activeFolder === folder.folderKey) {
+        setActiveFolder('inbox');
+      }
+      if (mailService.isDesktop()) {
+        await refreshFromSqlite();
+      } else {
+        setImapFolders((prev) => prev.filter((f) => f.id !== folder.id));
+        setEmails((prev) => prev.filter((m) => m.folder !== folder.folderKey));
+        setFilters((prev) =>
+          prev.map((r) =>
+            r.actionFolder === folder.folderKey
+              ? { ...r, actionFolder: undefined, actionFolderName: undefined }
+              : r
+          )
+        );
+      }
+      setSyncNotice(`已删除文件夹「${folder.displayName}」`);
+      setTimeout(() => setSyncNotice(null), 3500);
+    },
+    [activeFolder, refreshFromSqlite]
+  );
+
+  const handleSyncSpecificImapFolder = useCallback(
+    async (folder: ImapFolderItem) => {
+      await handleSyncImapFolder(folder);
+    },
+    [handleSyncImapFolder]
+  );
+
+  const handleSyncSystemFolderFromMenu = useCallback(
+    async (kind: 'inbox' | 'sent' | 'archive' | 'trash' | 'junk') => {
+      if (kind === 'inbox') {
+        await handleSyncNow();
+        return;
+      }
+      const labelsMap: Record<UnifiedSystemKind, string> = {
+        sent: '已发送',
+        drafts: '草稿箱',
+        archive: '归档',
+        trash: '已删除',
+        junk: '垃圾邮件',
+      };
+      await handleSyncSystemKind(kind, labelsMap[kind], false);
+    },
+    [handleSyncNow, handleSyncSystemKind]
+  );
+
   const handleMoveEmailToFolder = useCallback(
     async (emailId: string, targetFolderKey: string, targetLabel: string) => {
       const targetArchived = targetFolderKey === 'archive';
@@ -2680,6 +2771,10 @@ export default function App() {
           onSelectImapFolder={handleSelectImapFolder}
           onRefreshFolders={() => void handleRefreshImapFolders()}
           onCreateFolder={handleCreateImapFolder}
+          onSyncSpecificFolder={handleSyncSpecificImapFolder}
+          onSyncSystemFolder={handleSyncSystemFolderFromMenu}
+          onRenameFolder={handleRenameImapFolder}
+          onDeleteFolder={handleDeleteImapFolder}
           onMoveEmailToFolder={(emailId, targetFolderKey, targetLabel) =>
             void handleMoveEmailToFolder(emailId, targetFolderKey, targetLabel)
           }

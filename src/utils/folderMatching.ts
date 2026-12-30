@@ -32,8 +32,23 @@ export function resolveCanonicalFolder(
   return folder;
 }
 
+const VIRTUAL_CONTAINER_NAMES = new Set<string>([
+  '其他文件夹',
+  '我的文件夹',
+  'other folders',
+  '[gmail]',
+  '[google mail]',
+  '[qqmail]',
+  '[exmail]',
+]);
+
+export function isVirtualContainerFolder(folder: ImapFolderItem): boolean {
+  if (folder.emailCount > 0) return false;
+  return VIRTUAL_CONTAINER_NAMES.has(folder.displayName.trim().toLowerCase());
+}
+
 export function getCustomImapFolders(imapFolders: ImapFolderItem[]): ImapFolderItem[] {
-  return imapFolders.filter((f) => f.kind === 'custom');
+  return imapFolders.filter((f) => f.kind === 'custom' && !isVirtualContainerFolder(f));
 }
 
 export function getSystemImapFoldersByKind(

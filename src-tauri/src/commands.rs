@@ -135,6 +135,26 @@ pub async fn create_imap_folder(
 }
 
 #[tauri::command]
+pub async fn rename_imap_folder(
+    state: State<'_, AppState>,
+    folder_id: String,
+    new_name: String,
+) -> Result<ImapFolderItem, String> {
+    state
+        .engine
+        .rename_imap_folder(folder_id, new_name)
+        .await
+}
+
+#[tauri::command]
+pub async fn delete_imap_folder(
+    state: State<'_, AppState>,
+    folder_id: String,
+) -> Result<(), String> {
+    state.engine.delete_imap_folder(folder_id).await
+}
+
+#[tauri::command]
 pub async fn move_email_to_folder(
     state: State<'_, AppState>,
     email_id: String,

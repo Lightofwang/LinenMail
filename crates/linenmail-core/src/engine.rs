@@ -4,12 +4,14 @@ use crate::db::{
     format_bytes, sanitize_filename, AccountSecretRecord, ConfigBackupPayload, Database,
 };
 use crate::mail_protocol::{
-    create_imap_folder_blocking, expunge_email_from_imap_blocking, expunge_emails_batch_blocking,
+    build_renamed_raw_folder_name, create_imap_folder_blocking, delete_imap_folder_blocking,
+    expunge_email_from_imap_blocking, expunge_emails_batch_blocking,
     fetch_email_full_content_blocking, load_older_emails_blocking, mark_mailbox_all_read_blocking,
     move_email_to_folder_blocking, move_emails_to_folder_batch_blocking,
-    refetch_attachment_blocking, refresh_imap_folders_blocking, send_email_blocking,
-    sync_account_blocking, sync_flag_to_imap_blocking, sync_flags_batch_to_imap_blocking,
-    sync_imap_folder_blocking, test_connection_blocking, SyncedMailNotification,
+    refetch_attachment_blocking, refresh_imap_folders_blocking, rename_imap_folder_blocking,
+    send_email_blocking, sync_account_blocking, sync_flag_to_imap_blocking,
+    sync_flags_batch_to_imap_blocking, sync_imap_folder_blocking, test_connection_blocking,
+    SyncedMailNotification,
 };
 use crate::models::*;
 use base64::{engine::general_purpose::STANDARD as B64, Engine};
@@ -454,6 +456,84 @@ impl MailEngine {
         })
         .await
         .map_err(|e| format!("创建文件夹任务中断: {}", e))?
+    }
+
+    pub async fn rename_imap_folder(
+        &self,
+        folder_id: String,
+        new_name: String,
+    ) -> Result<ImapFolderItem, String> {
+        let clean_new = new_name.trim().to_string();
+        if clean_new.is_empty() {
+            return Err("新文件夹名称不能为空".into());
+        }
+
+        let (folder, acc_opt, preview_raw_name) = {
+            let db = self.db.lock().map_err(|_| "数据库锁异常".to_string())?;
+            let folder = db
+                .get_imap_folder(&folder_id)?
+                .ok_or_else(|| "未找到对应的邮箱文件夹".to_string())?;
+            if folder.kind != "custom" {
+                return Err("系统默认文件夹不支持重命名".into());
+            }
+            if clean_new == folder.display_name {
+                return Err("新文件夹名称与当前名称相同".into());
+            }
+            let preview_raw =
+                build_renamed_raw_folder_name(&folder.raw_name, &folder.delimiter, &clean_new)?;
+            let target_id = format!("{}:{}", folder.account_id, preview_raw);
+            if target_id != folder.id && db.get_imap_folder(&target_id)?.is_some() {
+                return Err("已存在同名文件夹".into());
+            }
+            let acc_opt = db.get_account_with_secret(Some(&folder.account_id))?;
+            (folder, acc_opt, preview_raw)
+        };
+
+        let new_raw_name = if let Some(acc) = acc_opt {
+            if acc.account.has_credentials {
+                let old_raw = folder.raw_name.clone();
+                let delim = folder.delimiter.clone();
+                let leaf = clean_new.clone();
+                tokio::task::spawn_blocking(move || {
+                    rename_imap_folder_blocking(&acc, &old_raw, &delim, &leaf)
+                })
+                .await
+                .map_err(|e| format!("重命名文件夹任务中断: {}", e))??
+            } else {
+                preview_raw_name
+            }
+        } else {
+            preview_raw_name
+        };
+
+        let db = self.db.lock().map_err(|_| "数据库锁异常".to_string())?;
+        db.rename_imap_folder_local(&folder.id, &new_raw_name, &clean_new)
+    }
+
+    pub async fn delete_imap_folder(&self, folder_id: String) -> Result<(), String> {
+        let (folder, acc_opt) = {
+            let db = self.db.lock().map_err(|_| "数据库锁异常".to_string())?;
+            let folder = db
+                .get_imap_folder(&folder_id)?
+                .ok_or_else(|| "未找到对应的邮箱文件夹".to_string())?;
+            if folder.kind != "custom" {
+                return Err("系统默认文件夹不支持删除".into());
+            }
+            let acc_opt = db.get_account_with_secret(Some(&folder.account_id))?;
+            (folder, acc_opt)
+        };
+
+        if let Some(acc) = acc_opt {
+            if acc.account.has_credentials {
+                let raw_name = folder.raw_name.clone();
+                tokio::task::spawn_blocking(move || delete_imap_folder_blocking(&acc, &raw_name))
+                    .await
+                    .map_err(|e| format!("删除文件夹任务中断: {}", e))??;
+            }
+        }
+
+        let db = self.db.lock().map_err(|_| "数据库锁异常".to_string())?;
+        db.delete_imap_folder_local(&folder.id)
     }
 
     pub async fn move_email_to_folder(
