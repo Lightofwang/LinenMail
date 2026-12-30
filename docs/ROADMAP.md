@@ -8,7 +8,7 @@
 - [x] **AI 助手与桌面体验**：多模型接口润色/翻译/摘要、系统托盘常驻、定时发信调度、夜间免打扰通知
 
 ## 待补齐架构加固与演进池 (Backlog)
-- [ ] **P0 - 历史邮件分页跳年断层根治（按真实 `INTERNALDATE` 时间倒序分页 + 废除 `MIN(remote_uid)` 锚点截断）**：彻底修复“今年 5 月下一封直接跳到 2020 年、中间年份缺失”的 3 重根因——废除 `select_older_uids_batch` 中 `u < MIN(remote_uid)` 过滤导致的早期小 UID 锚点中毒跳过中间数年邮件；引入压缩序列段 `UID FETCH (UID INTERNALDATE)` 与进程级 TTL 缓存，使初次同步（30 封）与「加载更早邮件」均严格按真实服务器接收时间 `(internal_date DESC, uid DESC)` 从新到旧无缝推进（免疫腾讯企业邮/迁移邮箱非单调 UID 与移回老邮件大 UID），且初次同步游标取服务器最大 UID 防止旧邮件误触发新来信通知；全量正文拉取补齐 `INTERNALDATE` 与合法日期区间兜底
+- [x] **P0 - 历史邮件分页跳年断层根治（按真实 `INTERNALDATE` 时间倒序分页 + 废除 `MIN(remote_uid)` 锚点截断）**：彻底修复“今年 5 月下一封直接跳到 2020 年、中间年份缺失”的 3 重根因——废除 `select_older_uids_batch` 中 `u < MIN(remote_uid)` 过滤导致的早期小 UID 锚点中毒跳过中间数年邮件；引入压缩序列段 `UID FETCH (UID INTERNALDATE)` 与进程级 TTL 缓存，使初次同步（30 封）与「加载更早邮件」均严格按真实服务器接收时间 `(internal_date DESC, uid DESC)` 从新到旧无缝推进（免疫腾讯企业邮/迁移邮箱非单调 UID 与移回老邮件大 UID），且初次同步游标取服务器最大 UID 防止旧邮件误触发新来信通知；全量正文拉取补齐 `INTERNALDATE` 与合法日期区间兜底
 - [ ] **P0 - 安全边界加固**：确认 `aiClient.ts` 的 API 请求走 Rust 后端转发，确保解密后的 API Key 彻底不出 Rust 内存
 - [ ] **P0 - Android / 鸿蒙卓易通端加密备份文件选择与导出修复**：移除移动端 `<input type="file">` 对自定义扩展名 `.linenbackup` 的 `accept` 过滤（解决 Tauri/wry `MimeTypeMap` 丢弃未知后缀导致文件置灰不可选），在 `MainActivity.kt` 新增原生 Android SAF（`ACTION_OPEN_DOCUMENT` / `ACTION_CREATE_DOCUMENT` + `ACTION_SEND`）JS Bridge `LinenAndroidBackup` 彻底兼容鸿蒙卓易通与各类安卓 ROM，并加固 `isMobileUserAgent` 鸿蒙 UA 识别防止误走桌面空命令
 - [x] **P1 - Monorepo 合并与统一 Rust 后端（`crates/linenmail-core` + `crates/linenmail-ohos` + `harmony/`）**：保住根目录 React + Tauri 结构零破坏，将鸿蒙原生 ArkUI 工程脱敏迁入 `harmony/`，抽离零 Tauri 依赖的纯 Rust 共享引擎 `crates/linenmail-core`，通过独立入口 `path` 依赖保持既有 Win/macOS/Android CI 路径不变，鸿蒙端经 `napi-ohos`（`ohrs`）编译 `liblinenmail_ohos.so` 对接原生前端
