@@ -376,6 +376,12 @@ export const MainInboxView: React.FC<MainInboxViewProps> = ({
       else if (emailBelongsToFolder(m, 'trash', imapFolders)) counts.trash += 1;
       else if (emailBelongsToFolder(m, 'junk', imapFolders)) counts.junk += 1;
     }
+    const remoteSums: Record<'sent' | 'archive' | 'trash' | 'junk', number> = {
+      sent: 0,
+      archive: 0,
+      trash: 0,
+      junk: 0,
+    };
     for (const f of imapFolders) {
       if (
         f.kind === 'sent' ||
@@ -383,11 +389,13 @@ export const MainInboxView: React.FC<MainInboxViewProps> = ({
         f.kind === 'trash' ||
         f.kind === 'junk'
       ) {
-        if ((f.unreadCount || 0) > counts[f.kind]) {
-          counts[f.kind] = f.unreadCount;
-        }
+        remoteSums[f.kind] += f.unreadCount || 0;
       }
     }
+    counts.sent = Math.max(counts.sent, remoteSums.sent);
+    counts.archive = Math.max(counts.archive, remoteSums.archive);
+    counts.trash = Math.max(counts.trash, remoteSums.trash);
+    counts.junk = Math.max(counts.junk, remoteSums.junk);
     return counts;
   }, [emails, imapFolders, inboxUnreadCount]);
 

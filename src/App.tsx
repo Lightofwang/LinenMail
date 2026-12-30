@@ -202,6 +202,28 @@ export default function App() {
   const cancelLoadAllRef = useRef<boolean>(false);
   const [lastSyncText, setLastSyncText] = useState<string>('刚刚');
   const [syncNotice, setSyncNotice] = useState<string | null>(null);
+  const syncNoticeTimerRef = useRef<number | null>(null);
+
+  const showSyncNotice = useCallback((message: string, durationMs = 3500) => {
+    if (syncNoticeTimerRef.current !== null) {
+      window.clearTimeout(syncNoticeTimerRef.current);
+      syncNoticeTimerRef.current = null;
+    }
+    setSyncNotice(message);
+    syncNoticeTimerRef.current = window.setTimeout(() => {
+      syncNoticeTimerRef.current = null;
+      setSyncNotice(null);
+    }, durationMs);
+  }, []);
+
+  useEffect(() => {
+    return () => {
+      if (syncNoticeTimerRef.current !== null) {
+        window.clearTimeout(syncNoticeTimerRef.current);
+        syncNoticeTimerRef.current = null;
+      }
+    };
+  }, []);
 
   const [activeRoute, setActiveRoute] = useState<AppRoute>('inbox');
   const [settingsInitialSection, setSettingsInitialSection] = useState<string | null>(null);
@@ -1301,9 +1323,7 @@ export default function App() {
   const handleRenameImapFolder = useCallback(
     async (folder: ImapFolderItem, newName: string) => {
       const renamed = await mailService.renameImapFolder(folder.id, newName);
-      if (activeFolder === folder.folderKey) {
-        setActiveFolder(renamed.folderKey);
-      }
+      setActiveFolder((prev) => (prev === folder.folderKey ? renamed.folderKey : prev));
       if (mailService.isDesktop()) {
         await refreshFromSqlite();
       } else {
@@ -1333,18 +1353,15 @@ export default function App() {
           )
         );
       }
-      setSyncNotice(`已将文件夹重命名为「${renamed.displayName}」`);
-      setTimeout(() => setSyncNotice(null), 3500);
+      showSyncNotice(`已将文件夹重命名为「${renamed.displayName}」`, 3500);
     },
-    [activeFolder, refreshFromSqlite]
+    [refreshFromSqlite, showSyncNotice]
   );
 
   const handleDeleteImapFolder = useCallback(
     async (folder: ImapFolderItem) => {
       await mailService.deleteImapFolder(folder.id);
-      if (activeFolder === folder.folderKey) {
-        setActiveFolder('inbox');
-      }
+      setActiveFolder((prev) => (prev === folder.folderKey ? 'inbox' : prev));
       if (mailService.isDesktop()) {
         await refreshFromSqlite();
       } else {
@@ -1358,10 +1375,9 @@ export default function App() {
           )
         );
       }
-      setSyncNotice(`已删除文件夹「${folder.displayName}」`);
-      setTimeout(() => setSyncNotice(null), 3500);
+      showSyncNotice(`已删除文件夹「${folder.displayName}」`, 3500);
     },
-    [activeFolder, refreshFromSqlite]
+    [refreshFromSqlite, showSyncNotice]
   );
 
   const handleSyncSpecificImapFolder = useCallback(

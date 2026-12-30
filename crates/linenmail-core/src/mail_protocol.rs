@@ -2715,7 +2715,7 @@ pub fn encode_imap_utf7(input: &str) -> String {
     out
 }
 
-fn classify_imap_folder(raw_name: &str, decoded: &str) -> (String, String) {
+pub(crate) fn classify_imap_folder(raw_name: &str, decoded: &str) -> (String, String) {
     let lower = decoded.trim().to_lowercase();
     let raw_lower = raw_name.trim().to_lowercase();
 
@@ -4903,7 +4903,23 @@ mod compose_mime_tests {
         assert!(renamed_qq.is_ok());
         if let Ok(raw) = renamed_qq {
             assert!(raw.starts_with(&format!("{}/", qq_parent)));
-            assert_eq!(decode_imap_utf7(&raw), "其他文件夹/缺陷追踪");
+            let decoded = decode_imap_utf7(&raw);
+            assert_eq!(decoded, "其他文件夹/缺陷追踪");
+            let (kind, display) = classify_imap_folder(&raw, &decoded);
+            assert_eq!(kind, "custom");
+            assert_eq!(display, "缺陷追踪");
+        }
+
+        // Nested custom subfolder preserves its parent path in both raw_name and display_name
+        let old_nested = format!("{}/{}", encode_imap_utf7("工作项目"), encode_imap_utf7("禅道bug"));
+        let renamed_nested = build_renamed_raw_folder_name(&old_nested, "/", "缺陷追踪");
+        assert!(renamed_nested.is_ok());
+        if let Ok(raw) = renamed_nested {
+            let decoded = decode_imap_utf7(&raw);
+            assert_eq!(decoded, "工作项目/缺陷追踪");
+            let (kind, display) = classify_imap_folder(&raw, &decoded);
+            assert_eq!(kind, "custom");
+            assert_eq!(display, "工作项目/缺陷追踪");
         }
 
         // Top-level folder without parent prefix

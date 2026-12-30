@@ -4,14 +4,14 @@ use crate::db::{
     format_bytes, sanitize_filename, AccountSecretRecord, ConfigBackupPayload, Database,
 };
 use crate::mail_protocol::{
-    build_renamed_raw_folder_name, create_imap_folder_blocking, delete_imap_folder_blocking,
-    expunge_email_from_imap_blocking, expunge_emails_batch_blocking,
-    fetch_email_full_content_blocking, load_older_emails_blocking, mark_mailbox_all_read_blocking,
-    move_email_to_folder_blocking, move_emails_to_folder_batch_blocking,
-    refetch_attachment_blocking, refresh_imap_folders_blocking, rename_imap_folder_blocking,
-    send_email_blocking, sync_account_blocking, sync_flag_to_imap_blocking,
-    sync_flags_batch_to_imap_blocking, sync_imap_folder_blocking, test_connection_blocking,
-    SyncedMailNotification,
+    build_renamed_raw_folder_name, classify_imap_folder, create_imap_folder_blocking,
+    decode_imap_utf7, delete_imap_folder_blocking, expunge_email_from_imap_blocking,
+    expunge_emails_batch_blocking, fetch_email_full_content_blocking, load_older_emails_blocking,
+    mark_mailbox_all_read_blocking, move_email_to_folder_blocking,
+    move_emails_to_folder_batch_blocking, refetch_attachment_blocking,
+    refresh_imap_folders_blocking, rename_imap_folder_blocking, send_email_blocking,
+    sync_account_blocking, sync_flag_to_imap_blocking, sync_flags_batch_to_imap_blocking,
+    sync_imap_folder_blocking, test_connection_blocking, SyncedMailNotification,
 };
 use crate::models::*;
 use base64::{engine::general_purpose::STANDARD as B64, Engine};
@@ -476,11 +476,11 @@ impl MailEngine {
             if folder.kind != "custom" {
                 return Err("系统默认文件夹不支持重命名".into());
             }
-            if clean_new == folder.display_name {
-                return Err("新文件夹名称与当前名称相同".into());
-            }
             let preview_raw =
                 build_renamed_raw_folder_name(&folder.raw_name, &folder.delimiter, &clean_new)?;
+            if preview_raw == folder.raw_name {
+                return Err("新文件夹名称与当前名称相同".into());
+            }
             let target_id = format!("{}:{}", folder.account_id, preview_raw);
             if target_id != folder.id && db.get_imap_folder(&target_id)?.is_some() {
                 return Err("已存在同名文件夹".into());
@@ -506,8 +506,16 @@ impl MailEngine {
             preview_raw_name
         };
 
+        let decoded_new = decode_imap_utf7(&new_raw_name);
+        let (_, new_display_name) = classify_imap_folder(&new_raw_name, &decoded_new);
+        let final_display = if new_display_name.trim().is_empty() {
+            clean_new
+        } else {
+            new_display_name
+        };
+
         let db = self.db.lock().map_err(|_| "数据库锁异常".to_string())?;
-        db.rename_imap_folder_local(&folder.id, &new_raw_name, &clean_new)
+        db.rename_imap_folder_local(&folder.id, &new_raw_name, &final_display)
     }
 
     pub async fn delete_imap_folder(&self, folder_id: String) -> Result<(), String> {
