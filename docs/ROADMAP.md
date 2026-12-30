@@ -11,7 +11,7 @@
 - [x] **P0 - 历史邮件分页跳年断层根治（按真实 `INTERNALDATE` 时间倒序分页 + 废除 `MIN(remote_uid)` 锚点截断）**：彻底修复“今年 5 月下一封直接跳到 2020 年、中间年份缺失”的 3 重根因——废除 `select_older_uids_batch` 中 `u < MIN(remote_uid)` 过滤导致的早期小 UID 锚点中毒跳过中间数年邮件；引入压缩序列段 `UID FETCH (UID INTERNALDATE)` 与进程级 TTL 缓存，使初次同步（30 封）与「加载更早邮件」均严格按真实服务器接收时间 `(internal_date DESC, uid DESC)` 从新到旧无缝推进（免疫腾讯企业邮/迁移邮箱非单调 UID 与移回老邮件大 UID），且初次同步游标取服务器最大 UID 防止旧邮件误触发新来信通知；全量正文拉取补齐 `INTERNALDATE` 与合法日期区间兜底
 - [x] **P1 - 桌面端侧边栏 60fps GPU 合成平滑展开/收起过渡动画**：彻底解决早期 `transition-[width]` 每帧引发右侧富文本 HTML `iframe` 与三栏全页 Reflow 卡顿、以及后来删掉动画过于生硬的痛点——采用「双阶段 GPU 合成滑动（`translate3d` + `clip-path`）+ 0 帧动画期重排 + 0px 右边缘露白 + 图标水平锚点纹丝不动 + 文字平滑淡入淡出」，同步覆盖 `MainInboxView` 与 `DraftsView`，并顺带为自定义文件夹分组补齐 CSS Grid `grid-template-rows` 顺滑折叠过渡与 `prefers-reduced-motion` 无障碍降级
 - [x] **P1 - PC 桌面端禁用浏览器默认右键菜单与高危快捷键（去网页套壳感 + 素笺原生文本编辑/链接菜单）**：彻底移除 Edge WebView2 默认弹出的「返回 / 刷新 / 另存为 HTML / 打印 / 更多工具共享」网页菜单，在保留已有文件夹与邮件业务右键菜单的前提下，为输入框/写信编辑器提供素笺风格「剪切 / 复制 / 粘贴 / 全选」、为正文划词与链接提供「复制 / 复制链接 / 浏览器打开」轻浮层菜单，并在生产环境桌面端拦截 `F5`/`Ctrl+R`/`Ctrl+P`/`Ctrl+S`/`Ctrl+U`/`Alt+←→` 防整页重载与误打断，开发模式保留调试快捷键且移动端零干扰
-- [ ] **P1 - 桌面端列表顶栏防挤压重构（「已删除」标题被挤成半字与按钮重叠根治）**：重构 `MainInboxView.tsx` 桌面端中栏（`320–360px`）标题栏，将「同步」按钮与「全部已读 / 批量选择」统一收敛为 `28×28` 清爽图标按钮组，压缩冗余双计数，将「清空已删除」危险操作与激活态 `tagFilter` 移至标题正下方独立轻条，彻底根治「已删除」及长自定义文件夹名被挤成半字重叠并隔离误点清空风险
+- [ ] **P1 - 桌面端列表顶栏防挤压重构 + 收起态侧栏图标 2px 错位根治**：重构 `MainInboxView.tsx` 桌面端中栏（`320–360px`）标题栏，将「同步」与「全部已读 / 批量选择」统一收敛为 `28×28` 图标按钮组并将「清空已删除」与 `tagFilter` 下移至标题下方独立轻条；同时根治 `MailFolderStrip.tsx` 收起态顶部「写新邮件 / 展开 / 折叠自定义文件夹」3 枚图标因 Google Fonts 未分层 `.material-symbols-outlined { font-size: 24px }` 覆盖 Tailwind v4 `@layer utilities` 且缺少 `shrink-0` 导致的 `+1.5~2px` 右偏与右侧裁切，统一 `w-6 h-6` 图标槽 + `shrink-0` + `text-[20px]!` 实现全列 14 枚图标中心精确锁定 `26px` 零偏差
 - [ ] **P0 - 安全边界加固**：确认 `aiClient.ts` 的 API 请求走 Rust 后端转发，确保解密后的 API Key 彻底不出 Rust 内存
 - [ ] **P0 - Android / 鸿蒙卓易通端加密备份文件选择与导出修复**：移除移动端 `<input type="file">` 对自定义扩展名 `.linenbackup` 的 `accept` 过滤（解决 Tauri/wry `MimeTypeMap` 丢弃未知后缀导致文件置灰不可选），在 `MainActivity.kt` 新增原生 Android SAF（`ACTION_OPEN_DOCUMENT` / `ACTION_CREATE_DOCUMENT` + `ACTION_SEND`）JS Bridge `LinenAndroidBackup` 彻底兼容鸿蒙卓易通与各类安卓 ROM，并加固 `isMobileUserAgent` 鸿蒙 UA 识别防止误走桌面空命令
 - [x] **P1 - Monorepo 合并与统一 Rust 后端（`crates/linenmail-core` + `crates/linenmail-ohos` + `harmony/`）**：保住根目录 React + Tauri 结构零破坏，将鸿蒙原生 ArkUI 工程脱敏迁入 `harmony/`，抽离零 Tauri 依赖的纯 Rust 共享引擎 `crates/linenmail-core`，通过独立入口 `path` 依赖保持既有 Win/macOS/Android CI 路径不变，鸿蒙端经 `napi-ohos`（`ohrs`）编译 `liblinenmail_ohos.so` 对接原生前端
@@ -4698,13 +4698,36 @@ PC 桌面端当前未做全局 WebView 右键拦截，在空白区、阅读区�
 
 ---
 
-### 3. QA 排雷与验收清单
+### 3. 合并追加：收起态侧边栏顶部图标偏右 2px 错位根治（`src/components/MailFolderStrip.tsx`）
+
+#### 一、像素级实证根因（Tailwind v4 层级覆盖 + 缺 `shrink-0` 双重叠加）
+通过像素级测量真实截图发现：
+- 收起态（`52px`）下方「收件箱 / 已发送 / 草稿箱 / 归档 / 垃圾邮件 / 自定义文件夹 / 标签圆点」图标中心均严格落在按钮几何中心 **`x = 48.5`**；
+- 而顶部 **「写新邮件 (`edit_square`)」**、**「展开侧栏 (`left_panel_open`)」** 以及中部的 **「折叠自定义文件夹 (`unfold_less`)」** 3 枚图标全部整体偏右 **`+1.5px ~ +2.0px`**（`x = 50.0 ~ 50.5`），且右边框被 `overflow: hidden` 截掉 1px！
+- **精确根因**：
+  1. `index.html` 加载的 Google Fonts 样式定义了**未分层（unlayered）**的 `.material-symbols-outlined { font-size: 24px; }`；在 Tailwind CSS v4 中，未分层规则优先级高于 `@layer utilities`，导致 `text-[19px]` / `text-[18px]` 全部失效，图标实际按 **`24px × 24px`**（`width: 1em`）渲染；
+  2. 下方文件夹图标在 `<span className="material-symbols-outlined ... shrink-0">` 中带有 `shrink-0`，因此在 `w-5`（`20px`）居中槽内向左右对称各溢出 2px，视觉中心仍保住 `48.5`；
+  3. 而上述 3 枚偏右图标**遗漏了 `shrink-0`**，在 `w-5`（`20px`）flex 槽内被压缩到 `20px` 宽，但内部 `24px` 字形从左侧起排并向右溢出被 `overflow: hidden` 裁切，直接造成视觉右偏 2px 与右边框残缺！
+
+#### 二、彻底根治方案（`src/components/MailFolderStrip.tsx`）
+1. **统一全部桌面侧栏行的图标槽几何（14 枚图标 0.0px 绝对对齐）**：
+   - 将桌面侧栏所有按钮（写新邮件、展开/收起按钮、动画覆盖层接力展开钮、核心系统文件夹、自定义文件夹折叠钮、自定义文件夹项、个人标签项）的水平内边距统一改为 **`pl-2 pr-2`**（`8px`），图标槽统一升级为 **`w-6 h-6 shrink-0 inline-flex items-center justify-center`**（`24px × 24px`）；
+   - 精确像素账：`<aside>` `px-1.5`（`6px`）+ 按钮 `pl-2`（`8px`）+ 图标槽 `w-6`（`24px`）+ `pr-2`（`8px`）+ `6px` = **`52px`**，展开态与收起态图标中心全部死锁在 **`26.0px`**！
+2. **用 Tailwind v4 `!` 修饰符（`text-[20px]!` / `text-[18px]!`）突破 Google Fonts 未分层 `24px` 覆盖，并全量补齐 `shrink-0`**：
+   - 侧栏所有 `.material-symbols-outlined` 统一补齐 **`shrink-0`**，并使用 **`text-[20px]!`**（自定义文件夹折叠钮 `unfold_more`/`unfold_less` 用 `text-[18px]!`），确保字号真正按 `20px` / `18px` 生效，在 `24×24px` 槽内绝对居中、0 裁切、0 偏移；
+   - 同步为本规格书第 2 节中 `MainInboxView.tsx` 桌面中栏顶栏的 `sync` / `done_all` / `checklist`（`text-[18px]!`）与 `delete_sweep`（`text-[15px]!`）加上 `!` 与 `shrink-0`，彻底避免 `24px` 大图标撑爆 `28×28` 紧凑按钮！
+
+---
+
+### 4. QA 排雷与验收清单
 1. **前端构建门禁**：`fnm exec --using=22 cmd /c "npx tsc --noEmit && npm run build"` 退出码 `0`。
 2. **窄屏极限验证**：在 `md`（`320px`）、`lg`（`340px`）、`xl`（`360px`）中栏宽度下，切入「已删除（含未读）」「收件箱」「长名称自定义文件夹」及「叠加标签筛选」四种场景：标题完整清晰不挤字、无任何重叠、所有按钮（清空已删除 / 同步 / 全部已读 / 批量选择）功能与确认弹窗均保持原样。
-3. **无回归**：移动端（`< md`）顶栏与侧栏右键「清空已删除」均保持原样零影响。
+3. **收起态垂直中轴线验证**：将侧边栏收起至 `52px` 窄图标列，自上而下「写新邮件 / 展开侧栏 / 收件箱 / 已发送 / 草稿箱 / 归档 / 已删除 / 垃圾邮件 / 折叠自定义文件夹 / 自定义文件夹 / 标签圆点」全部 14 枚图标严格居中对齐同一条垂直中轴线，零偏移、零右边框裁切，且展开/收起动画过渡期间图标 0px 横向抖动。
+4. **无回归**：移动端（`< md`）顶栏与抽屉、侧栏右键菜单与弹窗均保持原样零影响。
 
-### 4. 改动文件范围
-- `src/views/MainInboxView.tsx`（仅桌面中栏标题区约 110 行精简重构）
+### 5. 改动文件范围
+- `src/views/MainInboxView.tsx`（桌面中栏标题区防挤压重构 + 回收站独立清空条 + 顶栏图标字号 `!` 加固）
+- `src/components/MailFolderStrip.tsx`（桌面侧栏统一 `pl-2 pr-2` + `w-6 h-6` 图标槽 + 全量补齐 `shrink-0` 与 `text-[20px]!` / `text-[18px]!`）
 
-### 5. 给施工 AI 的可直接复制指令
-> 请严格参照本规格书第 1–4 节及仓库根目录 `GEMINI.md` 施工，完整 Prompt 见本次架构师对话输出《AI Studio 施工专用 Prompt》。
+### 6. 给施工 AI 的可直接复制指令
+> 请严格参照本规格书第 1–5 节及仓库根目录 `GEMINI.md` 施工，完整 Prompt 见本次架构师对话输出《AI Studio 施工专用 Prompt》。
