@@ -9,6 +9,7 @@
 
 ## 待补齐架构加固与演进池 (Backlog)
 - [x] **P0 - 历史邮件分页跳年断层根治（按真实 `INTERNALDATE` 时间倒序分页 + 废除 `MIN(remote_uid)` 锚点截断）**：彻底修复“今年 5 月下一封直接跳到 2020 年、中间年份缺失”的 3 重根因——废除 `select_older_uids_batch` 中 `u < MIN(remote_uid)` 过滤导致的早期小 UID 锚点中毒跳过中间数年邮件；引入压缩序列段 `UID FETCH (UID INTERNALDATE)` 与进程级 TTL 缓存，使初次同步（30 封）与「加载更早邮件」均严格按真实服务器接收时间 `(internal_date DESC, uid DESC)` 从新到旧无缝推进（免疫腾讯企业邮/迁移邮箱非单调 UID 与移回老邮件大 UID），且初次同步游标取服务器最大 UID 防止旧邮件误触发新来信通知；全量正文拉取补齐 `INTERNALDATE` 与合法日期区间兜底
+- [ ] **P1 - 桌面端侧边栏 60fps GPU 合成平滑展开/收起过渡动画**：彻底解决早期 `transition-[width]` 每帧引发右侧富文本 HTML `iframe` 与三栏全页 Reflow 卡顿、以及后来删掉动画过于生硬的痛点——采用「双阶段 GPU 合成滑动（`translate3d` + `clip-path`）+ 0 帧动画期重排 + 0px 右边缘露白 + 图标水平锚点纹丝不动 + 文字平滑淡入淡出」，同步覆盖 `MainInboxView` 与 `DraftsView`，并顺带为自定义文件夹分组补齐 CSS Grid `grid-template-rows` 顺滑折叠过渡与 `prefers-reduced-motion` 无障碍降级
 - [ ] **P0 - 安全边界加固**：确认 `aiClient.ts` 的 API 请求走 Rust 后端转发，确保解密后的 API Key 彻底不出 Rust 内存
 - [ ] **P0 - Android / 鸿蒙卓易通端加密备份文件选择与导出修复**：移除移动端 `<input type="file">` 对自定义扩展名 `.linenbackup` 的 `accept` 过滤（解决 Tauri/wry `MimeTypeMap` 丢弃未知后缀导致文件置灰不可选），在 `MainActivity.kt` 新增原生 Android SAF（`ACTION_OPEN_DOCUMENT` / `ACTION_CREATE_DOCUMENT` + `ACTION_SEND`）JS Bridge `LinenAndroidBackup` 彻底兼容鸿蒙卓易通与各类安卓 ROM，并加固 `isMobileUserAgent` 鸿蒙 UA 识别防止误走桌面空命令
 - [x] **P1 - Monorepo 合并与统一 Rust 后端（`crates/linenmail-core` + `crates/linenmail-ohos` + `harmony/`）**：保住根目录 React + Tauri 结构零破坏，将鸿蒙原生 ArkUI 工程脱敏迁入 `harmony/`，抽离零 Tauri 依赖的纯 Rust 共享引擎 `crates/linenmail-core`，通过独立入口 `path` 依赖保持既有 Win/macOS/Android CI 路径不变，鸿蒙端经 `napi-ohos`（`ohrs`）编译 `liblinenmail_ohos.so` 对接原生前端
@@ -4457,6 +4458,113 @@ LinenMail/                                # 唯一 Git 仓库
 ### 4. 改动文件范围
 - `crates/linenmail-core/src/mail_protocol.rs`（核心改造：序列压缩、`(UID INTERNALDATE)` 轻量拉取与进程级 TTL 缓存、`select_older_uids_by_time`、初次同步 30 封时间排序与水位线游标加固、`resolve_email_timestamp_ms`、`fetch_and_store_uids` 补充 `INTERNALDATE` + 4 组单测）
 - （可选清理）`crates/linenmail-core/src/db.rs`：保持 `get_oldest_remote_uid` 向后兼容（仅作 `UID SEARCH ALL` 与 `UID 1:*` 双失败时的最后回退），零 SQLite 表结构变更。
+
+### 5. 给施工 AI 的可直接复制指令
+> 请严格参照本规格书第 1–4 节及仓库根目录 `GEMINI.md` 施工，完整 Prompt 见本次架构师对话输出《AI Studio 施工专用 Prompt》。
+
+
+---
+
+## 功能规格书：桌面端侧边栏 60fps GPU 合成平滑展开/收起过渡动画 (Smooth GPU-Composited Sidebar Collapse Animation Spec)
+
+> **制定日期**：2026-12-30
+> **架构基线**：`c20a698`
+> **涉及平台**：纯主仓前端 React（`src/components/MailFolderStrip.tsx`、`src/views/MainInboxView.tsx`、`src/views/DraftsView.tsx`、`src/index.css`；零 Rust / SQLite / IPC 变更，移动端 `< md` 零干扰）
+
+---
+
+### 1. 历史卡顿根因与设计目标
+
+1. **为什么之前 `transition-[width] duration-200` 会卡成 PPT（并在 `70fc2f7` 被直接移除）？**
+   - 三栏 Flex 布局中，`<aside>` 宽度的每一帧动画（200ms × 60fps ≈ 12 帧）都会连带改变右侧 `<article class="flex-1">` 的可用宽度，迫使右侧重型 HTML 邮件 `iframe`、长段落排版、表格与图片**每帧触发整页 Reflow + Repaint**；
+   - 中间 120 条邮件列表卡片随 X 坐标每帧偏移而全量重绘；
+   - 旧版文件夹按钮使用 `transition-all` 且文字节点在切换瞬间直接卸载/挂载，造成文字折行闪烁与图标左右跳动。
+2. **本次改造目标**：
+   - **真正的 60/120fps 零卡顿**：220ms 过渡期间右侧邮件阅读区与 HTML `iframe` **0 次 Layout 重排**（仅在开始或结束静止帧执行 1 次最终 Layout），全动画 100% 走 GPU Compositor（`transform: translate3d` + `clip-path` + `opacity`）；
+   - **0px 右边缘露白、0px 图标跳动**：展开与收起全过程左右列严丝合缝，窗口最右侧绝不露出背景底色，所有文件夹图标水平 X 坐标原地不动，仅文字与计数徽章平滑淡入/淡出；
+   - **双视图一致体验**：`MainInboxView`（收件箱）与 `DraftsView`（草稿箱）共用同一套内聚在 `MailFolderStrip` 内的动画引擎。
+
+---
+
+### 2. 核心架构方案（零第三方库，Web Animations API + CSS 合成层）
+
+#### 模块一：三栏右侧内容区极简包装（`MainInboxView.tsx` & `DraftsView.tsx`）
+- 在 `MainInboxView.tsx` 与 `DraftsView.tsx` 中各自新增 `const contentPanRef = useRef<HTMLDivElement | null>(null);`；
+- 将 `<MailFolderStrip layout="sidebar" ... />` 之后的「中间列表 `<section>` + 右侧阅读/预览 `<article>`」包裹在一个轻薄 Flex 容器中：
+  ```tsx
+  <div
+    ref={contentPanRef}
+    className="flex-1 min-w-0 min-h-0 flex flex-col md:flex-row gap-3 lg:gap-4"
+  >
+    {/* 原有中间列与右侧列完全保持不变 */}
+  </div>
+  ```
+- 将 `contentPanRef` 作为可选 prop 透传给 `<MailFolderStrip layout="sidebar" contentPanRef={contentPanRef} ... />`；
+- **移动端零回归**：`< md` 时侧栏 `<aside>` 为 `hidden`，该包装 `div` 独占 `<main>` 且保持原有 `mobileDetailOpen` 切换逻辑，100% 像素级零变化。
+
+#### 模块二：双阶段 GPU 合成过渡引擎（全内聚于 `src/components/MailFolderStrip.tsx`）
+定义统一参数：
+- 收起态固定宽度 `COLLAPSED_SIDEBAR_WIDTH = 52`；
+- 展开态宽度辅助函数 `getExpandedSidebarWidth()`（与 Tailwind 断点 `w-[196px] lg:w-[212px] xl:w-[220px]` 像素级对齐：`< 1024 → 196`, `1024..1279 → 212`, `>= 1280 → 220`）；
+- 动效曲线：`SIDEBAR_ANIM_DURATION_MS = 220`，`SIDEBAR_ANIM_EASING = 'cubic-bezier(0.22, 1, 0.36, 1)'`（温润自然快出慢停，契合素笺纸张质感）。
+
+状态设计：
+- `collapsed`（持久化至 `localStorage`，代表用户最终意图）；
+- `layoutCollapsed`（决定 `<aside>` 当前真实 Flex 占位宽是 `52px` 还是展开宽）；
+- `animPhase: 'idle' | 'collapsing' | 'expanding'` 与 `animDeltaRef` / `activeAnimsRef`（保存当前 `Animation[]` 引用以支持随时安全打断）。
+
+**1. 收起流程（展开 `W_exp` → 收起 `52px`）**：
+- 若 `prefers-reduced-motion: reduce` 或非桌面态：直接同步切换 `collapsed = true` + `layoutCollapsed = true`（0ms 直切）；
+- 否则：
+  1. 关闭已打开的右键菜单 `setCtxMenu(null)` 并取消任何未完旧动画；
+  2. 实测当前 `<aside>` 宽度 `expandedWidth = Math.round(asideRef.current?.getBoundingClientRect().width || getExpandedSidebarWidth())`，计算 `delta = Math.max(0, expandedWidth - 52)`；
+  3. 立即设置 `layoutCollapsed = true`（`<aside>` 占位一步缩到 `52px`，右侧内容区宽度立刻变为 `W - 52`，**全程仅此 1 次 Layout**）且 `animPhase = 'collapsing'`；
+  4. 在 `useLayoutEffect` 中同步启动两组 GPU 动画：
+     - **右侧内容包装层 `contentPanRef.current`**：临时设 `willChange = 'transform'`，执行 `animate([{ transform: \`translate3d(\${delta}px, 0, 0)\` }, { transform: 'translate3d(0, 0, 0)' }], { duration: 220, easing })`（视觉上左边缘从 `W_exp` 丝滑左移至 `52px`，右边缘从 `W + delta` 滑回 `W`，**0 白边、0 帧 Reflow**！）；
+     - **侧栏覆盖面板（`absolute top-0 left-0 bottom-0`，宽 `expandedWidth`，暖纸底色 `bg-light-surface`，`overflow-hidden`）**：执行 `animate([{ clipPath: 'inset(0px 0px 0px 0px round 12px)' }, { clipPath: \`inset(0px \${delta}px 0px 0px round 12px)\` }], { duration: 220, easing })`，同时内部文字/徽章层在 `110ms` 内 `opacity: 1 → 0` + `translateX: 0 → -6px` 平滑淡出；
+  5. 动画 `onfinish` 后清除 `willChange` 并置 `animPhase = 'idle'`，静态落位到纯净 `52px` 窄图标列！
+
+**2. 展开流程（收起 `52px` → 展开 `W_exp`）**：
+- 若 `prefers-reduced-motion: reduce` 或非桌面态：直接同步切换 `collapsed = false` + `layoutCollapsed = false`；
+- 否则：
+  1. 关闭右键菜单并取消旧动画；计算 `expandedWidth = getExpandedSidebarWidth()`、`delta = Math.max(0, expandedWidth - 52)`；
+  2. **先保持 `layoutCollapsed = true`**（右侧内容区维持 `W - 52` 宽度，**0 次 Layout 且右边缘绝不露出 1px 背景底色！**），设置 `animPhase = 'expanding'`；
+  3. 在 `useLayoutEffect` 中同步启动两组 GPU 动画：
+     - **右侧内容包装层 `contentPanRef.current`**：临时设 `willChange = 'transform'`，执行 `animate([{ transform: 'translate3d(0, 0, 0)' }, { transform: \`translate3d(\${delta}px, 0, 0)\` }], { duration: 220, easing, fill: 'forwards' })`（平滑右移让位，右边缘从 `W` 滑向 `W + delta` 被 `<main class="overflow-hidden">` 干净裁切，**0 白边**！）；
+     - **侧栏覆盖面板（`absolute top-0 left-0 bottom-0`，宽 `expandedWidth`，`bg-light-surface`）**：执行 `animate([{ clipPath: \`inset(0px \${delta}px 0px 0px round 12px)\` }, { clipPath: 'inset(0px 0px 0px 0px round 12px)' }], { duration: 220, easing })` 平滑揭开，文字与徽章延迟 `35ms` 在 `165ms` 内 `opacity: 0 → 1` + `translateX(-6px → 0)` 温润浮现；
+  4. 动画 `onfinish` 时，在同步回调中先 `setLayoutCollapsed(false)` + `setAnimPhase('idle')`，并在紧随的 `useLayoutEffect` 中立刻 `cancel()` 掉 `fill: 'forwards'` 的 `transform` 与移除 `willChange`——视觉左边缘与布局左边缘同在 `expandedWidth` 处像素级无缝交接，**零闪跳**！
+
+#### 模块三：细节防雷、图标零跳动与自定义文件夹分组平滑折叠
+1. **动画期间解除 `contain: layout` 裁切**：
+   - 静止态（`animPhase === 'idle'`）保留 `[contain:layout_style]`；
+   - 动画期（`animPhase !== 'idle'`）临时切为 `relative z-20 overflow-visible [contain:style]`，确保 `absolute` 宽面板能完整超出 `52px` 占位盒被自身 `clip-path` 平滑揭开/收拢，绝不被 `contain: layout` 截断！
+2. **图标水平锚点 0px 跳动对齐**：
+   - 桌面侧栏统一左右内边距 `px-1.5`（`6px`），收起态 `52px` 内内容宽精确 `40px`；
+   - 「写新邮件」按钮与系统/自定义文件夹行图标统一左对齐定位（按钮左侧 `pl-2.5` + `20px` 图标），无论展开态还是收起态，图标中心 X 坐标严格钉死在同一垂直线上，动画时纹丝不动；
+   - 全部文字与徽章强制 `whitespace-nowrap shrink-0`，彻底杜绝过渡期折行闪烁。
+3. **快速连点、窗口缩放与卸载安全守卫**：
+   - 使用递增 `animRunIdRef` 防止过期动画的 `onfinish` 回调错改新状态；
+   - 监听 `window.resize`（仅 `animPhase !== 'idle'` 时）：窗口缩放立即取消动画并直接提交到目标静止态；
+   - 组件卸载时清理全部 `Animation` 实例与 `contentPanRef.current.style.willChange = ''`，杜绝任何样式残留或内存泄漏。
+4. **顺手补齐自定义文件夹分组折叠过渡（`MailFolderStrip.tsx` + `src/index.css`）**：
+   - 展开态侧栏及移动端抽屉中，点击「自定义文件夹」折叠标题行时，使用现代 CSS Grid 过渡（`grid-template-rows: 1fr` ↔ `0fr`，`200ms cubic-bezier(0.22, 1, 0.36, 1)`，子容器 `overflow-hidden`）+ 折叠箭头 `transition-transform duration-200` 旋转，收起/展开同样温润顺滑。
+
+---
+
+### 3. QA 排雷与验收清单
+1. **前端零错构建**：`fnm exec --using=22 cmd /c "npx tsc --noEmit && npm run build"` 退出码 `0`。
+2. **核心视觉与性能自检**：
+   - 打开一封长富文本 HTML 邮件，反复点击侧边栏收起/展开：画面 60fps 丝滑无掉帧，右侧窗口边缘无露白、无闪跳；
+   - 1 秒内快速连续点击收起/展开 5 次：动画立即反向打断衔接，最终状态与按钮图标一致，不会卡死在偏移态；
+   - 展开态与收起态右键文件夹菜单、重命名弹窗、删除确认弹窗（Portal 至 `document.body`）依旧完整正常，且点击收起/展开会自动关闭右键菜单；
+   - 草稿箱视图 (`DraftsView`) 同样拥有完全一致的丝滑侧边栏过渡动画；
+   - 移动端（`< 768px`）抽屉交互无任何回归。
+
+### 4. 改动文件范围（纯前端）
+- `src/components/MailFolderStrip.tsx`（双阶段 GPU 合成侧栏过渡引擎、图标零跳动对齐、自定义文件夹 CSS Grid 折叠过渡）
+- `src/views/MainInboxView.tsx`（右侧两列包裹 `contentPanRef` 并透传）
+- `src/views/DraftsView.tsx`（右侧两列包裹 `contentPanRef` 并透传）
+- `src/index.css`（可选补充侧栏平滑淡入/折叠辅助类及 `prefers-reduced-motion` 兜底）
 
 ### 5. 给施工 AI 的可直接复制指令
 > 请严格参照本规格书第 1–4 节及仓库根目录 `GEMINI.md` 施工，完整 Prompt 见本次架构师对话输出《AI Studio 施工专用 Prompt》。
