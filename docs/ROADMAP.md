@@ -11,6 +11,7 @@
 - [x] **P0 - 历史邮件分页跳年断层根治（按真实 `INTERNALDATE` 时间倒序分页 + 废除 `MIN(remote_uid)` 锚点截断）**：彻底修复“今年 5 月下一封直接跳到 2020 年、中间年份缺失”的 3 重根因——废除 `select_older_uids_batch` 中 `u < MIN(remote_uid)` 过滤导致的早期小 UID 锚点中毒跳过中间数年邮件；引入压缩序列段 `UID FETCH (UID INTERNALDATE)` 与进程级 TTL 缓存，使初次同步（30 封）与「加载更早邮件」均严格按真实服务器接收时间 `(internal_date DESC, uid DESC)` 从新到旧无缝推进（免疫腾讯企业邮/迁移邮箱非单调 UID 与移回老邮件大 UID），且初次同步游标取服务器最大 UID 防止旧邮件误触发新来信通知；全量正文拉取补齐 `INTERNALDATE` 与合法日期区间兜底
 - [x] **P1 - 桌面端侧边栏 60fps GPU 合成平滑展开/收起过渡动画**：彻底解决早期 `transition-[width]` 每帧引发右侧富文本 HTML `iframe` 与三栏全页 Reflow 卡顿、以及后来删掉动画过于生硬的痛点——采用「双阶段 GPU 合成滑动（`translate3d` + `clip-path`）+ 0 帧动画期重排 + 0px 右边缘露白 + 图标水平锚点纹丝不动 + 文字平滑淡入淡出」，同步覆盖 `MainInboxView` 与 `DraftsView`，并顺带为自定义文件夹分组补齐 CSS Grid `grid-template-rows` 顺滑折叠过渡与 `prefers-reduced-motion` 无障碍降级
 - [x] **P1 - PC 桌面端禁用浏览器默认右键菜单与高危快捷键（去网页套壳感 + 素笺原生文本编辑/链接菜单）**：彻底移除 Edge WebView2 默认弹出的「返回 / 刷新 / 另存为 HTML / 打印 / 更多工具共享」网页菜单，在保留已有文件夹与邮件业务右键菜单的前提下，为输入框/写信编辑器提供素笺风格「剪切 / 复制 / 粘贴 / 全选」、为正文划词与链接提供「复制 / 复制链接 / 浏览器打开」轻浮层菜单，并在生产环境桌面端拦截 `F5`/`Ctrl+R`/`Ctrl+P`/`Ctrl+S`/`Ctrl+U`/`Alt+←→` 防整页重载与误打断，开发模式保留调试快捷键且移动端零干扰
+- [ ] **P1 - 桌面端列表顶栏防挤压重构（「已删除」标题被挤成半字与按钮重叠根治）**：重构 `MainInboxView.tsx` 桌面端中栏（`320–360px`）标题栏，将「同步」按钮与「全部已读 / 批量选择」统一收敛为 `28×28` 清爽图标按钮组，压缩冗余双计数，将「清空已删除」危险操作与激活态 `tagFilter` 移至标题正下方独立轻条，彻底根治「已删除」及长自定义文件夹名被挤成半字重叠并隔离误点清空风险
 - [ ] **P0 - 安全边界加固**：确认 `aiClient.ts` 的 API 请求走 Rust 后端转发，确保解密后的 API Key 彻底不出 Rust 内存
 - [ ] **P0 - Android / 鸿蒙卓易通端加密备份文件选择与导出修复**：移除移动端 `<input type="file">` 对自定义扩展名 `.linenbackup` 的 `accept` 过滤（解决 Tauri/wry `MimeTypeMap` 丢弃未知后缀导致文件置灰不可选），在 `MainActivity.kt` 新增原生 Android SAF（`ACTION_OPEN_DOCUMENT` / `ACTION_CREATE_DOCUMENT` + `ACTION_SEND`）JS Bridge `LinenAndroidBackup` 彻底兼容鸿蒙卓易通与各类安卓 ROM，并加固 `isMobileUserAgent` 鸿蒙 UA 识别防止误走桌面空命令
 - [x] **P1 - Monorepo 合并与统一 Rust 后端（`crates/linenmail-core` + `crates/linenmail-ohos` + `harmony/`）**：保住根目录 React + Tauri 结构零破坏，将鸿蒙原生 ArkUI 工程脱敏迁入 `harmony/`，抽离零 Tauri 依赖的纯 Rust 共享引擎 `crates/linenmail-core`，通过独立入口 `path` 依赖保持既有 Win/macOS/Android CI 路径不变，鸿蒙端经 `napi-ohos`（`ohrs`）编译 `liblinenmail_ohos.so` 对接原生前端
@@ -4653,3 +4654,57 @@ PC 桌面端当前未做全局 WebView 右键拦截，在空白区、阅读区�
 
 ### 6. 给施工 AI 的可直接复制指令
 > 请严格参照本规格书第 1–5 节及仓库根目录 `GEMINI.md` 施工，完整 Prompt 见本次架构师对话输出《AI Studio 施工专用 Prompt》。
+
+
+---
+
+## 功能规格书：桌面端列表顶栏防挤压重构（「已删除」标题被挤成半字与按钮重叠根治）(Desktop List Header Anti-Crowding Spec)
+
+> **制定日期**：2026-12-30
+> **架构基线**：`4020ffa`（v1.3.0）
+> **涉及平台**：纯主仓前端 1 个文件 `src/views/MainInboxView.tsx`（第 2549–2663 行，零后端 / SQLite / 移动端回归）
+
+---
+
+### 1. 真机反馈与像素级根因
+
+桌面端中间列表栏（`md:w-[320px] lg:w-[340px] xl:w-[360px]`）扣掉内边距仅宽 `312–352px`。
+当前 `src/views/MainInboxView.tsx:2551-2662` 在标题行右侧 `<div className="flex items-center gap-1.5 shrink-0">` 中同时横向塞入了 **6 个不可收缩元素**：
+- `[清空已删除]`（~96px）+ `[同步]`（~64px）+ `共 34 封`（~46px）+ `27 未读`（~52px）+ `done_all`（28px）+ `checklist`（28px）+ 间距（30px）≈ **`344px`**！
+- 结果左侧 24px 标题 `<h1>`（「已删除」约 72px）被直接挤剩 0–16px，仅露出半个字「已」并与右侧按钮视觉踩踏；同理，长名称自定义文件夹或激活 `tagFilter` 标签徽章时也会触发同类挤压裁切。
+
+---
+
+### 2. 极简分层重构方案（`src/views/MainInboxView.tsx` 桌面中栏标题区）
+
+#### 一、顶行（Row 1）：纯净「标题 + 单轨计数微徽章 + 统一 28×28 图标动作组」
+- **左侧（`flex items-center gap-2 min-w-0 flex-1`）**：
+  - 文件夹标题 `<h1>`：保留 `font-headline text-headline-lg text-light-on-surface truncate min-w-0`，`title` 悬停展示完整文件夹名与计数摘要（如 `已删除 · 共 34 封，27 封未读`）；
+  - 紧随标题后的紧凑计数微信息（`shrink-0`）：
+    - 非搜索态：当 `unreadCount > 0` 时，显示紧凑未读微徽章（`27 未读`，`px-1.5 py-0.5 rounded-md bg-light-primary/10 text-light-primary font-mono text-[11px] font-semibold leading-none`）；当 `unreadCount === 0` 时，仅以淡色等宽字显示简洁总数（如 `34 封` / `12 组`），彻底消除「共 34 封」与「27 未读」双坨占位；
+    - 搜索态：下方已有完整的「本地全文匹配 N 封」状态栏，顶行不再重复堆叠「找到 N 封」。
+- **右侧动作图标组（`flex items-center gap-0.5 shrink-0`）**：
+  - 将「同步此文件夹」由带文字宽按钮统一瘦身为 **`28×28` 紧凑图标按钮**（`w-7 h-7 rounded-lg`，图标 `sync`，同步中 `animate-spin`，`aria-label` 与 `title` 清晰标明「同步此文件夹」），与旁边的 `done_all`（全部标为已读）与 `checklist`（批量选择）视觉高度与间距 100% 统一；
+  - 右侧总宽收敛至 **≤ 88px**，即使在最窄的 `md:w-[320px]` 桌面列中，左侧标题与未读徽章依然享有 **220px+** 充裕空间，彻底杜绝任何挤压与重叠。
+
+#### 二、上下文专属轻条（Row 1.5 — 仅在需要时出现，零日常噪音）
+1. **「已删除」非空清空条（`activeFolder === 'trash' && folderEmails.length > 0 && onEmptyTrash && !isSearching`）**：
+   - 置于标题行下方、分段筛选条上方，采用柔和浅红暖纸轻提示条（`flex items-center justify-between gap-2 px-2.5 py-1.5 rounded-lg bg-light-error-container/35 border border-light-error/15`）：
+     - 左侧：轻巧提示文案 `共 ${folderEmails.length} 封已删除邮件`（`font-body text-label-sm text-light-on-surface-variant truncate`）；
+     - 右侧：克制醒目的危险操作按钮 **`[delete_sweep 清空已删除]`**（`shrink-0 inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-light-error/10 hover:bg-light-error/18 text-light-error font-label text-label-sm whitespace-nowrap transition-colors cursor-pointer disabled:opacity-60`），点击照常打开既有二次确认弹窗 `setEmptyTrashConfirmOpen(true)`。
+   - **安全增益**：将高危「清空已删除」与高频「同步 / 全部已读」物理分层隔离，消除误触清空风险。
+2. **标签筛选激活态（`tagFilter` 非空）**：
+   - 独立置于标题行下方的一行紧凑芯片条（`flex items-center gap-1.5`），确保长标签名绝不挤占主标题宽度。
+
+---
+
+### 3. QA 排雷与验收清单
+1. **前端构建门禁**：`fnm exec --using=22 cmd /c "npx tsc --noEmit && npm run build"` 退出码 `0`。
+2. **窄屏极限验证**：在 `md`（`320px`）、`lg`（`340px`）、`xl`（`360px`）中栏宽度下，切入「已删除（含未读）」「收件箱」「长名称自定义文件夹」及「叠加标签筛选」四种场景：标题完整清晰不挤字、无任何重叠、所有按钮（清空已删除 / 同步 / 全部已读 / 批量选择）功能与确认弹窗均保持原样。
+3. **无回归**：移动端（`< md`）顶栏与侧栏右键「清空已删除」均保持原样零影响。
+
+### 4. 改动文件范围
+- `src/views/MainInboxView.tsx`（仅桌面中栏标题区约 110 行精简重构）
+
+### 5. 给施工 AI 的可直接复制指令
+> 请严格参照本规格书第 1–4 节及仓库根目录 `GEMINI.md` 施工，完整 Prompt 见本次架构师对话输出《AI Studio 施工专用 Prompt》。
