@@ -1,9 +1,9 @@
 # LinenMail 架构与质量验收报告 (Review Report)
 
-- **验收批次**：桌面端侧边栏 60fps GPU 合成平滑展开/收起过渡动画
-- **验收提交**：`fd2f21d`（`feat(sidebar): add smooth animations for folder sidebar collapse/expand`）
+- **验收批次**：PC 桌面端禁用浏览器默认右键菜单与原生上下文菜单治理
+- **验收提交**：`101c845`（`feat(desktop): add context menu guard component`）
 - **验收时间**：2026-12-30
-- **最终结论**：**[PASS]**（严格限定 4 个前端文件精准落地，前后端编译门禁全绿，零动画期 Reflow、零右边缘露白、零图标跳动，支持中途反向物理打断与自定义文件夹 CSS Grid 折叠过渡，零架构红线违规）
+- **最终结论**：**[PASS]**（严格限定 2 个前端文件精准落地，前后端编译门禁全绿，5 类右键上下文分流与生产桌面高危快捷键防护完备，零业务菜单冲突、零移动端回归、零内存泄漏）
 
 ---
 
@@ -11,28 +11,28 @@
 
 | 校验项 | 执行命令 | 结果 | 详情 |
 | :--- | :--- | :--- | :--- |
-| **前端类型与生产构建** | `fnm exec --using=22 cmd /c "npx tsc --noEmit && npm run build"` | **PASS** | Node `v22.21.1`，0 TS Error，Vite `613ms` 打包成功 |
-| **Tauri 桌面后端编译检查** | `cargo check --manifest-path src-tauri/Cargo.toml` | **PASS** | 0 Error（`3.28s`，本轮零 Rust / SQLite / IPC 改动） |
-| **架构范围与零越界检查** | `git show --stat fd2f21d` | **PASS** | 严格仅改 `MailFolderStrip.tsx`、`index.css`、`MainInboxView.tsx`、`DraftsView.tsx` 4 个文件 |
+| **前端类型与生产构建** | `fnm exec --using=22 cmd /c "npx tsc --noEmit && npm run build"` | **PASS** | Node `v22.21.1`，0 TS Error，Vite `635ms` 打包成功 |
+| **Tauri 桌面后端编译检查** | `cargo check --manifest-path src-tauri/Cargo.toml` | **PASS** | 0 Error（`3.91s`，零 Rust / SQLite / IPC 改动） |
+| **架构范围与零越界检查** | `git show --stat 101c845` | **PASS** | 严格仅新建 `DesktopContextMenuGuard.tsx` 与修改 `src/main.tsx` |
 
 ---
 
 ## 二、架构师与 QA 排雷审查结论
 
-1. **双阶段 GPU 合成引擎与零闪跳交接（`src/components/MailFolderStrip.tsx`）**：
-   - 收起态（`collapsing`）立即提交 `layoutCollapsed = true`（右侧仅 1 次 Layout），`contentPanRef` 以 `translate3d(+Δ → 0)` 与侧栏覆盖层 `clipPath: inset(0 → Δ round 12px)` 同步 GPU 滑动；
-   - 展开态（`expanding`）先保持 `layoutCollapsed = true`（0 次动画期重排、0px 右边缘露白），`contentPanRef` 以 `translate3d(0 → +Δ)` (`fill: 'forwards'`) 右移让位、侧栏覆盖层 `clipPath` 同步揭开，动画结束 `onfinish` 后由 `useLayoutEffect` 在下帧 Paint 前同步 `cancel()` 动画与移除 `willChange`，实现像素级零跳变无缝交接；
-   - 中途反向打断逻辑完备：取消旧动画前实时通过 `DOMMatrixReadOnly(getComputedStyle(el).transform).m41` 读取当前视觉位移，按剩余距离比例动态缩放 `duration`（最低 `90ms`），并用递增 `animRunIdRef` 隔离过期回调；
-   - 动画期间 `<aside>` 正确切为 `relative z-20 overflow-visible [contain:style]`，避免 `[contain:layout_style]` 裁切覆盖面板；静止态恢复 `[contain:layout_style]`，且原有 `createPortal(..., document.body)` 右键菜单与重命名/删除弹窗零回归，切换时同步清空 `ctxMenu`。
-2. **视觉锚点、无障碍与双视图一致体验（`MainInboxView.tsx`、`DraftsView.tsx`、`index.css`）**：
-   - 桌面侧栏统一 `px-1.5` + 行内 `pl-2.5` + `w-5` 图标盒，展开态、收起态与动画覆盖层图标中心全部严格锁死在 `26px`（0px 左右跳动）；收起时 `left_panel_open` 反向淡入接力（`.linen-sidebar-fade-inv`），并利用 `savedScrollTopRef` 保持列表滚动位置；
-   - `MainInboxView` 与 `DraftsView` 均已接入 `contentPanRef` 包装右侧两列，移动端 `< md` 零视觉回归；
-   - 自定义文件夹列表升级为 `.linen-collapse-grid`（`grid-template-rows: 1fr ↔ 0fr` + `tabIndex={-1}` + 箭头 `-rotate-90` 过渡），且全面遵守 `prefers-reduced-motion: reduce`。
-3. **内存与事件清理红线**：
-   - `window.resize` 监听、`fallbackTimerRef` 定时器、全部 WAAPI `Animation` 实例与 `contentPanRef.current.style.willChange` 均在取消、结束与组件卸载路径彻底清理，无内存泄漏风险。
+1. **五类桌面右键上下文精细分流（`src/components/DesktopContextMenuGuard.tsx`）**：
+   - **业务菜单零冲突**：冒泡阶段 `contextmenu` 首行判断 `if (e.defaultPrevented) { setMenu(null); return; }`，既 100% 放行侧栏文件夹（`MailFolderStrip`）与邮件列表行（`MainInboxView`）专属右键菜单，又会在打开业务菜单时自动收起可能残留的文本上下文菜单；
+   - **可编辑区域原生编辑菜单**：覆盖 `<input>`（排除非文本类型）、`<textarea>` 与 `contentEditable` 写信编辑器，提供素笺风格「剪切 / 复制 / 粘贴 / 全选」；主动禁止 `type="password"` 密码框右键剪切/复制（允许粘贴授权码），符合安全最佳实践；
+   - **焦点与 React 19 受控保真**：所有菜单按钮绑定 `onMouseDown={(ev) => ev.preventDefault()}` 防失焦；`<input>`/`<textarea>` 通过原生 prototype value setter + `setSelectionRange` + `dispatchEvent(new Event('input', { bubbles: true }))` 保证受控状态同步；`contentEditable` 克隆保存 `Range` 并在操作前还原选区，剪贴板操作具备 `navigator.clipboard` → `execCommand` → 2 秒轻提示「请按 Ctrl+V 粘贴」多层降级；
+   - **阅读区划词与链接菜单**：仅在有划选文字或命中经 `isSafeExternalUrl` 校验的 `http:`/`https:`/`mailto:` 链接时展示「复制 / 复制链接地址 / 在浏览器中打开」，空白处、按钮、设置项及 `ToastOverlayApp`（`silentOnly={isToastWindow}`）彻底静默禁用 Edge 浏览器默认菜单。
+2. **高危浏览器快捷键防护与跨端边界**：
+   - 冒泡阶段 `keydown` 尊重 `e.defaultPrevented`，仅在生产桌面环境（`!import.meta.env.DEV`）拦截 `F5`、`F7`、`Ctrl/Cmd+R`（含 `Shift`）、`Ctrl/Cmd+P`、`Ctrl/Cmd+S`、`Ctrl/Cmd+U`、`Alt+ArrowLeft/ArrowRight`，开发模式完整保留调试快捷键；
+   - 通过 `isMobileUserAgent()` + `window.matchMedia('(pointer: coarse)')` 对移动端/触控端放行，零手势干扰。
+3. **Portal 防裁切与内存清理红线**：
+   - 菜单与提示条统一通过 `createPortal(..., document.body)` 渲染于 `z-[70]`/`z-[75]`，经 `useLayoutEffect` 实测 `getBoundingClientRect()` 做视口 `8px` 边界防溢出裁剪；
+   - 全部全局事件监听（`contextmenu`、`keydown`、`mousedown`、`scroll`、`resize`、`blur`）与 `toastTimerRef` 定时器均在 `useEffect` 清理函数中对称释放，无泄漏隐患。
 
 ---
 
 ## 三、`[架构建议]`（非阻塞）
 
-1. 当用户拥有 `>= 6` 个自定义文件夹并显示「筛选文件夹...」搜索框时，动画态覆盖面板内包含搜索框（淡出至透明）而收起静止态卸载该搜索框，落位瞬间下方图标列会平滑上移约 `42px`；当前体验已相当利落，若未来追求极致细节，可在动画期对搜索框容器叠加轻微高度收拢或保持顶部固定间距。
+1. 当前 `mailto:` 链接右键已支持「复制链接地址」（复制内容为 `mailto:user@example.com`），后续若需进一步细化体验，可为 `mailto:` 额外提供「复制邮箱地址」（剥离 `mailto:` 前缀）或直接跳转写信页预填收件人。
