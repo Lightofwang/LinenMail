@@ -76,6 +76,7 @@ export const DraftsView: React.FC<DraftsViewProps> = ({
   const [mobileNavOpen, setMobileNavOpen] = useState(false);
   const [mobileSearchOpen, setMobileSearchOpen] = useState(false);
   const mobileSearchInputRef = useRef<HTMLInputElement>(null);
+  const contentPanRef = useRef<HTMLDivElement | null>(null);
 
   const isSearching = searchQuery.trim().length > 0;
 
@@ -135,6 +136,7 @@ export const DraftsView: React.FC<DraftsViewProps> = ({
       {/* Desktop Left Column: Vertical Collapsible Folder Sidebar */}
       <MailFolderStrip
         layout="sidebar"
+        contentPanRef={contentPanRef}
         activeFolder={activeFolder}
         isDraftsActive={true}
         inboxUnreadCount={inboxUnreadCount}
@@ -151,6 +153,11 @@ export const DraftsView: React.FC<DraftsViewProps> = ({
         onCreateFolder={onCreateFolder}
       />
 
+      {/* Right Content Pan Wrapper (GPU translate3d target during sidebar collapse/expand) */}
+      <div
+        ref={contentPanRef}
+        className="flex-1 min-w-0 min-h-0 flex flex-col md:flex-row gap-3 lg:gap-4"
+      >
       {/* Middle Column: Account Switcher + Drafts List */}
       <section
         aria-label="草稿列表"
@@ -698,6 +705,7 @@ export const DraftsView: React.FC<DraftsViewProps> = ({
           </>
         )}
       </article>
+      </div>
 
       {/* Mobile Floating Compose FAB (< md list view only) */}
       {!mobileDetailOpen && !mobileNavOpen && !mobileSearchOpen && !isSearching && (

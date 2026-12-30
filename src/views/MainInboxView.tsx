@@ -416,6 +416,7 @@ export const MainInboxView: React.FC<MainInboxViewProps> = ({
   const [summaryError, setSummaryError] = useState<EmailSummaryErrorState | null>(null);
   const summaryReqSeqRef = useRef<number>(0);
   const activeSummaryKeyRef = useRef<string>('');
+  const contentPanRef = useRef<HTMLDivElement | null>(null);
 
   const [ctxMenu, setCtxMenu] = useState<{
     open: boolean;
@@ -2167,6 +2168,7 @@ export const MainInboxView: React.FC<MainInboxViewProps> = ({
       {/* Desktop Left Column: Vertical Collapsible Folder Sidebar */}
       <MailFolderStrip
         layout="sidebar"
+        contentPanRef={contentPanRef}
         activeFolder={activeFolder}
         isDraftsActive={false}
         inboxUnreadCount={inboxUnreadCount}
@@ -2194,6 +2196,11 @@ export const MainInboxView: React.FC<MainInboxViewProps> = ({
         onEmptyTrash={onEmptyTrash ? () => setEmptyTrashConfirmOpen(true) : undefined}
       />
 
+      {/* Right Content Pan Wrapper (GPU translate3d target during sidebar collapse/expand) */}
+      <div
+        ref={contentPanRef}
+        className="flex-1 min-w-0 min-h-0 flex flex-col md:flex-row gap-3 lg:gap-4"
+      >
       {/* Middle Column: Account Switcher + Single-List Triage */}
       <section
         aria-label="邮件列表"
@@ -4988,6 +4995,7 @@ export const MainInboxView: React.FC<MainInboxViewProps> = ({
           </>
         )}
       </article>
+      </div>
 
       {/* Email Right-Click Context Menu */}
       {ctxMenu.open && ctxTargetMail && (
