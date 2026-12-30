@@ -10,6 +10,7 @@
 ## 待补齐架构加固与演进池 (Backlog)
 - [x] **P0 - 历史邮件分页跳年断层根治（按真实 `INTERNALDATE` 时间倒序分页 + 废除 `MIN(remote_uid)` 锚点截断）**：彻底修复“今年 5 月下一封直接跳到 2020 年、中间年份缺失”的 3 重根因——废除 `select_older_uids_batch` 中 `u < MIN(remote_uid)` 过滤导致的早期小 UID 锚点中毒跳过中间数年邮件；引入压缩序列段 `UID FETCH (UID INTERNALDATE)` 与进程级 TTL 缓存，使初次同步（30 封）与「加载更早邮件」均严格按真实服务器接收时间 `(internal_date DESC, uid DESC)` 从新到旧无缝推进（免疫腾讯企业邮/迁移邮箱非单调 UID 与移回老邮件大 UID），且初次同步游标取服务器最大 UID 防止旧邮件误触发新来信通知；全量正文拉取补齐 `INTERNALDATE` 与合法日期区间兜底
 - [x] **P1 - 桌面端侧边栏 60fps GPU 合成平滑展开/收起过渡动画**：彻底解决早期 `transition-[width]` 每帧引发右侧富文本 HTML `iframe` 与三栏全页 Reflow 卡顿、以及后来删掉动画过于生硬的痛点——采用「双阶段 GPU 合成滑动（`translate3d` + `clip-path`）+ 0 帧动画期重排 + 0px 右边缘露白 + 图标水平锚点纹丝不动 + 文字平滑淡入淡出」，同步覆盖 `MainInboxView` 与 `DraftsView`，并顺带为自定义文件夹分组补齐 CSS Grid `grid-template-rows` 顺滑折叠过渡与 `prefers-reduced-motion` 无障碍降级
+- [ ] **P1 - PC 桌面端禁用浏览器默认右键菜单与高危快捷键（去网页套壳感 + 素笺原生文本编辑/链接菜单）**：彻底移除 Edge WebView2 默认弹出的「返回 / 刷新 / 另存为 HTML / 打印 / 更多工具共享」网页菜单，在保留已有文件夹与邮件业务右键菜单的前提下，为输入框/写信编辑器提供素笺风格「剪切 / 复制 / 粘贴 / 全选」、为正文划词与链接提供「复制 / 复制链接 / 浏览器打开」轻浮层菜单，并在生产环境桌面端拦截 `F5`/`Ctrl+R`/`Ctrl+P`/`Ctrl+S`/`Ctrl+U`/`Alt+←→` 防整页重载与误打断，开发模式保留调试快捷键且移动端零干扰
 - [ ] **P0 - 安全边界加固**：确认 `aiClient.ts` 的 API 请求走 Rust 后端转发，确保解密后的 API Key 彻底不出 Rust 内存
 - [ ] **P0 - Android / 鸿蒙卓易通端加密备份文件选择与导出修复**：移除移动端 `<input type="file">` 对自定义扩展名 `.linenbackup` 的 `accept` 过滤（解决 Tauri/wry `MimeTypeMap` 丢弃未知后缀导致文件置灰不可选），在 `MainActivity.kt` 新增原生 Android SAF（`ACTION_OPEN_DOCUMENT` / `ACTION_CREATE_DOCUMENT` + `ACTION_SEND`）JS Bridge `LinenAndroidBackup` 彻底兼容鸿蒙卓易通与各类安卓 ROM，并加固 `isMobileUserAgent` 鸿蒙 UA 识别防止误走桌面空命令
 - [x] **P1 - Monorepo 合并与统一 Rust 后端（`crates/linenmail-core` + `crates/linenmail-ohos` + `harmony/`）**：保住根目录 React + Tauri 结构零破坏，将鸿蒙原生 ArkUI 工程脱敏迁入 `harmony/`，抽离零 Tauri 依赖的纯 Rust 共享引擎 `crates/linenmail-core`，通过独立入口 `path` 依赖保持既有 Win/macOS/Android CI 路径不变，鸿蒙端经 `napi-ohos`（`ohrs`）编译 `liblinenmail_ohos.so` 对接原生前端
@@ -4568,3 +4569,87 @@ LinenMail/                                # 唯一 Git 仓库
 
 ### 5. 给施工 AI 的可直接复制指令
 > 请严格参照本规格书第 1–4 节及仓库根目录 `GEMINI.md` 施工，完整 Prompt 见本次架构师对话输出《AI Studio 施工专用 Prompt》。
+
+
+---
+
+## 功能规格书：PC 桌面端禁用浏览器默认右键菜单与原生上下文菜单治理 (Desktop Native Context Menu & Shortcut Guard Spec)
+
+> **制定日期**：2026-12-30
+> **架构基线**：`d456709`
+> **涉及平台**：纯主仓前端 React（新增 `src/components/DesktopContextMenuGuard.tsx`，接入 `src/main.tsx` / `src/App.tsx`；Windows + macOS 双桌面端一次生效，零 Rust/SQLite 变更，移动端/触控端零干扰）
+
+---
+
+### 1. 真机痛点与治理原则
+
+PC 桌面端当前未做全局 WebView 右键拦截，在空白区、阅读区或设置页右键会弹出 **Windows Edge WebView2 默认浏览器菜单**（「返回 Alt+向左键」「刷新 Ctrl+R」「另存为 HTML」「打印 Ctrl+P」「更多工具 → 共享/网页捕获」）：
+- 误点「刷新」会重载整个 WebView 导致写信内容与界面状态丢失；
+- 「另存为」导出无用的 SPA `index.html`；
+- 「打印」将三栏列表直接打印成错乱网页；
+- 「共享」触发 Edge 受限组件报错失败。
+
+**治理铁律：彻底消除浏览器套壳菜单，同时 100% 保留并提升真实办公右键刚需（复制、粘贴、链接、已有业务菜单）。**
+
+---
+
+### 2. 五类右键上下文精准分流方案（`src/components/DesktopContextMenuGuard.tsx`）
+
+在冒泡阶段注册全局 `document.addEventListener('contextmenu', handler)`（**`capture = false`**），按以下优先级分流：
+
+1. **已有专属业务菜单（100% 放行不冲突）**：
+   - 首行判断 **`if (e.defaultPrevented) return;`**；
+   - 侧边栏文件夹右键（`MailFolderStrip.tsx`）与邮件列表行右键（`MainInboxView.tsx`）均已在元素级调用 `e.preventDefault()`，因此天然优先、零冲突。
+2. **移动端 / 触控环境零干扰**：
+   - 检测 `window.matchMedia('(pointer: coarse)').matches` 或移动端 UA（`Android` / `Mobile` / `HarmonyOS`）：在移动端直接跳过拦截，绝不干扰系统长按选词菜单与邮件列表长按多选。
+3. **可编辑输入区域（`<input>` 非 checkbox/radio/button、`<textarea>`、`[contenteditable="true"]`）**：
+   - 始终调用 `e.preventDefault()` 拦截 Edge 菜单，并在点击坐标弹出**素笺暖白原生编辑菜单**（`createPortal(..., document.body)`、`fixed z-[70]`、`rounded-xl`，严格零药丸、视口边缘防溢出裁剪）：
+     - **剪切**（`content_cut`，快捷键提示 `Ctrl+X` / `⌘X`；仅当有选中文本且非 `readOnly`/`disabled` 时可用）
+     - **复制**（`content_copy`，`Ctrl+C` / `⌘C`；仅当有选中文本时可用）
+     - **粘贴**（`content_paste`，`Ctrl+V` / `⌘V`；仅当非 `readOnly`/`disabled` 时可用）
+     - 分割线 + **全选**（`select_all`，`Ctrl+A` / `⌘A`；当内容非空时可用）
+   - **关键焦点与受控状态保真（必查）**：
+     - 菜单项按钮必须绑定 **`onMouseDown={(ev) => ev.preventDefault()}`**，防止点击菜单项抢走原输入框/写信富文本编辑器的光标选区；
+     - `<input>` / `<textarea>` 的剪切与粘贴必须通过原生 prototype setter（`Object.getOwnPropertyDescriptor(HTMLInputElement.prototype / HTMLTextAreaElement.prototype, 'value')?.set`）写入后设置光标位置并派发 `new Event('input', { bubbles: true })`，确保 React 19 受控 `onChange` 100% 同步；
+     - `contentEditable` 写信编辑器内，粘贴优先用 `navigator.clipboard.readText()` + `document.execCommand('insertText', false, text)`（保留撤销栈），剪切用 `writeText` + `document.execCommand('delete')`；若系统/WebView2 拒绝 `clipboard.readText()`，尝试 `document.execCommand('paste')` 兜底，仍失败则展示 2 秒轻提示「请按 Ctrl+V 粘贴」。
+4. **阅读区 / 任意非输入区域的「划选文字」或「链接 `<a href>`」**：
+   - 调用 `e.preventDefault()`；
+   - 检测当前选区 `const selectedText = window.getSelection()?.toString() ?? ''` 以及命中链接 `const anchor = (target as HTMLElement | null)?.closest?.('a[href]')`（验证 `isSafeExternalUrl(href)`，支持 `http://`、`https://`、`mailto:`）；
+   - 当 `selectedText.trim().length > 0` 或命中合法 `anchor` 时，弹出极简素笺浮层菜单：
+     - 若有划选文字：**复制**（`content_copy`，`Ctrl+C` / `⌘C`）；
+     - 若命中合法链接：**复制链接地址**（`link`）+（若为 `http:`/`https:`）**在浏览器中打开**（`open_in_new`，调用 `mailService.openExternalUrl(href)` 安全打开）；
+5. **空白处、按钮、标题栏、设置项、通知弹窗（`ToastOverlayApp`）**：
+   - 既非可编辑输入、也无划选文字且未命中链接 → 调用 `e.preventDefault()` **静默拦截，不弹出任何菜单**！
+   - `ToastOverlayApp`（右下角新邮件弹窗窗口）在 `src/main.tsx` 中同样屏蔽默认 `contextmenu`。
+
+---
+
+### 3. 高危浏览器快捷键防护（仅生产桌面态拦截，开发态保留调试能力）
+
+在同一 `DesktopContextMenuGuard` 中注册冒泡阶段 `keydown` 监听（首行检查 `if (e.defaultPrevented) return;` 尊重写信页等业务快捷键）：
+- **仅在生产桌面环境生效**（`!import.meta.env.DEV`，本地 `npm run dev` 保留 `F5`/`Ctrl+R`/`F12` 方便调试）：
+  - 拦截 `F5`、`Ctrl/Cmd + R`、`Ctrl/Cmd + Shift + R`（防止整个 App 意外刷新丢失未保存草稿）；
+  - 拦截 `Ctrl/Cmd + P`（防止浏览器弹出整页列表打印对话框）；
+  - 拦截 `Ctrl/Cmd + S`（防止触发浏览器「保存网页 HTML」；若未来写信页自建草稿保存快捷键并调用了 `e.preventDefault()`，不会冲突）；
+  - 拦截 `Ctrl/Cmd + U`（查看网页源码）与 `F7`（Edge 插入光标浏览弹窗）；
+  - 拦截 `Alt + ArrowLeft` / `Alt + ArrowRight`（防止 WebView 历史导航回退/前进异常）。
+
+---
+
+### 4. QA 排雷与验收清单
+1. **事件与内存清理红线**：全局 `contextmenu`、`keydown`、`mousedown`、`scroll`、`resize`、`blur` 监听及提示定时器均在 `useEffect` 卸载时 100% 清理，零泄漏。
+2. **Portal 防裁切与视口边界防溢出**：右键菜单通过 `createPortal(..., document.body)` 渲染，按视口宽高动态防溢出定位，点击外部 / 滚轮 / 按 `Esc` / 窗口失焦立即关闭。
+3. **无回归核查**：
+   - 侧边栏自定义/系统文件夹右键菜单正常；
+   - 邮件列表行右键菜单正常；
+   - 写信页 `ComposeView`（含 `contentEditable` 正文与标题/收件人输入框）右键可正常剪切/复制/粘贴/全选，且受控状态实时更新；
+   - 阅读邮件正文划选一段文字或右键链接，弹出简洁「复制 / 复制链接 / 浏览器打开」菜单；
+   - 空白处右键彻底静默，不再弹出 Edge 的「返回 / 刷新 / 另存为 / 打印 / 更多工具」。
+4. **前端编译门禁**：`fnm exec --using=22 cmd /c "npx tsc --noEmit && npm run build"` 退出码 `0`。
+
+### 5. 改动文件范围（纯前端）
+- 新增 `src/components/DesktopContextMenuGuard.tsx`（全局原生右键菜单分流、素笺编辑/划词/链接菜单、生产桌面快捷键防护）
+- `src/main.tsx`（主应用与 `ToastOverlayApp` 窗口统一挂载右键防护）
+
+### 6. 给施工 AI 的可直接复制指令
+> 请严格参照本规格书第 1–5 节及仓库根目录 `GEMINI.md` 施工，完整 Prompt 见本次架构师对话输出《AI Studio 施工专用 Prompt》。
