@@ -381,10 +381,34 @@ pub fn sync_account_blocking(
         .filter(|&u| u > rec.last_uid)
         .collect();
     uids.sort_unstable();
+    uids.dedup();
 
-    // On initial sync, keep it snappy by pulling the latest 30 messages
+    // Preserve the server's true highest UID watermark before truncating initial sync
+    // so an ancient migrated email with a huge UID will not trigger a false new-mail
+    // arrival on the next incremental sync (it remains fetchable via load_older).
+    let server_max_uid = uids.iter().copied().max().unwrap_or(rec.last_uid);
+
+    // On initial sync, keep it snappy by pulling the truly newest 30 messages by INTERNALDATE
     if is_initial_sync && uids.len() > 30 {
-        uids = uids.split_off(uids.len() - 30);
+        let uid_dates = fetch_uid_internal_dates_in_session(
+            &mut session,
+            &rec.account.id,
+            "inbox",
+            &uids,
+            30,
+        );
+        let empty_existing = std::collections::HashSet::new();
+        let (selected, _) = select_older_uids_by_time(
+            &uids,
+            &empty_existing,
+            if uid_dates.is_empty() {
+                None
+            } else {
+                Some(&uid_dates)
+            },
+            30,
+        );
+        uids = selected;
     }
 
     if uids.is_empty() {
@@ -410,9 +434,14 @@ pub fn sync_account_blocking(
 
     let _ = repair_stored_replacement_emails(&mut session, db_mutex, rec, "inbox");
 
+    let final_cursor_uid = if is_initial_sync {
+        max_uid.max(server_max_uid)
+    } else {
+        max_uid
+    };
     let now_str = Local::now().format("%H:%M:%S").to_string();
     if let Ok(db) = db_mutex.lock() {
-        let _ = db.update_account_sync_cursor(&rec.account.id, max_uid, &now_str);
+        let _ = db.update_account_sync_cursor(&rec.account.id, final_cursor_uid, &now_str);
     }
     let _ = session.logout();
     Ok((fetched_count, notifications))
@@ -833,9 +862,30 @@ pub fn sync_imap_folder_blocking(
         .filter(|&u| u > folder.last_uid)
         .collect();
     uids.sort_unstable();
+    uids.dedup();
+
+    let server_max_uid = uids.iter().copied().max().unwrap_or(folder.last_uid);
 
     if is_initial && uids.len() > 30 {
-        uids = uids.split_off(uids.len() - 30);
+        let uid_dates = fetch_uid_internal_dates_in_session(
+            &mut session,
+            &rec.account.id,
+            &folder.folder_key,
+            &uids,
+            30,
+        );
+        let empty_existing = std::collections::HashSet::new();
+        let (selected, _) = select_older_uids_by_time(
+            &uids,
+            &empty_existing,
+            if uid_dates.is_empty() {
+                None
+            } else {
+                Some(&uid_dates)
+            },
+            30,
+        );
+        uids = selected;
     }
 
     let now_str = Local::now().format("%H:%M:%S").to_string();
@@ -860,8 +910,13 @@ pub fn sync_imap_folder_blocking(
 
     let _ = repair_stored_replacement_emails(&mut session, db_mutex, rec, &folder.folder_key);
 
+    let final_cursor_uid = if is_initial {
+        max_uid.max(server_max_uid)
+    } else {
+        max_uid
+    };
     if let Ok(db) = db_mutex.lock() {
-        let _ = db.update_imap_folder_cursor(&folder.id, max_uid, &now_str);
+        let _ = db.update_imap_folder_cursor(&folder.id, final_cursor_uid, &now_str);
     }
     let _ = session.logout();
     Ok(fetched_count)
@@ -968,14 +1023,347 @@ fn repair_stored_replacement_emails<T: std::io::Read + std::io::Write>(
     repaired_count
 }
 
-/// Pure helper selecting the next batch of unsynced historical UIDs (ordered newest-older
-/// to oldest) using full local UID set difference. Prefers UIDs strictly older than
-/// `oldest_local_uid`, and gracefully falls back to all remaining unsynced gap UIDs when
-/// an outlier ancient UID (e.g. UID=1) is already stored locally.
-pub fn select_older_uids_batch(
+const UID_DATE_CACHE_TTL: Duration = Duration::from_secs(15 * 60);
+const SMALL_MAILBOX_DATE_SCAN_LIMIT: usize = 8_000;
+const LARGE_MAILBOX_NON_MONOTONIC_SCAN_LIMIT: usize = 20_000;
+const MIN_VALID_EMAIL_TS_MS: i64 = 631_152_000_000; // 1990-01-01T00:00:00Z
+const MAX_FUTURE_EMAIL_SKEW_MS: i64 = 7 * 86_400_000; // +7 days
+
+struct CachedUidDates {
+    updated_at: Instant,
+    dates: std::collections::HashMap<u32, i64>,
+    is_monotonic: Option<bool>,
+}
+
+static UID_DATE_CACHE: OnceLock<
+    Mutex<std::collections::HashMap<(String, String), CachedUidDates>>,
+> = OnceLock::new();
+
+fn uid_date_cache() -> &'static Mutex<std::collections::HashMap<(String, String), CachedUidDates>> {
+    UID_DATE_CACHE.get_or_init(|| Mutex::new(std::collections::HashMap::new()))
+}
+
+/// Compresses a slice of IMAP UIDs into an RFC 3501 sequence set string
+/// (e.g. `[1, 2, 3, 5, 7, 8, 9]` -> `"1:3,5,7:9"`). Filters out `0`, sorts and deduplicates.
+pub fn compress_uid_sequence_set(sorted_uids: &[u32]) -> String {
+    let mut uids: Vec<u32> = sorted_uids.iter().copied().filter(|&u| u > 0).collect();
+    uids.sort_unstable();
+    uids.dedup();
+    if uids.is_empty() {
+        return String::new();
+    }
+    compress_sorted_unique_uids_to_tokens(&uids).join(",")
+}
+
+fn compress_sorted_unique_uids_to_tokens(uids: &[u32]) -> Vec<String> {
+    if uids.is_empty() {
+        return Vec::new();
+    }
+    let mut parts: Vec<String> = Vec::new();
+    let mut start = uids[0];
+    let mut prev = uids[0];
+    for &u in &uids[1..] {
+        if prev.checked_add(1) == Some(u) {
+            prev = u;
+        } else {
+            if start == prev {
+                parts.push(start.to_string());
+            } else {
+                parts.push(format!("{}:{}", start, prev));
+            }
+            start = u;
+            prev = u;
+        }
+    }
+    if start == prev {
+        parts.push(start.to_string());
+    } else {
+        parts.push(format!("{}:{}", start, prev));
+    }
+    parts
+}
+
+/// Splits UIDs into safe RFC 3501 compressed sequence-set chunks bounded by both
+/// maximum UID count per IMAP round-trip and maximum command string length.
+pub fn chunk_uid_sequence_sets(
+    sorted_uids: &[u32],
+    max_uids_per_chunk: usize,
+    max_str_len: usize,
+) -> Vec<String> {
+    let mut uids: Vec<u32> = sorted_uids.iter().copied().filter(|&u| u > 0).collect();
+    uids.sort_unstable();
+    uids.dedup();
+    if uids.is_empty() {
+        return Vec::new();
+    }
+
+    let max_uids = max_uids_per_chunk.max(1);
+    let mut chunks: Vec<String> = Vec::new();
+
+    for uid_slice in uids.chunks(max_uids) {
+        let tokens = compress_sorted_unique_uids_to_tokens(uid_slice);
+        let mut current = String::new();
+        for token in tokens {
+            if current.is_empty() {
+                current = token;
+            } else if current.len() + 1 + token.len() <= max_str_len {
+                current.push(',');
+                current.push_str(&token);
+            } else {
+                chunks.push(std::mem::take(&mut current));
+                current = token;
+            }
+        }
+        if !current.is_empty() {
+            chunks.push(current);
+        }
+    }
+
+    chunks
+}
+
+fn sample_uids_for_monotonic_check(sorted_uids: &[u32]) -> Vec<u32> {
+    let len = sorted_uids.len();
+    if len <= 24 {
+        return sorted_uids.to_vec();
+    }
+    let mut samples: Vec<u32> = Vec::with_capacity(24);
+    samples.extend_from_slice(&sorted_uids[..6]);
+    let mid_span = len.saturating_sub(12);
+    for i in 0..12 {
+        let idx = 6 + (mid_span.saturating_mul(i + 1)) / 13;
+        if let Some(&uid) = sorted_uids.get(idx) {
+            samples.push(uid);
+        }
+    }
+    samples.extend_from_slice(&sorted_uids[len - 6..]);
+    samples.sort_unstable();
+    samples.dedup();
+    samples
+}
+
+fn is_sampled_dates_monotonic(
+    sample_uids: &[u32],
+    dates: &std::collections::HashMap<u32, i64>,
+) -> bool {
+    let mut ordered_dates: Vec<i64> = Vec::with_capacity(sample_uids.len());
+    for uid in sample_uids {
+        if let Some(&ms) = dates.get(uid) {
+            ordered_dates.push(ms);
+        }
+    }
+    if ordered_dates.len() < 2 {
+        return false;
+    }
+    let total_pairs = ordered_dates.len() - 1;
+    let mut monotonic_pairs = 0usize;
+    for pair in ordered_dates.windows(2) {
+        if pair[0] <= pair[1].saturating_add(86_400_000) {
+            monotonic_pairs += 1;
+        }
+    }
+    monotonic_pairs.saturating_mul(10) >= total_pairs.saturating_mul(9)
+}
+
+fn fetch_internal_dates_chunks<T: std::io::Read + std::io::Write>(
+    session: &mut imap::Session<T>,
+    uids: &[u32],
+    out: &mut std::collections::HashMap<u32, i64>,
+) {
+    if uids.is_empty() {
+        return;
+    }
+    let chunks = chunk_uid_sequence_sets(uids, 500, 3500);
+    for seq_set in chunks {
+        if seq_set.is_empty() {
+            continue;
+        }
+        match session.uid_fetch(&seq_set, "(UID INTERNALDATE)") {
+            Ok(fetches) => {
+                for fetch in fetches.iter() {
+                    if let (Some(uid), Some(dt)) = (fetch.uid, fetch.internal_date()) {
+                        out.insert(uid, dt.timestamp_millis());
+                    }
+                }
+            }
+            Err(err) => {
+                eprintln!(
+                    "[LinenMail] UID FETCH (UID INTERNALDATE) 降级跳过分片: {}",
+                    err
+                );
+                break;
+            }
+        }
+    }
+}
+
+/// Fetches server `INTERNALDATE` timestamps (in epoch ms) for `target_uids` with a
+/// 15-minute process-level cache so repeated history pagination hits memory with 0 extra I/O.
+/// Gracefully degrades to partial/empty map on servers that reject `(UID INTERNALDATE)`.
+fn fetch_uid_internal_dates_in_session<T: std::io::Read + std::io::Write>(
+    session: &mut imap::Session<T>,
+    account_id: &str,
+    folder_key: &str,
+    target_uids: &[u32],
+    limit: usize,
+) -> std::collections::HashMap<u32, i64> {
+    let mut sorted_targets: Vec<u32> = target_uids.iter().copied().filter(|&u| u > 0).collect();
+    sorted_targets.sort_unstable();
+    sorted_targets.dedup();
+    if sorted_targets.is_empty() {
+        return std::collections::HashMap::new();
+    }
+
+    let cache_key = (account_id.to_string(), folder_key.to_string());
+    let mut result: std::collections::HashMap<u32, i64> = std::collections::HashMap::new();
+    let mut uncached: Vec<u32> = Vec::new();
+    let mut cached_monotonic: Option<bool> = None;
+
+    {
+        let mut guard = uid_date_cache()
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        let is_valid = guard
+            .get(&cache_key)
+            .map(|entry| entry.updated_at.elapsed() < UID_DATE_CACHE_TTL)
+            .unwrap_or(false);
+        if !is_valid {
+            guard.remove(&cache_key);
+            uncached = sorted_targets.clone();
+        } else if let Some(entry) = guard.get(&cache_key) {
+            cached_monotonic = entry.is_monotonic;
+            for &uid in &sorted_targets {
+                if let Some(&ms) = entry.dates.get(&uid) {
+                    result.insert(uid, ms);
+                } else {
+                    uncached.push(uid);
+                }
+            }
+        }
+    }
+
+    if uncached.is_empty() {
+        return result;
+    }
+
+    let mut newly_fetched: std::collections::HashMap<u32, i64> = std::collections::HashMap::new();
+    let mut detected_monotonic = cached_monotonic;
+
+    if uncached.len() <= SMALL_MAILBOX_DATE_SCAN_LIMIT {
+        fetch_internal_dates_chunks(session, &uncached, &mut newly_fetched);
+    } else {
+        match cached_monotonic {
+            Some(true) => {
+                // Already verified monotonic within TTL: skip network if tail window is warm.
+                let tail_needed = limit.max(200).min(sorted_targets.len());
+                let tail_start = sorted_targets.len().saturating_sub(tail_needed);
+                let tail_warm = sorted_targets[tail_start..]
+                    .iter()
+                    .all(|u| result.contains_key(u));
+                if !tail_warm {
+                    let tail_count = limit.saturating_mul(5).max(1000).min(uncached.len());
+                    let fetch_start = uncached.len().saturating_sub(tail_count);
+                    fetch_internal_dates_chunks(session, &uncached[fetch_start..], &mut newly_fetched);
+                }
+            }
+            Some(false) => {
+                // Already scanned up to 20k on non-monotonic huge mailbox; reuse cached entries until depleted.
+                if result.len() < limit {
+                    let scan_start = uncached
+                        .len()
+                        .saturating_sub(LARGE_MAILBOX_NON_MONOTONIC_SCAN_LIMIT);
+                    fetch_internal_dates_chunks(session, &uncached[scan_start..], &mut newly_fetched);
+                }
+            }
+            None => {
+                let sample_uids = sample_uids_for_monotonic_check(&uncached);
+                fetch_internal_dates_chunks(session, &sample_uids, &mut newly_fetched);
+                if !newly_fetched.is_empty() {
+                    let monotonic = is_sampled_dates_monotonic(&sample_uids, &newly_fetched);
+                    detected_monotonic = Some(monotonic);
+                    if monotonic {
+                        let tail_count = limit.saturating_mul(5).max(1000).min(uncached.len());
+                        let fetch_start = uncached.len().saturating_sub(tail_count);
+                        let tail_uids: Vec<u32> = uncached[fetch_start..]
+                            .iter()
+                            .copied()
+                            .filter(|u| !newly_fetched.contains_key(u))
+                            .collect();
+                        fetch_internal_dates_chunks(session, &tail_uids, &mut newly_fetched);
+                    } else {
+                        let scan_start = uncached
+                            .len()
+                            .saturating_sub(LARGE_MAILBOX_NON_MONOTONIC_SCAN_LIMIT);
+                        let scan_uids: Vec<u32> = uncached[scan_start..]
+                            .iter()
+                            .copied()
+                            .filter(|u| !newly_fetched.contains_key(u))
+                            .collect();
+                        fetch_internal_dates_chunks(session, &scan_uids, &mut newly_fetched);
+                    }
+                }
+            }
+        }
+    }
+
+    if !newly_fetched.is_empty() || detected_monotonic != cached_monotonic {
+        for (&uid, &ms) in &newly_fetched {
+            result.insert(uid, ms);
+        }
+        let mut guard = uid_date_cache()
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        guard.retain(|_, v| v.updated_at.elapsed() < UID_DATE_CACHE_TTL);
+        let entry = guard.entry(cache_key).or_insert_with(|| CachedUidDates {
+            updated_at: Instant::now(),
+            dates: std::collections::HashMap::new(),
+            is_monotonic: detected_monotonic,
+        });
+        entry.updated_at = Instant::now();
+        entry.dates.extend(newly_fetched);
+        if detected_monotonic.is_some() {
+            entry.is_monotonic = detected_monotonic;
+        }
+    }
+
+    result
+}
+
+/// Resolves an authoritative email timestamp in epoch milliseconds.
+/// Prefers a valid RFC 5322 `Date` header within `[1990-01-01, now + 7d]`, falls back to
+/// the server's `INTERNALDATE` within the same valid range, and finally falls back to `now`.
+pub fn resolve_email_timestamp_ms(
+    parsed_date_secs: Option<i64>,
+    internal_date_ms: Option<i64>,
+) -> i64 {
+    let now_ms = Local::now().timestamp_millis();
+    let max_valid_ts_ms = now_ms.saturating_add(MAX_FUTURE_EMAIL_SKEW_MS);
+
+    if let Some(secs) = parsed_date_secs {
+        if let Some(ms) = secs.checked_mul(1000) {
+            if (MIN_VALID_EMAIL_TS_MS..=max_valid_ts_ms).contains(&ms) {
+                return ms;
+            }
+        }
+    }
+
+    if let Some(ms) = internal_date_ms {
+        if (MIN_VALID_EMAIL_TS_MS..=max_valid_ts_ms).contains(&ms) {
+            return ms;
+        }
+    }
+
+    now_ms
+}
+
+/// Pure helper selecting the next batch of unsynced historical UIDs strictly ordered by
+/// server receive time `(internal_date DESC, uid DESC)` (falling back to `uid DESC` when
+/// timestamps are unavailable). Computes full local set difference with zero `MIN(remote_uid)`
+/// truncation so ancient outlier UIDs never cause middle years to be skipped.
+pub fn select_older_uids_by_time(
     server_uids: &[u32],
     existing_uids: &std::collections::HashSet<u32>,
-    oldest_local_uid: Option<u32>,
+    uid_dates_ms: Option<&std::collections::HashMap<u32, i64>>,
     limit: usize,
 ) -> (Vec<u32>, usize) {
     if limit == 0 {
@@ -994,25 +1382,34 @@ pub fn select_older_uids_batch(
         return (Vec::new(), 0);
     }
 
-    let older_pool: Vec<u32> = match oldest_local_uid {
-        Some(min_u) => missing.iter().copied().filter(|&u| u < min_u).collect(),
-        None => Vec::new(),
-    };
-    let mut selected_pool = if !older_pool.is_empty() {
-        older_pool
-    } else {
-        missing
-    };
+    let active_dates = uid_dates_ms.filter(|map| {
+        !map.is_empty() && missing.iter().any(|u| map.contains_key(u))
+    });
 
-    let mut batch = if selected_pool.len() > limit {
-        selected_pool.split_off(selected_pool.len() - limit)
+    if let Some(map) = active_dates {
+        missing.sort_unstable_by(|a, b| {
+            let da = map.get(a).copied().unwrap_or(i64::MIN);
+            let db = map.get(b).copied().unwrap_or(i64::MIN);
+            db.cmp(&da).then_with(|| b.cmp(a))
+        });
     } else {
-        selected_pool
-    };
-    // Reverse to descending order so chunked fetch grabs most-recent older emails first.
-    batch.reverse();
-    let remaining_after_batch = total_missing.saturating_sub(batch.len());
-    (batch, remaining_after_batch)
+        missing.reverse();
+    }
+
+    missing.truncate(limit);
+    let remaining_after_batch = total_missing.saturating_sub(missing.len());
+    (missing, remaining_after_batch)
+}
+
+/// Backwards-compatible wrapper around `select_older_uids_by_time` without timestamps.
+/// No longer truncates by `oldest_local_uid` so middle gaps are never skipped.
+pub fn select_older_uids_batch(
+    server_uids: &[u32],
+    existing_uids: &std::collections::HashSet<u32>,
+    _oldest_local_uid: Option<u32>,
+    limit: usize,
+) -> (Vec<u32>, usize) {
+    select_older_uids_by_time(server_uids, existing_uids, None, limit)
 }
 
 fn prepare_header_bytes_for_parser(raw_header: &[u8]) -> Vec<u8> {
@@ -1038,9 +1435,10 @@ fn header_indicates_attachment(header_bytes: &[u8]) -> bool {
 }
 
 /// Silently loads one batch of older historical emails for this account & folder using
-/// `UID SEARCH ALL` (with `UID 1:N` fallback), local UID set-difference pagination, and
-/// fast 50-mail header-only (`BODY.PEEK[HEADER]`) chunked indexing. Full bodies and
-/// attachments are hydrated on-demand when an email is opened. Never triggers notifications.
+/// `UID SEARCH ALL` (with `UID 1:*` and `UID 1:N` fallback), cached server `INTERNALDATE`
+/// chronological sorting (`(internal_date DESC, uid DESC)`), full local UID set-difference
+/// pagination, and fast 50-mail header-only (`BODY.PEEK[HEADER]`) chunked indexing. Full bodies
+/// and attachments are hydrated on-demand when an email is opened. Never triggers notifications.
 pub fn load_older_emails_blocking(
     db_mutex: &Mutex<Database>,
     rec: &AccountSecretRecord,
@@ -1069,24 +1467,63 @@ pub fn load_older_emails_blocking(
 
     let server_uids: Vec<u32> = match session.uid_search("ALL") {
         Ok(set) => set.into_iter().collect(),
-        Err(all_err) => {
-            if let Some(min_u) = oldest_uid.filter(|&u| u > 1) {
-                let range_query = format!("UID 1:{}", min_u - 1);
-                session
-                    .uid_search(&range_query)
-                    .map_err(|e| format!("检索历史邮件 UID 失败: {} (ALL: {})", e, all_err))?
-                    .into_iter()
-                    .collect()
-            } else {
-                let _ = session.logout();
-                return Err(format!("检索历史邮件 UID 失败: {}", all_err));
+        Err(all_err) => match session.uid_search("UID 1:*") {
+            Ok(set) => set.into_iter().collect(),
+            Err(star_err) => {
+                if let Some(min_u) = oldest_uid.filter(|&u| u > 1) {
+                    let range_query = format!("UID 1:{}", min_u - 1);
+                    session
+                        .uid_search(&range_query)
+                        .map_err(|e| {
+                            format!(
+                                "检索历史邮件 UID 失败: {} (UID 1:*: {}, ALL: {})",
+                                e, star_err, all_err
+                            )
+                        })?
+                        .into_iter()
+                        .collect()
+                } else {
+                    let _ = session.logout();
+                    return Err(format!(
+                        "检索历史邮件 UID 失败: {} (ALL: {})",
+                        star_err, all_err
+                    ));
+                }
             }
-        }
+        },
     };
 
+    let mut missing_uids: Vec<u32> = server_uids
+        .iter()
+        .copied()
+        .filter(|&u| u > 0 && !existing_uids.contains(&u))
+        .collect();
+    missing_uids.sort_unstable();
+    missing_uids.dedup();
+
+    if missing_uids.is_empty() {
+        let _ = session.logout();
+        return Ok((0, false, 0));
+    }
+
     let limit = batch_size.clamp(10, 200);
-    let (batch_uids, remaining_after_batch) =
-        select_older_uids_batch(&server_uids, &existing_uids, oldest_uid, limit);
+    let uid_dates = fetch_uid_internal_dates_in_session(
+        &mut session,
+        &rec.account.id,
+        folder_key,
+        &missing_uids,
+        limit,
+    );
+    let (batch_uids, remaining_after_batch) = select_older_uids_by_time(
+        &server_uids,
+        &existing_uids,
+        if uid_dates.is_empty() {
+            None
+        } else {
+            Some(&uid_dates)
+        },
+        limit,
+    );
 
     if batch_uids.is_empty() {
         let _ = session.logout();
@@ -1131,11 +1568,10 @@ fn fetch_and_store_headers_uids<T: std::io::Read + std::io::Write>(
     uids: &[u32],
     folder_key: &str,
 ) -> Result<usize, String> {
-    let uid_set = uids
-        .iter()
-        .map(|u| u.to_string())
-        .collect::<Vec<_>>()
-        .join(",");
+    let uid_set = compress_uid_sequence_set(uids);
+    if uid_set.is_empty() {
+        return Ok(0);
+    }
 
     let fetches = session
         .uid_fetch(&uid_set, "(UID FLAGS INTERNALDATE BODY.PEEK[HEADER])")
@@ -1258,11 +1694,10 @@ fn fetch_and_store_headers_uids<T: std::io::Read + std::io::Write>(
             .filter(|s| !s.is_empty())
             .unwrap_or_else(|| "（无主题）".into());
 
-        let ts_ms = parsed
-            .date()
-            .map(|d| d.to_timestamp() * 1000)
-            .or_else(|| fetch.internal_date().map(|dt| dt.timestamp_millis()))
-            .unwrap_or_else(|| Local::now().timestamp_millis());
+        let ts_ms = resolve_email_timestamp_ms(
+            parsed.date().map(|d| d.to_timestamp()),
+            fetch.internal_date().map(|dt| dt.timestamp_millis()),
+        );
 
         let has_attachment_hint = header_indicates_attachment(&header_buf);
         let preview = if has_attachment_hint {
@@ -1355,14 +1790,13 @@ fn fetch_and_store_uids<T: std::io::Read + std::io::Write>(
     folder_key: &str,
     collect_notifications: bool,
 ) -> Result<(usize, u32, Vec<SyncedMailNotification>), String> {
-    let uid_set = uids
-        .iter()
-        .map(|u| u.to_string())
-        .collect::<Vec<_>>()
-        .join(",");
+    let uid_set = compress_uid_sequence_set(uids);
+    if uid_set.is_empty() {
+        return Ok((0, initial_max_uid, Vec::new()));
+    }
 
     let fetches = session
-        .uid_fetch(&uid_set, "(UID FLAGS BODY.PEEK[])")
+        .uid_fetch(&uid_set, "(UID FLAGS INTERNALDATE BODY.PEEK[])")
         .map_err(|e| format!("拉取邮件内容失败: {}", e))?;
 
     let mut fetched_count = 0usize;
@@ -1488,10 +1922,10 @@ fn fetch_and_store_uids<T: std::io::Read + std::io::Write>(
             .filter(|s| !s.is_empty())
             .unwrap_or_else(|| "（无主题）".into());
 
-        let ts_ms = parsed
-            .date()
-            .map(|d| d.to_timestamp() * 1000)
-            .unwrap_or_else(|| Local::now().timestamp_millis());
+        let ts_ms = resolve_email_timestamp_ms(
+            parsed.date().map(|d| d.to_timestamp()),
+            fetch.internal_date().map(|dt| dt.timestamp_millis()),
+        );
 
         let plain_body = extract_clean_body_text(&parsed);
         let body_html = extract_clean_body_html(&parsed);
@@ -4935,6 +5369,149 @@ mod compose_mime_tests {
         assert!(build_renamed_raw_folder_name(&old_qq, "/", "a\\b").is_err());
         assert!(build_renamed_raw_folder_name(&old_qq, "/", "a*b").is_err());
         assert!(build_renamed_raw_folder_name(&old_qq, "/", "a%b").is_err());
+    }
+
+    #[test]
+    fn compress_uid_sequence_set_and_chunking_handles_edge_cases() {
+        assert_eq!(compress_uid_sequence_set(&[]), "");
+        assert_eq!(compress_uid_sequence_set(&[0]), "");
+        assert_eq!(compress_uid_sequence_set(&[42]), "42");
+        assert_eq!(compress_uid_sequence_set(&[1, 2, 3, 4]), "1:4");
+        assert_eq!(
+            compress_uid_sequence_set(&[1, 2, 3, 5, 7, 8, 9]),
+            "1:3,5,7:9"
+        );
+        // Unsorted, duplicate, and zero UIDs are normalized cleanly
+        assert_eq!(
+            compress_uid_sequence_set(&[0, 9, 7, 8, 5, 2, 2, 1, 3]),
+            "1:3,5,7:9"
+        );
+
+        assert!(chunk_uid_sequence_sets(&[], 500, 3500).is_empty());
+
+        let dense: Vec<u32> = (1..=1200).collect();
+        let dense_chunks = chunk_uid_sequence_sets(&dense, 500, 3500);
+        assert_eq!(dense_chunks, vec!["1:500", "501:1000", "1001:1200"]);
+
+        let sparse: Vec<u32> = (1..=60).map(|i| i * 10).collect();
+        let sparse_chunks = chunk_uid_sequence_sets(&sparse, 500, 32);
+        assert!(sparse_chunks.len() > 1);
+        for chunk in &sparse_chunks {
+            assert!(chunk.len() <= 32, "chunk exceeded max_str_len: {}", chunk);
+        }
+        // Reconstruct all UIDs from sparse chunks to ensure zero data loss
+        let joined = sparse_chunks.join(",");
+        let recovered: Vec<u32> = joined
+            .split(',')
+            .filter_map(|s| s.parse::<u32>().ok())
+            .collect();
+        assert_eq!(recovered, sparse);
+    }
+
+    #[test]
+    fn select_older_uids_by_time_never_skips_middle_years_when_ancient_uid_exists() {
+        let server_uids: Vec<u32> = (1..=5000).collect();
+        let mut existing: std::collections::HashSet<u32> = (4971..=5000).collect();
+        // Outlier ancient 2020 email UID=20 already stored locally
+        existing.insert(20);
+
+        // Chronological timestamps increasing from 2020 to 2026
+        let base_2020_ms: i64 = 1_597_708_800_000;
+        let dates: std::collections::HashMap<u32, i64> = server_uids
+            .iter()
+            .map(|&u| (u, base_2020_ms + (u as i64) * 36_000_000))
+            .collect();
+
+        let (batch, remaining) = select_older_uids_by_time(&server_uids, &existing, Some(&dates), 50);
+        assert_eq!(batch.len(), 50);
+        assert_eq!(batch.first().copied(), Some(4970));
+        assert_eq!(batch.last().copied(), Some(4921));
+        assert_eq!(remaining, 5000 - 31 - 50);
+
+        // Fallback path without dates (including compatibility wrapper) must also never jump to 1..19
+        let (batch_no_dates, remaining_no_dates) =
+            select_older_uids_batch(&server_uids, &existing, Some(20), 50);
+        assert_eq!(batch_no_dates, batch);
+        assert_eq!(remaining_no_dates, remaining);
+    }
+
+    #[test]
+    fn select_older_uids_by_time_orders_by_internaldate_even_when_uids_are_non_monotonic() {
+        let server_uids = vec![100, 4000, 4001, 5000, 9999, 7777];
+        let mut existing: std::collections::HashSet<u32> = std::collections::HashSet::new();
+        existing.insert(5000); // Already synced 2026-05-01
+
+        let mut dates: std::collections::HashMap<u32, i64> = std::collections::HashMap::new();
+        // Ancient 2020-08-18 mail moved back into INBOX with huge UID 9999
+        dates.insert(9999, 1_597_708_800_000);
+        // 2026-04-20 and 2026-04-25 mails with smaller UIDs
+        dates.insert(4000, 1_776_643_200_000);
+        dates.insert(4001, 1_777_075_200_000);
+        // 2025-12-01 mail
+        dates.insert(100, 1_764_547_200_000);
+        // UID 7777 intentionally has no cached date; must sort after all known-date UIDs
+
+        let (batch1, remaining1) = select_older_uids_by_time(&server_uids, &existing, Some(&dates), 2);
+        assert_eq!(batch1, vec![4001, 4000]);
+        assert_eq!(remaining1, 3);
+
+        for uid in &batch1 {
+            existing.insert(*uid);
+        }
+        let (batch2, remaining2) = select_older_uids_by_time(&server_uids, &existing, Some(&dates), 2);
+        assert_eq!(batch2, vec![100, 9999]);
+        assert_eq!(remaining2, 1);
+
+        for uid in &batch2 {
+            existing.insert(*uid);
+        }
+        let (batch3, remaining3) = select_older_uids_by_time(&server_uids, &existing, Some(&dates), 2);
+        assert_eq!(batch3, vec![7777]);
+        assert_eq!(remaining3, 0);
+    }
+
+    #[test]
+    fn resolve_email_timestamp_ms_falls_back_to_internaldate_on_missing_or_corrupt_date() {
+        let internal_2020_ms: i64 = 1_597_708_800_000; // 2020-08-18T00:00:00Z
+        let valid_date_2025_secs: i64 = 1_749_945_600; // 2025-06-15T00:00:00Z
+
+        // Valid RFC Date header is preferred
+        assert_eq!(
+            resolve_email_timestamp_ms(Some(valid_date_2025_secs), Some(internal_2020_ms)),
+            valid_date_2025_secs * 1000
+        );
+
+        // Missing Date header falls back to INTERNALDATE (never Local::now)
+        assert_eq!(
+            resolve_email_timestamp_ms(None, Some(internal_2020_ms)),
+            internal_2020_ms
+        );
+
+        // Corrupt 1970 epoch Date header falls back to INTERNALDATE
+        assert_eq!(
+            resolve_email_timestamp_ms(Some(0), Some(internal_2020_ms)),
+            internal_2020_ms
+        );
+
+        // Corrupt pre-1990 Date header falls back to INTERNALDATE
+        assert_eq!(
+            resolve_email_timestamp_ms(Some(473_385_600), Some(internal_2020_ms)),
+            internal_2020_ms
+        );
+
+        // Corrupt far-future 2099 Date header falls back to INTERNALDATE
+        assert_eq!(
+            resolve_email_timestamp_ms(Some(4_070_908_800), Some(internal_2020_ms)),
+            internal_2020_ms
+        );
+
+        // When both Date and INTERNALDATE are missing or corrupt, safely falls back to now
+        let before = Local::now().timestamp_millis() - 5_000;
+        let resolved_none = resolve_email_timestamp_ms(None, None);
+        let resolved_corrupt = resolve_email_timestamp_ms(Some(0), Some(-10_000));
+        let after = Local::now().timestamp_millis() + 5_000;
+        assert!((before..=after).contains(&resolved_none));
+        assert!((before..=after).contains(&resolved_corrupt));
     }
 }
 
