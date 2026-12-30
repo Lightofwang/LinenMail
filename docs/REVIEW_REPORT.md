@@ -1,9 +1,9 @@
 # LinenMail 架构与质量验收报告 (Review Report)
 
-- **验收批次**：历史邮件分页跳年断层根治（按真实 `INTERNALDATE` 倒序分页 + 废除 `MIN(remote_uid)` 锚点截断）
-- **验收提交**：`72f1783`（`fix(core): fetch newest initial sync messages by internal date`）
+- **验收批次**：桌面端侧边栏 60fps GPU 合成平滑展开/收起过渡动画
+- **验收提交**：`fd2f21d`（`feat(sidebar): add smooth animations for folder sidebar collapse/expand`）
 - **验收时间**：2026-12-30
-- **最终结论**：**[PASS]**（纯 `crates/linenmail-core/src/mail_protocol.rs` 单文件精准落地，4 大编译与单测门禁全绿，新增 4 组关键协议边界单测全通过，Rust 生产代码零 `.unwrap()` / `.expect()`，零 SQLite 改表与零前端破坏）
+- **最终结论**：**[PASS]**（严格限定 4 个前端文件精准落地，前后端编译门禁全绿，零动画期 Reflow、零右边缘露白、零图标跳动，支持中途反向物理打断与自定义文件夹 CSS Grid 折叠过渡，零架构红线违规）
 
 ---
 
@@ -11,27 +11,28 @@
 
 | 校验项 | 执行命令 | 结果 | 详情 |
 | :--- | :--- | :--- | :--- |
-| **Rust 核心单测** | `cargo test --manifest-path crates/linenmail-core/Cargo.toml` | **PASS** | `31 passed; 0 failed`（新增 4 组序列压缩、防跳过中间年份、非单调 UID 按 `INTERNALDATE` 排序、异常日期回退单测全部通过） |
-| **Tauri 桌面后端编译与单测** | `cargo check` + `cargo test --manifest-path src-tauri/Cargo.toml --lib` | **PASS** | 0 Error，`9 passed; 0 failed` |
-| **OHOS N-API 绑定编译检查** | `cargo check --manifest-path crates/linenmail-ohos/Cargo.toml` | **PASS** | 0 Error（3.70s 通过） |
-| **前端类型与生产构建** | `fnm exec --using=22 cmd /c "npx tsc --noEmit && npm run build"` | **PASS** | Node `v22.21.1`，0 TS Error，Vite `686ms` 打包成功 |
+| **前端类型与生产构建** | `fnm exec --using=22 cmd /c "npx tsc --noEmit && npm run build"` | **PASS** | Node `v22.21.1`，0 TS Error，Vite `613ms` 打包成功 |
+| **Tauri 桌面后端编译检查** | `cargo check --manifest-path src-tauri/Cargo.toml` | **PASS** | 0 Error（`3.28s`，本轮零 Rust / SQLite / IPC 改动） |
+| **架构范围与零越界检查** | `git show --stat fd2f21d` | **PASS** | 严格仅改 `MailFolderStrip.tsx`、`index.css`、`MainInboxView.tsx`、`DraftsView.tsx` 4 个文件 |
 
 ---
 
-## 二、架构红线与 QA 排雷审查结论
+## 二、架构师与 QA 排雷审查结论
 
-1. **彻底根治「今年 5 月 → 2020/08/18 跳年断层」3 重根因**：
-   - **废除 `MIN(remote_uid)` 锚点截断**：`select_older_uids_by_time`（及兼容包装 `select_older_uids_batch`）基于全量差集 `server_uids \ existing_uids` 排序截断，即使本地已夹杂早期小 UID 离群邮件（如 2020 年邮件），也绝不再跳过 2020–2026 中间年份；现有老数据库升级后无需清库，再点一次「加载更早邮件」即可自动补齐断层。
-   - **压缩序列段 + 轻量 `(UID INTERNALDATE)` 15 分钟进程级缓存**：`compress_uid_sequence_set` 与 `chunk_uid_sequence_sets`（每片 ≤ 500 UID 且 ≤ 3500 字节）防止长命令行被服务器拒绝；`fetch_uid_internal_dates_in_session` 覆盖 ≤ 8000 封全量扫描与 > 8000 封 24 点单调性抽样分层策略，写入缓存时自动 `retain` 清理过期条目防止内存膨胀，且在服务器不支持时优雅降级为 `uid DESC`。
-   - **初次同步（30 封）时间序加固与水位线防误报**：`sync_account_blocking` 与 `sync_imap_folder_blocking` 在 `is_initial_sync && uids.len() > 30` 时按真实 `INTERNALDATE` 选出最新 30 封，并记录全量 `server_max_uid` 写入 `last_uid` 游标（`max_uid.max(server_max_uid)`），杜绝高 UID 旧邮件在下次增量同步时被误判为新来信触发提醒。
-   - **权威时间戳解析兜底**：`resolve_email_timestamp_ms` 使用 `checked_mul(1000)` 校验 `[1990-01-01, now + 7d]`，缺失或损坏的 `Date` 头统一回退至服务器 `INTERNALDATE`；`fetch_and_store_uids` 已同步补充拉取 `INTERNALDATE` 并接入 `compress_uid_sequence_set`。
-2. **安全与工程红线全绿**：
-   - 仅修改 `crates/linenmail-core/src/mail_protocol.rs` 1 个文件，凭证零泄露、零 SQLite 表结构变更、IPC 契约 100% 向后兼容；
-   - 全量 diff 扫描确认 **0 新增 `.unwrap()` / `.expect()`**，全局缓存锁采用 `.unwrap_or_else(|e| e.into_inner())` 防毒锁。
+1. **双阶段 GPU 合成引擎与零闪跳交接（`src/components/MailFolderStrip.tsx`）**：
+   - 收起态（`collapsing`）立即提交 `layoutCollapsed = true`（右侧仅 1 次 Layout），`contentPanRef` 以 `translate3d(+Δ → 0)` 与侧栏覆盖层 `clipPath: inset(0 → Δ round 12px)` 同步 GPU 滑动；
+   - 展开态（`expanding`）先保持 `layoutCollapsed = true`（0 次动画期重排、0px 右边缘露白），`contentPanRef` 以 `translate3d(0 → +Δ)` (`fill: 'forwards'`) 右移让位、侧栏覆盖层 `clipPath` 同步揭开，动画结束 `onfinish` 后由 `useLayoutEffect` 在下帧 Paint 前同步 `cancel()` 动画与移除 `willChange`，实现像素级零跳变无缝交接；
+   - 中途反向打断逻辑完备：取消旧动画前实时通过 `DOMMatrixReadOnly(getComputedStyle(el).transform).m41` 读取当前视觉位移，按剩余距离比例动态缩放 `duration`（最低 `90ms`），并用递增 `animRunIdRef` 隔离过期回调；
+   - 动画期间 `<aside>` 正确切为 `relative z-20 overflow-visible [contain:style]`，避免 `[contain:layout_style]` 裁切覆盖面板；静止态恢复 `[contain:layout_style]`，且原有 `createPortal(..., document.body)` 右键菜单与重命名/删除弹窗零回归，切换时同步清空 `ctxMenu`。
+2. **视觉锚点、无障碍与双视图一致体验（`MainInboxView.tsx`、`DraftsView.tsx`、`index.css`）**：
+   - 桌面侧栏统一 `px-1.5` + 行内 `pl-2.5` + `w-5` 图标盒，展开态、收起态与动画覆盖层图标中心全部严格锁死在 `26px`（0px 左右跳动）；收起时 `left_panel_open` 反向淡入接力（`.linen-sidebar-fade-inv`），并利用 `savedScrollTopRef` 保持列表滚动位置；
+   - `MainInboxView` 与 `DraftsView` 均已接入 `contentPanRef` 包装右侧两列，移动端 `< md` 零视觉回归；
+   - 自定义文件夹列表升级为 `.linen-collapse-grid`（`grid-template-rows: 1fr ↔ 0fr` + `tabIndex={-1}` + 箭头 `-rotate-90` 过渡），且全面遵守 `prefers-reduced-motion: reduce`。
+3. **内存与事件清理红线**：
+   - `window.resize` 监听、`fallbackTimerRef` 定时器、全部 WAAPI `Animation` 实例与 `contentPanRef.current.style.willChange` 均在取消、结束与组件卸载路径彻底清理，无内存泄漏风险。
 
 ---
 
 ## 三、`[架构建议]`（非阻塞）
 
-1. **鸿蒙端同步受益提醒**：本修复位于共享核心 `crates/linenmail-core`，桌面端与 Android 下次编译即刻生效；如需让鸿蒙原生真机一并获得时间序历史分页修复，记得运行 `ohrs build -a arm64 --release` 刷新 `harmony/entry/libs/arm64-v8a/liblinenmail_ohos.so` 后再打 HAP。
-2. **极罕见三万封以上完全倒序邮箱**：当前非单调大邮箱保护上限为 `20_000` 封（防单次 RTT 超时），对 99.9%+ 邮箱完全足够；若未来遇到超 2 万封且完全倒序的极端迁移邮箱，可考虑引入 `UID SEARCH BEFORE <dd-Mon-yyyy>` 分年分段回溯作为补充。
+1. 当用户拥有 `>= 6` 个自定义文件夹并显示「筛选文件夹...」搜索框时，动画态覆盖面板内包含搜索框（淡出至透明）而收起静止态卸载该搜索框，落位瞬间下方图标列会平滑上移约 `42px`；当前体验已相当利落，若未来追求极致细节，可在动画期对搜索框容器叠加轻微高度收拢或保持顶部固定间距。
