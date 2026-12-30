@@ -4256,3 +4256,105 @@ LinenMail/                                # 唯一 Git 仓库
 
 ### 5. 给施工 AI 的可直接复制指令
 > 请严格参照本规格书 Batch 2（第 1–4 节）及仓库根目录 `GEMINI.md` 施工，完整 Prompt 见本次架构师对话输出《AI Studio 施工专用 Prompt》。
+
+---
+
+## 功能规格书：过滤 IMAP 虚拟父容器「其他文件夹」+ 自定义文件夹右键管理（同步 / 全部已读 / 重命名 / 删除） (Virtual Folder Filtering & Custom Folder Context Menu Spec)
+
+> **制定日期**：2026-12-30
+> **架构基线**：`1cd12cc`（v1.2.0 之后）
+> **涉及平台**：统一 Rust 核心层 `crates/linenmail-core` + 双壳 `src-tauri/` & `crates/linenmail-ohos/` + 主仓前端 `src/` + 鸿蒙前端空壳兜底过滤（零 SQLite Schema 变更）
+
+---
+
+### 1. 真机反馈与根因实证
+
+1. **「其他文件夹」从哪里来的？**
+   - 腾讯企业邮 / QQ 邮箱在 IMAP `LIST "" "*"` 中，会把用户所有自建文件夹统一挂在虚拟根容器 `其他文件夹`（Modified UTF-7：`&UXZO1mWHTvZZOQ-`）下（如 `其他文件夹/git合并`、`其他文件夹/禅道bug`）。
+   - `crates/linenmail-core/src/mail_protocol.rs:2630` 已经为所有子文件夹剥离了 `其他文件夹/` 前缀；但腾讯企业邮返回 `其他文件夹` 自身节点时未标准标记 `\Noselect`，导致 `discover_imap_folders_in_session`（`mail_protocol.rs:435`）未能滤除它，误将其作为一条空壳自定义文件夹展示在侧栏中。
+2. **自定义文件夹缺少右键快捷管理**：
+   - 用户在桌面端侧栏右键自定义文件夹（或系统文件夹）时无任何操作菜单，无法直接重命名、删除服务器文件夹，也无法在不切换文件夹的情况下快速「同步」或「全部标为已读」。
+
+---
+
+### 2. 全链路详细改造方案
+
+#### 模块一：彻底滤除 IMAP 虚拟父容器（Rust 核心 + 双端前端兜底）
+1. **Rust 核心层（`crates/linenmail-core/src/mail_protocol.rs`）**：
+   - 新增纯函数 `is_virtual_container_folder(decoded: &str, delimiter: &str, all_decoded: &[String]) -> bool`：
+     - 将 `decoded.trim()` 转小写，若精确匹配已知邮箱服务商虚拟根容器名：`"其他文件夹"`、`"我的文件夹"`、`"other folders"`、`"[gmail]"`、`"[google mail]"`、`"[qqmail]"`、`"[exmail]"`，返回 `true`；
+     - 若存在任意其他文件夹以 `format!("{}{}", decoded.trim(), delimiter)` 开头，且当前文件夹名本身属于无邮件纯分组容器（如上述容器或带 `NameAttribute::NoSelect`），返回 `true`；
+   - 在 `discover_imap_folders_in_session`（约第 421–468 行）中先收集全部 `decoded` 列表，再用 `is_virtual_container_folder` 跳过虚拟父容器节点，彻底避免其写入 `imap_folders`；
+   - 补充单元测试验证 `其他文件夹`（含子目录 `其他文件夹/禅道bug`）、`[Gmail]` 被正确过滤，而真实子文件夹 `git合并` / `禅道bug` 完整保留。
+2. **双端前端老库兜底过滤**：
+   - `src/utils/folderMatching.ts::getCustomImapFolders`：除 `f.kind === 'custom'` 外，过滤掉 `isVirtualContainerFolder(f)`（`displayName` 属于上述虚拟根容器且 `emailCount === 0`），使老数据库在下次同步刷新前即刻隐藏空壳「其他文件夹」；
+   - `harmony/entry/src/main/ets/view/InboxView.ets`：`customImapFolders` getter 同步加入同等兜底过滤（纯 ArkTS 强类型）。
+
+#### 模块二：Rust 统一核心新增自定义文件夹「重命名」与「删除」（`crates/linenmail-core` + 双壳暴露）
+1. **协议层（`crates/linenmail-core/src/mail_protocol.rs`）**：
+   - 新增辅助纯函数 `build_renamed_raw_folder_name(old_raw_name: &str, delimiter: &str, new_leaf_name: &str) -> Result<String, String>`：
+     - 校验 `new_leaf_name.trim()` 非空且不含 `/`、`\`、`*`、`%`；
+     - 保留 `old_raw_name` 最后一个 `delimiter` 之前的原始父路径前缀（例如腾讯企业邮保留 `&UXZO1mWHTvZZOQ-/`），仅将末尾叶段替换为 `encode_imap_utf7(clean_leaf)`；
+     - 补充单元测试覆盖带 `其他文件夹/` 父前缀的中文重命名与无前缀重命名！
+   - 新增 **`rename_imap_folder_blocking(rec, old_raw_name, delimiter, new_leaf_name) -> Result<String, String>`**：
+     - 登录 IMAP 会话，调用 `session.rename(old_raw_name, &new_raw_name)`，返回新 `new_raw_name`（错误转为清晰中文提示）。
+   - 新增 **`delete_imap_folder_blocking(rec, raw_name) -> Result<(), String>`**：
+     - 登录 IMAP 会话，调用 `session.delete(raw_name)`；若邮箱服务器返回非空或权限拒绝错误，透传明确中文提示（如「删除服务器文件夹失败（请先清空该文件夹内邮件或检查权限）：…」）。
+2. **数据库层联动单事务更新（`crates/linenmail-core/src/db.rs`）**：
+   - **`rename_imap_folder_local(&self, old_folder_id: &str, new_raw_name: &str, new_display_name: &str) -> Result<ImapFolderItem, String>`**：
+     - 仅允许 `kind == 'custom'`；在单 SQLite 事务内原子更新：
+       1. `imap_folders` 表更新 `id = "{account_id}:{new_raw_name}"`、`raw_name`、`display_name`、`folder_key = "imap:{account_id}:{new_raw_name}"`；
+       2. `emails` 表联动迁移：`UPDATE emails SET folder = ?1 WHERE folder = ?2`（零孤儿邮件！）；
+       3. `filter_rules` 表联动迁移：`UPDATE filter_rules SET action_folder = ?1, action_folder_name = ?2 WHERE action_folder = ?3`（零断链规则！）；
+     - 返回更新后的 `ImapFolderItem`。
+   - **`delete_imap_folder_local(&self, folder_id: &str) -> Result<(), String>`**：
+     - 仅允许 `kind == 'custom'`；在单 SQLite 事务内原子清理：
+       1. 删除 `imap_folders` 对应行；
+       2. 将本地仍归属该 `folder_key` 的残留邮件标记 `deleted = 1`（或安全移出该无效文件夹，保证列表零悬挂引用）；
+       3. 将引用该 `folder_key` 的 `filter_rules` 行清空 `action_folder = NULL, action_folder_name = NULL`。
+   - 补充 `db.rs` 单元测试覆盖重命名（校验 `emails` 与 `filter_rules` 联动更新）与删除清理边界，严禁 `.unwrap()` / `.expect()`。
+3. **引擎层与双壳暴露**：
+   - `crates/linenmail-core/src/engine.rs` 新增：
+     - `pub async fn rename_imap_folder(&self, folder_id: String, new_name: String) -> Result<ImapFolderItem, String>`（校验仅限 `custom`、与原名不同、先调远端 `rename_imap_folder_blocking` 成功后事务写本地）；
+     - `pub async fn delete_imap_folder(&self, folder_id: String) -> Result<(), String>`（校验仅限 `custom`、先调远端 `delete_imap_folder_blocking` 成功后事务清本地）。
+   - Tauri：`src-tauri/src/commands.rs` + `src-tauri/src/lib.rs` 注册 `rename_imap_folder` 与 `delete_imap_folder`；
+   - 鸿蒙 N-API：`crates/linenmail-ohos/src/lib.rs` + `harmony/entry/src/main/cpp/types/liblinenmail_ohos/index.d.ts` 同步导出 `rename_imap_folder` 与 `delete_imap_folder`。
+
+#### 模块三：桌面端侧栏文件夹右键菜单与弹窗交互（`src/services/mailService.ts` + `src/App.tsx` + `src/views/MainInboxView.tsx` + `src/components/MailFolderStrip.tsx`）
+1. **服务层与根状态（`mailService.ts` + `App.tsx`）**：
+   - `mailService.ts` 新增 `renameImapFolder(folderId: string, newName: string): Promise<ImapFolderItem>` 与 `deleteImapFolder(folderId: string): Promise<void>`；
+   - `App.tsx` 新增 `handleRenameImapFolder(folder: ImapFolderItem, newName: string)` 与 `handleDeleteImapFolder(folder: ImapFolderItem)`：
+     - 若当前 `activeFolder === folder.folderKey`：重命名成功后无缝切换到新 `renamed.folderKey`；删除成功后自动安全切回 `'inbox'`；
+     - 调用 `refreshFromSqlite()` 刷新全工作区状态并给出清晰 `syncNotice` 反馈。
+   - 新增 `handleSyncSpecificImapFolder(folder: ImapFolderItem)`，支持右键直接同步任意未选中的自定义文件夹！
+2. **侧栏文件夹右键菜单（`src/components/MailFolderStrip.tsx`）**：
+   - 为桌面端侧栏的每个**自定义文件夹按钮**（及系统文件夹如 `收件箱 / 已发送 / 归档 / 已删除 / 垃圾邮件`）绑定 `onContextMenu`（阻止浏览器默认右键菜单，定位为固定浮层 `fixed z-50` 并做视口边界防溢出裁剪，点击外部 / 滚动 / 按 `Esc` 自动关闭）：
+   - **自定义文件夹右键菜单（4 项清爽操作，严格 `8px/12px` 暖白轻阴影浮层）**：
+     1. **同步此文件夹**（`sync`，调用 `onSyncFolder?.(folder)`）
+     2. **全部标为已读**（`done_all`，当 `folder.unreadCount > 0` 时可用，触发 `onMarkFolderAllRead?.(folder.folderKey, folder.displayName)`）
+     3. **重命名文件夹**（`drive_file_rename_outline`，打开紧凑暖白重命名弹窗，默认预填 `folder.displayName`，自动聚焦全选，支持 `Enter` 提交、`Esc` 取消、展示服务端错误提示）
+     4. 分割线 + **删除文件夹**（`delete_outline`，错误红字，弹出二次确认弹窗说明将同步删除服务器文件夹，若该文件夹有邮件则提示“若服务器不允许删除非空文件夹，请先移走或清空内含邮件”，确认后调用 `onDeleteFolder`）
+   - **系统文件夹右键菜单（收件箱 / 已发送 / 归档 / 已删除 / 垃圾邮件）**：
+     - 提供 **全部标为已读**（当该系统文件夹有未读且非草稿箱时可用，或收件箱/已删除提供「立即同步」「清空已删除」快捷项），绝不显示重命名与删除！
+
+---
+
+### 3. QA 排雷与验收清单
+1. **Rust 单测 & 零 Panic**：`cargo test --manifest-path crates/linenmail-core/Cargo.toml` 全绿（含虚拟容器过滤、带前缀重命名编码、`db.rs` 重命名/删除联动迁移单测），`cargo test --manifest-path src-tauri/Cargo.toml --lib` 全绿，零新增 `.unwrap()` / `.expect()`。
+2. **OHOS 交叉编译 & 鸿蒙构建**：`ohrs build -a arm64 --release` 与 `hvigorw assembleHap (release)` 全部零错误零警告。
+3. **主仓前端构建**：`fnm exec --using=22 cmd /c "npx tsc --noEmit && npm run build"` 退出码 `0`。
+4. **防越权与防孤儿守卫**：系统文件夹不可重命名/删除；重命名当前所在文件夹不丢焦点；删除当前所在文件夹自动回落 `inbox`；右键菜单在窗口底部不会裁切出屏且按 `Esc` / 点击外部干净关闭。
+
+---
+
+### 4. 改动文件范围
+- `crates/linenmail-core/src/mail_protocol.rs`（虚拟根容器过滤、`build_renamed_raw_folder_name`、`rename_imap_folder_blocking`、`delete_imap_folder_blocking` + 单测）
+- `crates/linenmail-core/src/db.rs`（`rename_imap_folder_local` 联动更新 `emails` & `filter_rules`、`delete_imap_folder_local` + 单测）
+- `crates/linenmail-core/src/engine.rs`（新增 `rename_imap_folder` 与 `delete_imap_folder`）
+- `src-tauri/src/commands.rs` + `src-tauri/src/lib.rs`（注册 2 个新 Tauri 命令）
+- `crates/linenmail-ohos/src/lib.rs` + `harmony/entry/src/main/cpp/types/liblinenmail_ohos/index.d.ts`（同步暴露 2 个新 N-API 命令）
+- `src/utils/folderMatching.ts` + `harmony/entry/src/main/ets/view/InboxView.ets`（双端前端空壳虚拟容器兜底过滤）
+- `src/services/mailService.ts` + `src/App.tsx` + `src/views/MainInboxView.tsx` + `src/components/MailFolderStrip.tsx`（桌面侧栏右键菜单、重命名弹窗、删除确认弹窗与任意文件夹快捷同步/全已读）
+
+### 5. 给施工 AI 的可直接复制指令
+> 请严格参照本规格书第 1–4 节及仓库根目录 `GEMINI.md` 施工，完整 Prompt 见本次架构师对话输出《AI Studio 施工专用 Prompt》。
