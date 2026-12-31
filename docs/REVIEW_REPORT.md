@@ -1,9 +1,9 @@
 # LinenMail 架构与质量验收报告 (Review Report)
 
-- **验收批次**：桌面端列表顶栏防挤压重构 + 收起态侧栏图标 2px 错位根治
-- **验收提交**：`fd57a88`（`refactor: refine folder strip spacing and enhance inbox title tooltip`）
+- **验收批次**：轻量 Markdown 发信签名 + 多账户独立签名
+- **验收提交**：`fa1318c`（`feat(accounts): add per-account custom email signatures support`）
 - **验收时间**：2026-12-31
-- **最终结论**：**[PASS]**（严格限定 `MailFolderStrip.tsx` 与 `MainInboxView.tsx` 2 个前端文件精准落地，前后端编译门禁全绿，编译产物 CSS 已实证产出 `!important` 字号规则彻底突破 Google Fonts 未分层 `24px` 覆盖，零回归）
+- **最终结论**：**[PASS]**（严格限定 8 个文件精准落地，前后端/Rust/OHOS 4 大编译与单测门禁全绿，8 项 MD 安全与降级实测断言全通过，零 SQLite 改表、零第三方依赖、零 `dangerouslySetInnerHTML`、Rust 生产代码零 `.unwrap()` / `.expect()`）
 
 ---
 
@@ -11,20 +11,30 @@
 
 | 校验项 | 执行命令 | 结果 | 详情 |
 | :--- | :--- | :--- | :--- |
-| **前端类型与生产构建** | `fnm exec --using=22 cmd /c "npx tsc --noEmit && npm run build"` | **PASS** | Node `v22.21.1`，0 TS Error，Vite `475ms` 打包成功 |
-| **CSS `!important` 产物实证** | 检索 `dist/assets/index-*.css` | **PASS** | 确认已正确生成 `.text-[14px]!` / `15px!` / `16px!` / `18px!` / `20px!` 对应 `font-size: ... !important`，按 CSS Cascade Layers 规范严格胜过未分层 Google Fonts `24px` |
-| **Tauri 桌面后端编译检查** | `cargo check --manifest-path src-tauri/Cargo.toml` | **PASS** | 0 Error（`3.01s`，零 Rust / SQLite / IPC 改动） |
-| **架构范围与零越界检查** | `git show --stat fd57a88` | **PASS** | 严格仅改 `src/components/MailFolderStrip.tsx` 与 `src/views/MainInboxView.tsx` 2 个文件 |
+| **前端类型与生产构建** | `fnm exec --using=22 cmd /c "npx tsc --noEmit && npm run build"` | **PASS** | Node `v22.21.1`，0 TS Error，Vite `456ms` 打包成功 |
+| **Rust 核心单测** | `cargo test --manifest-path crates/linenmail-core/Cargo.toml` | **PASS** | `32 passed; 0 failed`（含新增 `user_profile_account_signatures_compat_backup_and_delete_cleanup` 覆盖旧 JSON 反序列化兼容、加密备份往返、删号孤立清理） |
+| **Tauri 桌面后端编译与单测** | `cargo check` + `cargo test --manifest-path src-tauri/Cargo.toml --lib` | **PASS** | 0 Error，`9 passed; 0 failed` |
+| **OHOS N-API 绑定编译检查** | `cargo check --manifest-path crates/linenmail-ohos/Cargo.toml` | **PASS** | 0 Error（`4.12s` 通过） |
+| **MD 引擎安全与降级实测** | `npx tsx` 实测 `signatureMarkdown.ts` 8 项断言 | **PASS** | `javascript:` 拒绝、`<script>` 转义、`2 * 3 * 4`/`foo_bar_baz` 防误伤、`mailto:` 折叠、大小写无关邮箱匹配全部通过 |
 
 ---
 
-## 二、架构师与 QA 排雷审查结论
+## 二、架构红线与 QA 排雷审查结论
 
-1. **收起态侧栏 14 枚图标中轴线精确对齐（`src/components/MailFolderStrip.tsx`）**：
-   - 桌面侧栏全部行（写新邮件、展开/收起钮、动画覆盖层接力展开钮、6 个系统文件夹、自定义文件夹折叠钮、自定义文件夹项、个人标签项）统一采用 `pl-2 pr-2`（`8px`）+ `w-6 h-6 shrink-0 inline-flex items-center justify-center`（`24×24px`），几何中心在展开态、动画态与收起态均严格锁死在 `6 + 8 + 12 = 26.0px`；
-   - 全部 `.material-symbols-outlined` 补齐 `shrink-0` 并使用 `text-[20px]!` / `text-[18px]!` / `text-[16px]!`，彻底消除原先「写新邮件 / 展开 / 折叠」3 枚图标因缺 `shrink-0` 与 Google Fonts `24px` 覆盖导致的 `+1.5~2px` 右偏与右边框裁切；
-   - 移动端（`isMobileList === true`）完整保留原有 `px-3 py-2.5 min-h-[44px]` 与 `w-5 h-5`，零视觉回归。
-2. **桌面中栏顶栏防挤压与回收站清空条分层（`src/views/MainInboxView.tsx`）**：
-   - 顶行右侧收敛为 `sync`、`done_all`、`checklist` 三枚 `28×28` 紧凑图标按钮（总宽 ≤ `88px`，均带 `text-[18px]! shrink-0` 防撑爆），左侧标题与单轨计数微徽章（有未读显示 `{unreadCount} 未读`，无未读显示 `{N} 封/组`，悬停 `title` 保留完整摘要）享有 `220px+` 宽裕空间，彻底根治「已删除」及长自定义文件夹名被挤成半字重叠；
-   - `tagFilter` 清除芯片与非空「已删除」回收站提示条（`共 N 封已删除邮件` + `[delete_sweep 清空已删除]`）独立下移至标题行正下方，高危清空与同步/全部已读物理分层隔离防误触，且保留既有二次确认弹窗。
-3. **架构红线复核**：零 Rust/SQLite 变更、零内存与事件监听泄漏、Portal 右键菜单与 60fps 侧栏过渡动画零回归。
+1. **零改表数据模型与跨端备份兼容（`crates/linenmail-core/src/models.rs`、`db.rs`、`src/types/mail.ts`）**：
+   - `UserProfile` 新增 `#[serde(default)] pub account_signatures: HashMap<String, String>` 与前端 `accountSignatures?: Record<string, string>` 契约严格一致；
+   - `import_config_backup_payload` 在 `merge` 模式下主动合并保留本地已有 `account_signatures`，`replace` 模式全量覆盖；`delete_account` 删除账户后在确认无同邮箱其他账户时自动清理对应归一化邮箱与 `account_id` 键，全程无 `.unwrap()` / `.expect()`。
+2. **零依赖安全轻量 Markdown 引擎与双轨发信（`src/utils/signatureMarkdown.ts`、`src/utils/composeRichText.ts`）**：
+   - 词法分词器仅支持 `**加粗**`、`*斜体*`、`[文字](url)`、`---` 四项高频语法；链接经 `isSafeExternalUrl` 校验且拦截控制字符与超长 URL，非法协议安全降级为转义纯文本；
+   - 预览走 `renderSignatureToReactNodes` 直接生成 React 节点，**零 `dangerouslySetInnerHTML`**；
+   - `serializeEditorHtmlForSend` 在纯文本正文叠加 MD 签名时正确开启双轨输出：`plainText` 剥离星号并展开链接，`bodyHtml` 保留完整正文段落并附带暖纸虚线内联样式签名容器；无任何富文本/MD 时仍保持轻量纯文本发信（`bodyHtml: null`）。
+3. **双端配置与写信联动体验（`AccountSettingsView.tsx`、`MobileAccountCenter.tsx`、`ComposeView.tsx`）**：
+   - 桌面设置页与移动端账户中心均支持「全局默认 + 各绑定账户」作用域切换、4 枚快捷语法插槽按钮、「复制默认签名作为模板 / 恢复跟随默认」以及实时暖纸落款预览；
+   - 写信页切换发件账户时，在 `!signatureDirty` 下自动联动目标账户专属/默认签名；一旦用户手工微调本次签名或显式开关则尊重手工改动不覆盖；预览区点击链接不误触进入编辑态。
+
+---
+
+## 三、`[架构建议]`（非阻塞）
+
+1. 若未来鸿蒙原生端也需要同步支持多账户专属签名与轻量 Markdown 预览，只需在 `harmony/` 前端对接已存在于 `UserProfile` JSON 中的 `accountSignatures` 字段并重编 `liblinenmail_ohos.so` 即可，底层 Rust 核心与 SQLite 均已一步到位。
+2. 在 `composeRichText.ts:582` 的 `if (!sanitizedHtml && bodyPlainText)` 兜底分支中，当前常规 `contentEditable` 输入均自带 `<br>`/`<div>`；若未来新增纯文本直传 `editorHtml` 场景（无任何标签但含 `\n`），可顺带把纯文本节点里的 `\n` 转为 `<br />` 进一步增强防御。
