@@ -8,7 +8,7 @@
  * Behavior:
  * 1. Spawns a temporary `vite` dev server on 127.0.0.1:4173 (DEV mode only).
  * 2. Detects Playwright (local or global) or a system Chrome/Edge headless binary.
- * 3. Captures 5 sanitized real-UI screenshots into `docs/screenshots/`.
+ * 3. Captures 7 sanitized real-UI screenshots into `docs/screenshots/`.
  * 4. If no headless browser is installed in the current environment, prints
  *    manual screenshot instructions and exits cleanly without failing builds.
  */
@@ -44,8 +44,8 @@ const SHOT_SPECS = [
     height: 800,
     deviceScaleFactor: 2,
     isMobile: false,
-    waitSelector: 'textarea',
-    description: '写信编辑与 AI 润色助手',
+    waitSelector: '[contenteditable="true"]',
+    description: '写信编辑（富文本排版、轻量 Markdown 签名与 AI 一键美化）',
   },
   {
     name: 'desktop-toast-styles.png',
@@ -94,8 +94,8 @@ const SHOT_SPECS = [
     height: 844,
     deviceScaleFactor: 2,
     isMobile: true,
-    waitSelector: 'textarea',
-    description: '移动端 / Android 撰写新邮件与 AI 润色页',
+    waitSelector: '[contenteditable="true"]',
+    description: '移动端 / Android 撰写新邮件（富文本排版、Markdown 签名与 AI 润色）',
   },
 ];
 

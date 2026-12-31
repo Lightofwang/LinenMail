@@ -1,6 +1,6 @@
 # 素笺 LinenMail
 
-> 回归纸张般宁静的轻量邮件客户端 — 基于 **Tauri v2 + Rust + React 19 + 嵌入式 SQLite** 构建，支持 Windows、macOS 与 Android。
+> 回归纸张般宁静的轻量跨端邮件客户端 — 基于统一 **Rust 核心引擎 (`linenmail-core`) + SQLite + Tauri v2 / React 19 / HarmonyOS ArkUI** 构建，覆盖 **Windows、macOS、Android 与 HarmonyOS**。
 
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](./LICENSE)
 
@@ -13,7 +13,7 @@
 <p align="center">
   <img src="./docs/screenshots/desktop-inbox.png" alt="素笺 LinenMail 三栏桌面主界面" width="100%" />
   <br />
-  <sub><b>桌面端三栏主界面</b> — 暖纸张质感阅读栏、会话串切换、统一「AI 助手」提炼/翻译入口与简洁快捷回复</sub>
+  <sub><b>桌面端三栏主界面</b> — 60fps 平滑折叠侧栏、紧凑防挤压列表顶栏（一键全部已读 / 批量多选）、会话串切换、统一「AI 助手」提炼/翻译入口与暖纸张快捷回复</sub>
 </p>
 
 <table>
@@ -21,12 +21,12 @@
     <td width="50%" align="center" valign="top">
       <img src="./docs/screenshots/desktop-compose-ai.png" alt="写信编辑与 AI 润色助手" width="100%" />
       <br />
-      <sub><b>写信编辑与 AI 润色助手</b> — 收件人芯片、多附件管理、落款签名、定时发送与一键 AI 美化</sub>
+      <sub><b>写信编辑与 AI 润色助手</b> — 收件人拼音联想芯片、极简富文本与截图粘贴、轻量 Markdown 多账户落款签名、多附件拖拽、定时发送与 AI 一键美化</sub>
     </td>
     <td width="50%" align="center" valign="top">
       <img src="./docs/screenshots/desktop-settings.png" alt="精简系统设置工作台" width="100%" />
       <br />
-      <sub><b>系统设置工作台</b> — 精简 5 项左侧导航、过滤规则与发件人黑名单分栏、AI 模型与偏好/通知统一管理</sub>
+      <sub><b>系统设置工作台</b> — 精简 5 项左侧导航、过滤规则与黑名单分栏、个人标签、AI 大模型、加密配置备份与桌面通知统一管理</sub>
     </td>
   </tr>
 </table>
@@ -37,24 +37,24 @@
   <sub><b>Windows 右下角新邮件弹窗</b> — 素笺信封、急件封条、朱印请柬、极简微笺 4 款纸感样式与过滤规则三态联动</sub>
 </p>
 
-### 📱 移动端界面（Android）
+### 📱 移动端界面（Android / 移动适配）
 
 <table>
   <tr>
     <td width="33.3%" align="center" valign="top">
       <img src="./docs/screenshots/mobile-inbox.png" alt="Android 移动端收件箱列表" width="250" />
       <br />
-      <sub><b>收件箱列表</b> — 单行极简顶栏、快捷筛选、悬浮写信按钮与底部导航</sub>
+      <sub><b>收件箱列表</b> — 单行极简顶栏、全部已读与批量选择、快捷筛选、账户切换、悬浮写信按钮与底部导航</sub>
     </td>
     <td width="33.3%" align="center" valign="top">
       <img src="./docs/screenshots/mobile-detail.png" alt="Android 移动端邮件阅读页" width="250" />
       <br />
-      <sub><b>邮件阅读页</b> — 暖纸张正文排版、简洁收发头、附件卡片与底部快捷回复</sub>
+      <sub><b>邮件阅读页</b> — 暖纸张正文排版、安全富文本与追踪像素拦截、附件卡片、AI 助手与底部快捷回复</sub>
     </td>
     <td width="33.3%" align="center" valign="top">
       <img src="./docs/screenshots/mobile-compose.png" alt="Android 移动端写信与 AI 润色" width="250" />
       <br />
-      <sub><b>写信与 AI 润色</b> — 触控友好收件人芯片、多附件、定时发送与一键美化</sub>
+      <sub><b>写信与 AI 润色</b> — 触控友好收件人芯片、富文本插图、轻量 Markdown 落款签名、定时发送与一键美化</sub>
     </td>
   </tr>
 </table>
@@ -63,35 +63,33 @@
 
 ## ✨ 核心特性
 
-### 📬 真实 IMAP / SMTP 加密收发
-- 原生支持 **QQ 邮箱、网易 163、Gmail、Outlook / Microsoft 365、腾讯企业邮及任意标准 IMAP/SMTP 邮箱**。
-- 内置邮箱初始化连接向导，提供 **IMAP (SSL/TLS) 与 SMTP (SSL/STARTTLS) 实时双向握手测试**。
-- 采用 `BODY.PEEK[]` 增量拉取邮件，同步过程不会误改服务端未读状态，并支持未读 / 星标 / 删除状态反向同步及桌面端 **IMAP IDLE 实时推送**。
-- 支持多邮箱账户管理、默认发件账户切换、定时发送队列与草稿箱自动持久化；支持 CardDAV 通讯录同步。
+### 📬 真实 IMAP / SMTP 加密收发与高效同步
+- 原生支持 **QQ 邮箱、网易 163、Gmail、Outlook / Microsoft 365、腾讯企业邮及任意标准 IMAP/SMTP 邮箱**，内置连接向导与 **IMAP (SSL/TLS) / SMTP (SSL/STARTTLS)** 实时双向握手测试。
+- 采用 `BODY.PEEK[]` 增量拉取邮件，同步过程不会误改服务端未读状态；支持未读 / 星标 / 删除 / 移动状态反向同步，以及桌面端 **IMAP IDLE 实时推送**。
+- **按真实时间倒序的历史加载**：基于邮件真实 `INTERNALDATE` 倒序分页（彻底消除按 UID 截断导致的跳年断层），支持极速信头批量加载历史邮件与「一键加载全部（可随时中断）」。
+- 支持 **多邮箱账户管理**、统一「全部邮箱」与单账户切换、定时发送队列、草稿箱自动持久化；支持 **CardDAV 通讯录同步**、**VCF / CSV 批量导入** 与联系人 **汉字拼音首字母即时联想**。
 
-### 🗄️ 本地嵌入式 SQLite 数据库与安全加密
-- 内置 **SQLite (`rusqlite` bundled)**，邮件正文、附件索引、联系人、个人标签、智能文件夹、过滤规则与系统配置全部本地落盘，断网也可离线检索阅读。
-- 所有邮箱授权码与 AI 模型 API Key 均在 Rust 后端通过 **AES-256-GCM** 加密后存储，明文凭证永不暴露给前端界面。
-- 邮件正文采用安全纯文本提取解析，彻底隔绝恶意 HTML 与追踪像素。
+### 📖 沉浸式阅读与现代写信体验
+- **无感安全富文本阅读**：自动智能渲染 HTML 邮件与内联 `cid:` 图片，内置白名单净化器彻底剥离恶意脚本与 1×1 隐形追踪像素，无需手动切换纯文本/网页模式。
+- **RFC 5322 会话串模式**：支持按 `Message-ID` / `In-Reply-To` / `References` 与规范化主题聚合往来信件，支持最新回复在上的倒序展开、完整回复与回复全部。
+- **轻量 Markdown 发信签名 + 多账户独立签名**：可为每个邮箱账户设置专属签名（未单独配置时自动回退至全局默认签名），内置零依赖安全轻量 Markdown 引擎（支持 `**加粗**`、`*斜体*`、`[文字](https://...)` 安全链接与 `---` 分割线），设置页实时预览；发信自动双轨生成内联 HTML 与纯文本降级，写信切换发件人自动联动且不覆盖手工临时编辑。
+- **极简所见即所得写信**：支持加粗/斜体/列表/引用/链接排版、`Ctrl+V` 直接粘贴剪贴板截图（自动打包为内联 `cid:` 图片）、外部文件拖拽附件与本地原生「另存为」保存（清理本地缓存后再次下载可按需从 IMAP 重新拉取）。
 
-### 📎 原生附件处理与缓存管理
-- 调用系统原生文件选择器添加附件，支持拖拽添加与真实 MIME 多附件发送。
-- 点击附件直接弹出系统 **「另存为」原生保存对话框**；即使清理了本地附件缓存，再次下载时也会按需从 IMAP 服务器重新拉取。
-- 系统设置内实时展示本地附件缓存与 SQLite 数据库占用空间，支持一键清理缓存。
+### 🗄️ 本地嵌入式 SQLite、凭证加密与跨设备备份
+- 内置 **SQLite (`rusqlite` bundled)**，邮件正文、附件索引、联系人、个人标签、自定义文件夹、过滤规则与 AI 摘要/翻译结果全部本地落盘，断网也可离线检索阅读。
+- 所有邮箱授权码与 AI 模型 API Key 均在 Rust 引擎中通过 **AES-256-GCM** 加密后落盘，明文凭证永不暴露给前端界面。
+- **跨设备加密配置备份（`.linenbackup`）**：支持基于用户口令（**PBKDF2-HMAC-SHA256 + AES-256-GCM**）导出与恢复账户、过滤规则、个人标签、签名、AI 模型与偏好配置，提供 **智能合并（Merge）** 与 **全量覆盖（Replace）** 双模式，桌面端、Android 与鸿蒙均通过原生文件选择器/系统分享完成导入导出。
 
-### 🗂️ 高效整理、个人标签与智能助手
-- **个人标签自定义颜色与快捷键**：统一管理邮件个人标签与多套配色，可在阅读栏、列表右键菜单或直接按数字键 `1–9` 手动贴标签（按 `0` 清除），也可在自动过滤规则中选用。
-- **多条件自动化过滤规则**：支持 `AND / OR` 组合条件，新邮件到达时自动执行放入指定文件夹、打标签、归档、标星、标记已读，并支持一键追溯历史邮件；内置发件人/域名黑名单拦截。
-- **自定义大模型助手**：支持配置任意 OpenAI 兼容或 Anthropic Claude 原生协议接口（OpenAI、Claude、DeepSeek、本地 Ollama 及自定义中转网关），提供整封邮件多语种翻译（结果自动本地缓存）与写信一键润色。
+### 🗂️ 文件夹管理、批量操作与 AI 助手
+- **自定义 IMAP 文件夹与批量效率工具**：支持新建、同步、一键全部已读、右键重命名/删除与自定义文件夹整体折叠；列表支持批量多选已读/标星/归档/移动/删除；桌面侧边栏采用 60fps GPU 合成平滑展开/收起过渡与像素级图标对齐。
+- **个人标签与自动化过滤规则**：支持多套配色个人标签（数字键 `1–9` 快捷贴标签、`0` 清除）；支持 `AND / OR` 多条件自动过滤规则（放入指定文件夹、贴标签、归档、标星、标记已读、一键追溯历史邮件）与发件人/域名黑名单拦截。
+- **统一「AI 助手」**：支持配置任意 OpenAI 兼容或 Anthropic Claude 原生协议接口（OpenAI、Claude、DeepSeek、本地 Ollama 及自定义中转网关），提供 **长邮件/会话串 3 行核心提炼（结论 / 待办 / 截止时间，本地缓存）**、**整封邮件多语种翻译（本地缓存）** 与 **写信一键润色**。
 
-### 🖥️ Windows 原生桌面体验与差异化弹窗提醒
-- **默认新邮件弹窗 + 过滤规则差异化提醒**：支持配置全局默认新邮件右下角弹窗配色与 4 款纸感卡片造型（**素笺信封 / 急件封条 / 朱印请柬 / 极简微笺**）并一键独立测试；每条自动过滤规则支持 **「跟随全局默认 / 专属自定义样式 / 静默免打扰」** 三态联动，高优先级规则自动防挤出，不抢占输入焦点，点击直达信件；内置夜间免打扰模式（21:00–08:00）。
-- **系统托盘常驻**：支持点击关闭按钮最小化至右下角托盘，托盘菜单一键打开主界面、立即同步或撰写新邮件。
-- **双分发模式**：同时提供 **NSIS 简体中文安装版** 与 **绿色免安装便携版**（支持 U 盘随身携带）。
-
-### 🔄 跨平台自动更新（SHA-256 完整性校验）
-- 基于 Rust 原生轻量更新引擎与 GitHub Releases 多平台清单（`latest.json`），支持 **Windows NSIS 安装版**、**Windows 便携版无损自替换**（100% 保留同级 `portable.flag` 与 `linenmail-data/`）、**macOS Universal DMG 挂载引导** 与 **Android ARM64 APK 校验下载**。
-- 内置可选国内镜像加速前缀与直连 GitHub 自动回退机制；无论直连或镜像下载，均在本地执行强制 **SHA-256** 完整性校验与白名单 URL 核验。
+### 🖥️ 原生桌面与多端体验
+- **Windows / macOS 原生桌面打磨**：自定义无边框标题栏采用 Win32 原生拖动与移动阈值防误触，流畅支持 Aero Snap 与多屏布局；生产态自动禁用浏览器默认右键与高危调试快捷键，提供素笺原生划词/编辑/链接右键菜单；支持系统托盘常驻、夜间免打扰（21:00–08:00）与 **NSIS 安装版 / 绿色便携版** 双分发。
+- **Windows 右下角差异化新邮件弹窗**：内置 4 款纸感卡片造型（**素笺信封 / 急件封条 / 朱印请柬 / 极简微笺**）与过滤规则 **「跟随全局默认 / 专属自定义样式 / 静默免打扰」** 三态联动，高优规则防挤出、不抢占输入焦点、点击直达信件。
+- **HarmonyOS 原生端（`harmony/`）**：同一仓库内提供基于 **ArkUI / ArkTS + `linenmail-ohos` Rust N-API** 的原生鸿蒙客户端，与桌面端、Android 共享同一套 `crates/linenmail-core` 引擎与加密备份协议。
+- **跨平台自动更新（SHA-256 校验）**：支持 Windows 安装版、便携版无损自替换（保留 `portable.flag` 与 `linenmail-data/`）、macOS Universal DMG 引导与 Android ARM64 APK 下载；支持国内镜像前缀与 GitHub 直连自动回退，全链路强制 SHA-256 完整性校验。
 
 ---
 
@@ -119,10 +117,10 @@
 
 ## 🛠️ 技术栈
 
-- **桌面与移动容器**：Tauri v2 · Rust · `tauri-plugin-dialog` · `tauri-plugin-notification`
-- **邮件协议与 TLS 安全栈**：`imap` · `lettre` · `mail-parser` · `rustls`（pure-Rust `ring`，零 OpenSSL 外部依赖）
-- **本地存储、加密与更新校验**：`rusqlite`（SQLite 源码内置编译）· `aes-gcm`（AES-256-GCM）· `sha2`（SHA-256 完整性校验）
-- **前端界面**：React 19 · TypeScript · Tailwind CSS v4 · Vite · Lucide Icons
+- **统一邮件核心引擎（Pure Rust）**：`crates/linenmail-core` · `imap` · `lettre` · `mail-parser` · `rustls`（`ring` 后端，零 OpenSSL 外部依赖）· `rusqlite`（SQLite 源码内置编译）· `aes-gcm` · `pbkdf2` / `sha2`
+- **桌面与 Android 容器**：Tauri v2 · `src-tauri` · `tauri-plugin-dialog` · `tauri-plugin-notification`
+- **桌面与 Android 前端界面**：React 19 · TypeScript · Tailwind CSS v4 · Vite · Lucide Icons · `pinyin-pro`
+- **HarmonyOS 原生端**：ArkTS / ArkUI (`harmony/`) · `crates/linenmail-ohos` (`napi-ohos` N-API 绑定)
 
 ---
 
@@ -134,37 +132,41 @@ LinenMail/
 │   ├── release.yml                  # 统一多平台发版流水线（汇聚产物并生成唯一 latest.json）
 │   ├── build-windows.yml            # Windows NSIS 安装包与绿色便携版构建
 │   ├── build-macos.yml              # macOS Universal DMG 构建
-│   └── build-android.yml            # Android ARM64 APK 构建
+│   ├── build-android.yml            # Android ARM64 APK 构建
+│   └── ci-check.yml                 # 类型检查与核心单元测试
+├── crates/
+│   ├── linenmail-core/              # 跨端共享纯 Rust 邮件核心（IMAP/SMTP、SQLite、CardDAV、加密与备份）
+│   └── linenmail-ohos/              # 面向 HarmonyOS 的 Rust N-API 桥接层
+├── harmony/                         # HarmonyOS 原生 ArkUI 客户端工程
 ├── docs/
 │   ├── ROADMAP.md                   # 功能基线、规格书与演进路线图
 │   ├── REVIEW_REPORT.md             # 架构与代码验收报告
 │   └── screenshots/                 # README 脱敏真实界面截图（不进入应用打包产物）
 ├── scripts/
-│   ├── generate-latest-json.mjs     # 扫描发版资产计算 SHA-256 并生成 latest.json
 │   ├── capture-screenshots.mjs      # 基于脱敏演示数据的自动化真实页面截屏脚本
+│   ├── generate-latest-json.mjs     # 扫描发版资产计算 SHA-256 并生成 latest.json
+│   ├── generate-release-notes.mjs   # 基于 Git Tag 区间或手写公告生成发版说明
 │   ├── sync-version.mjs             # 跨配置文件版本号同步脚本
-│   └── patch-android-project.mjs    # Android 工程配置补丁脚本
-├── src/                             # React 19 + TypeScript 前端界面
-│   ├── views/                       # 收件箱、撰写、草稿、联系人、账户与系统设置视图
-│   ├── components/                  # 侧边栏、邮件详情、4 款桌面弹窗卡片等通用组件
+│   ├── patch-android-project.mjs    # Android 工程配置补丁脚本
+│   └── build-harmony-so.mjs         # 鸿蒙 Rust 原生动态库 (.so) 构建脚本
+├── src/                             # React 19 + TypeScript 前端界面（桌面 / Android 共享）
+│   ├── views/                       # 收件箱、撰写、草稿、联系人、账户、向导与系统设置视图
+│   ├── components/                  # 侧边栏、标题栏、会话串阅读、原生右键菜单、4 款桌面弹窗卡片等
 │   ├── services/mailService.ts      # Tauri IPC invoke 桥接与本地数据服务层
 │   ├── types/mail.ts                # 前后端领域类型定义
 │   ├── data/                        # 生产默认配置与仅开发态可见的脱敏演示数据
-│   └── utils/                       # 通知样式预设、大模型客户端、文件夹匹配工具
-├── src-tauri/                       # Tauri v2 + Rust 后端
+│   └── utils/                       # 安全 HTML 净化、轻量 Markdown 签名、AI 摘要/翻译、拼音检索等
+├── src-tauri/                       # Tauri v2 壳层（调用 crates/linenmail-core）
 │   ├── src/
-│   │   ├── lib.rs                   # 托盘常驻、IMAP IDLE 实时推送与定时发信调度器
-│   │   ├── commands.rs              # Tauri IPC 命令集合（收发、通知、更新、对话框）
-│   │   ├── db.rs                    # SQLite Schema 迁移、邮件/标签/规则持久化
-│   │   ├── mail_protocol.rs         # IMAP/SMTP rustls 收发、MIME 解析与附件缓存
+│   │   ├── lib.rs                   # 托盘常驻、Win32 原生拖动、IMAP IDLE 推送与定时发信调度
+│   │   ├── commands.rs              # Tauri IPC 命令集合（收发、通知、备份、更新、对话框）
 │   │   ├── updater.rs               # 跨平台自动更新引擎（SemVer、镜像回退、SHA-256、便携替换）
-│   │   ├── carddav.rs               # CardDAV 通讯录同步客户端
-│   │   ├── crypto.rs                # AES-256-GCM 本地凭证加解密
-│   │   └── models.rs                # 前后端通信数据结构
+│   │   └── main.rs
 │   ├── icons/                       # 多平台应用图标资源
 │   ├── capabilities/                # Tauri v2 安全权限声明
 │   ├── Cargo.toml
 │   └── tauri.conf.json
+├── RELEASE_NOTES.md                 # 当前版本发版说明
 ├── WINDOWS_BUILD.md                 # 详细 Windows 本地与云端构建说明
 └── package.json
 ```
@@ -208,7 +210,7 @@ node scripts/capture-screenshots.mjs
 ## 🔒 隐私与数据声明
 
 - **纯本地架构**：素笺 LinenMail 无任何中心化云端中转服务器，所有 IMAP/SMTP 通信均直接由您的本机发往对应邮件服务商。
-- **凭证安全**：邮箱授权码与 AI API Key 仅以密文形式存于本地数据库，对应的随机 256-bit 密钥保存在本机数据目录的 `.linenmail.key` 文件中。
+- **凭证安全**：邮箱授权码与 AI API Key 仅以密文形式存于本地数据库，对应的随机 256-bit 密钥保存在本机数据目录的 `.linenmail.key` 文件中；跨设备 `.linenbackup` 备份文件全程使用您设定的口令经 PBKDF2-HMAC-SHA256 派生 AES-256-GCM 密钥本地加密。
 
 ---
 
