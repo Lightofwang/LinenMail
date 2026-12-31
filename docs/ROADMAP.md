@@ -12,6 +12,7 @@
 - [x] **P1 - 桌面端侧边栏 60fps GPU 合成平滑展开/收起过渡动画**：彻底解决早期 `transition-[width]` 每帧引发右侧富文本 HTML `iframe` 与三栏全页 Reflow 卡顿、以及后来删掉动画过于生硬的痛点——采用「双阶段 GPU 合成滑动（`translate3d` + `clip-path`）+ 0 帧动画期重排 + 0px 右边缘露白 + 图标水平锚点纹丝不动 + 文字平滑淡入淡出」，同步覆盖 `MainInboxView` 与 `DraftsView`，并顺带为自定义文件夹分组补齐 CSS Grid `grid-template-rows` 顺滑折叠过渡与 `prefers-reduced-motion` 无障碍降级
 - [x] **P1 - PC 桌面端禁用浏览器默认右键菜单与高危快捷键（去网页套壳感 + 素笺原生文本编辑/链接菜单）**：彻底移除 Edge WebView2 默认弹出的「返回 / 刷新 / 另存为 HTML / 打印 / 更多工具共享」网页菜单，在保留已有文件夹与邮件业务右键菜单的前提下，为输入框/写信编辑器提供素笺风格「剪切 / 复制 / 粘贴 / 全选」、为正文划词与链接提供「复制 / 复制链接 / 浏览器打开」轻浮层菜单，并在生产环境桌面端拦截 `F5`/`Ctrl+R`/`Ctrl+P`/`Ctrl+S`/`Ctrl+U`/`Alt+←→` 防整页重载与误打断，开发模式保留调试快捷键且移动端零干扰
 - [x] **P1 - 桌面端列表顶栏防挤压重构 + 收起态侧栏图标 2px 错位根治**：重构 `MainInboxView.tsx` 桌面端中栏（`320–360px`）标题栏，将「同步」与「全部已读 / 批量选择」统一收敛为 `28×28` 图标按钮组并将「清空已删除」与 `tagFilter` 下移至标题下方独立轻条；同时根治 `MailFolderStrip.tsx` 收起态顶部「写新邮件 / 展开 / 折叠自定义文件夹」3 枚图标因 Google Fonts 未分层 `.material-symbols-outlined { font-size: 24px }` 覆盖 Tailwind v4 `@layer utilities` 且缺少 `shrink-0` 导致的 `+1.5~2px` 右偏与右侧裁切，统一 `w-6 h-6` 图标槽 + `shrink-0` + `text-[20px]!` 实现全列 14 枚图标中心精确锁定 `26px` 零偏差
+- [ ] **P1 - 轻量 Markdown 发信签名 + 多账户独立签名**：在 `UserProfile` 中以归一化邮箱为 key 零改表新增 `accountSignatures`（天然向后兼容旧库与跨端加密备份）；零第三方库支持 4 项安全 MD 语法（`**加粗**`、`*斜体*`、`[文字](https://...)` 安全白名单链接、`---` 分割线），发信时双轨输出兼容各大邮箱的内联 HTML 与剥离符号的干净纯文本；设置页与移动端支持按账户配置 + 实时预览，写信页切换发件账户自动联动对应签名（不覆盖手工临时改动）
 - [ ] **P0 - 安全边界加固**：确认 `aiClient.ts` 的 API 请求走 Rust 后端转发，确保解密后的 API Key 彻底不出 Rust 内存
 - [ ] **P0 - Android / 鸿蒙卓易通端加密备份文件选择与导出修复**：移除移动端 `<input type="file">` 对自定义扩展名 `.linenbackup` 的 `accept` 过滤（解决 Tauri/wry `MimeTypeMap` 丢弃未知后缀导致文件置灰不可选），在 `MainActivity.kt` 新增原生 Android SAF（`ACTION_OPEN_DOCUMENT` / `ACTION_CREATE_DOCUMENT` + `ACTION_SEND`）JS Bridge `LinenAndroidBackup` 彻底兼容鸿蒙卓易通与各类安卓 ROM，并加固 `isMobileUserAgent` 鸿蒙 UA 识别防止误走桌面空命令
 - [x] **P1 - Monorepo 合并与统一 Rust 后端（`crates/linenmail-core` + `crates/linenmail-ohos` + `harmony/`）**：保住根目录 React + Tauri 结构零破坏，将鸿蒙原生 ArkUI 工程脱敏迁入 `harmony/`，抽离零 Tauri 依赖的纯 Rust 共享引擎 `crates/linenmail-core`，通过独立入口 `path` 依赖保持既有 Win/macOS/Android CI 路径不变，鸿蒙端经 `napi-ohos`（`ohrs`）编译 `liblinenmail_ohos.so` 对接原生前端
@@ -4731,3 +4732,117 @@ PC 桌面端当前未做全局 WebView 右键拦截，在空白区、阅读区�
 
 ### 6. 给施工 AI 的可直接复制指令
 > 请严格参照本规格书第 1–5 节及仓库根目录 `GEMINI.md` 施工，完整 Prompt 见本次架构师对话输出《AI Studio 施工专用 Prompt》。
+
+
+---
+
+## 功能规格书：轻量 Markdown 发信签名 + 多账户独立签名 (Lightweight Markdown & Per-Account Email Signature Spec)
+
+> **制定日期**：2026-12-31
+> **架构基线**：`36e765c`
+> **涉及平台**：统一 Rust 核心模型 `crates/linenmail-core`（仅 `UserProfile` 加向后兼容 `#[serde(default)]` 字段，零 SQLite 改表）+ 主仓前端 React（桌面 & Android 同步生效；跨端加密备份天然携带）
+
+---
+
+### 1. 设计目标与工程红线
+
+1. **克制实用、零冗余依赖**：
+   - 不引入重型 Markdown 解析库（避免包体积膨胀与 HTML 注入风险）；仅实现 4 项在邮件名片落款中最实用的安全语法：`**加粗**`、`*斜体*`、`[文字](url)` 超链接、`---` 分割线；
+   - 不写 MD 语法的纯文本签名 100% 保持原样无感兼容。
+2. **双轨发信兼容性铁律**：
+   - 发信时必须同时生成 **兼容主流邮箱的内联样式 HTML（`text/html`）** 与 **剥离 MD 符号的干净纯文本（`text/plain`）**，绝不将原始 `**` 符号暴露给纯文本收件端；
+   - 链接必须经过 `isSafeExternalUrl` 严格白名单校验（仅 `http://`、`https://`、`mailto:`），彻底杜绝 `javascript:` / `data:` XSS 注入。
+3. **多账户独立签名零改表、永不失联**：
+   - 复用存储在 SQLite `kv_store`（`user_profile` JSON）中的 `UserProfile`，新增 `account_signatures: HashMap<String, String>`；
+   - **以归一化小写邮箱（`account.email.trim().to_lowercase()`）为键**（读取时兼容回退 `account.id`），既无需修改 `accounts` 表或凭证提交路径，又确保跨设备加密备份（`merge` / `replace`）与删号重绑后永不失联！
+
+---
+
+### 2. 全链路详细改造方案
+
+#### 模块一：数据模型与清理兜底（`crates/linenmail-core/src/models.rs` + `db.rs` + `src/types/mail.ts`）
+1. **`crates/linenmail-core/src/models.rs`**：
+   - `UserProfile` 新增字段：
+     ```rust
+     #[serde(default)]
+     pub account_signatures: std::collections::HashMap<String, String>,
+     ```
+   - `UserProfile::default()` 初始化为 `std::collections::HashMap::new()`。
+2. **`crates/linenmail-core/src/db.rs`**：
+   - `UserProfile` 已随 `ConfigBackupPayload.user_profile` 自动参与加密备份导出与导入，无需改表；
+   - 在 `delete_account(&self, account_id: &str)` 删除账户前读取该账户邮箱，删除完成后若本地不再存在同邮箱账户，则顺手清理 `user_profile.account_signatures` 中对应 `email_lower` 与 `account_id` 键（严禁 `.unwrap()` / `.expect()`）；
+   - 补充 1 条单元测试验证 `UserProfile.account_signatures` 的 JSON 向后兼容反序列化（旧 JSON 无该字段自动为空 Map）以及跨端加密备份往返保留。
+3. **`src/types/mail.ts`**：
+   - `UserProfile` 接口同步新增 `accountSignatures?: Record<string, string>;`。
+
+#### 模块二：零依赖安全轻量 Markdown 签名引擎（新增 `src/utils/signatureMarkdown.ts`）
+实现并导出以下纯函数（**零第三方依赖、零 `dangerouslySetInnerHTML`**）：
+1. **`resolveSignatureForAccount(profile: UserProfile, account?: Pick<ConnectedAccount, 'id' | 'email'> | null): { text: string; isAccountOverride: boolean; accountKey: string | null }`**
+   - 计算 `emailKey = account?.email?.trim().toLowerCase() || ''`；
+   - 依次查找 `profile.accountSignatures?.[emailKey]` 与 `profile.accountSignatures?.[account?.id || '']`；
+   - 若命中非空字符串（`val.trim().length > 0`），返回 `{ text: val, isAccountOverride: true, accountKey: emailKey || account?.id || null }`；否则回退 `{ text: profile.signature || '', isAccountOverride: false, accountKey: emailKey || account?.id || null }`。
+2. **`hasSignatureMarkdownSyntax(raw: string): boolean`**
+   - 精准检测是否包含：独立 `---`（≥ 3 个 `-`）行、合法 `[label](safeUrl)`、成对紧凑 `**text**`、成对紧凑 `*text*`（注意防误伤孤立 `*` 与 `2 * 3 * 4` 空格乘法）。
+3. **`renderSignatureToInlineHtml(raw: string): string`**
+   - 逐行解析（`\r\n` 统一为 `\n`）：
+     - 独立 `---` 行 → `<hr style="border:none;border-top:1px solid #E5D5CB;margin:6px 0;" />`；
+     - 普通行按安全 token 分词器解析 `[label](url)`、`**bold**`、`*italic*`（所有非标签文本一律 `escapeHtml` 严格转义；链接先验 `isSafeExternalUrl`，非法链接降级为转义纯文本）；
+     - 内联样式遵循各大邮箱兼容规范：
+       - 加粗：`<strong style="font-weight:600;color:#231914;">...</strong>`
+       - 斜体：`<em style="font-style:italic;">...</em>`
+       - 链接：`<a href="..." target="_blank" rel="noopener noreferrer" style="color:#903F00;text-decoration:underline;">...</a>`
+     - 行间使用 `<br />` 连接（`<hr>` 前后不重复多余 `<br />`）。
+4. **`renderSignatureToPlainText(raw: string): string`**
+   - 独立 `---` 行 → `────────`；
+   - `**text**` / `*text*` → 剥离星号输出 `text`；
+   - `[label](url)` → 若 `label` 已等于 `url` 或等于剥离 `mailto:` 后的邮箱，则直接输出 `label`，否则输出 `${label} (${url.replace(/^mailto:/i, '')})`。
+5. **`renderSignatureToReactNodes(raw: string): React.ReactNode`**
+   - 直接复用同一词法分词器返回 React 元素数组（`<strong>`、`<em>`、`<a target="_blank" rel="noopener noreferrer">`、`<hr>`），**完全不碰 `dangerouslySetInnerHTML`**，用于设置页与写信页所见即所得实时预览！
+
+#### 模块三：发信双轨序列化接入（`src/utils/composeRichText.ts`）
+改造 `serializeEditorHtmlForSend(editorHtml, inlineImages, signature)`（第 568–587 行）：
+1. `plainText` 尾部拼接 `--\n${renderSignatureToPlainText(trimmedSig)}`；
+2. 判定 `const sigHasRich = hasSignatureMarkdownSyntax(trimmedSig);`；
+3. 若 `ctx.hasRichFormatting || sigHasRich`：
+   - 若正文此前尚未生成 HTML（例如纯文本输入），确保 `sanitizedHtml` 包含安全转义后的正文段落 HTML（避免纯正文丢失只剩签名！）；
+   - 在 `sanitizedHtml` 末尾附加暖纸虚线签名容器：
+     `<div style="margin-top:16px;padding-top:10px;border-top:1px dashed #DFD4CB;color:#6E5D53;font-size:13px;line-height:1.6;">${renderSignatureToInlineHtml(trimmedSig)}</div>`；
+   - 返回 `hasRichFormatting: true` 与完整 `bodyHtml`；
+4. 若正文与签名均无富文本/MD 语法，保持原有轻量纯文本发信（`bodyHtml: null`）。
+
+#### 模块四：多账户独立签名配置 UI + 实时预览（`AccountSettingsView.tsx` & `MobileAccountCenter.tsx`）
+1. **桌面端（`src/views/AccountSettingsView.tsx` `#signature-section`）**：
+   - 顶部增加清爽的「签名作用域切换条」（`rounded-lg`，零药丸）：**「全局默认」** + 各已绑定邮箱账户（已配置专属签名的账户旁显示青碧小圆点 `w-1.5 h-1.5 rounded-full bg-light-secondary`）；
+   - 编辑框上方提供轻巧的 4 枚快捷语法按钮（点击包裹选区或光标处插入）：`**B**`（加粗）、`*I*`（斜体）、`link`（插入链接模板 `[官网](https://)`）、`horizontal_rule`（插入 `---` 分割线），附带简洁单行语法提示；
+   - 选中具体账户且当前留空时，提示「当前留空，发信时自动使用全局默认签名」，并提供一键「复制默认签名作为模板」按钮；已有专属签名时提供「恢复跟随默认」清除按钮；
+   - 编辑框下方提供**实时暖纸落款预览框**（`renderSignatureToReactNodes`，边框左暖棕竖线，所见即所得；若当前账户留空，预览区淡灰提示「当前预览：跟随全局默认签名」并展示实际生效效果）。
+2. **移动端（`src/components/MobileAccountCenter.tsx` `subPage === 'signature'`）**：
+   - 同步支持账户作用域切换（全局默认 / 各绑定账户）与下方实时落款渲染预览，与桌面端 100% 一致。
+
+#### 模块五：写信页发件账户自动联动签名（`src/views/ComposeView.tsx`）
+- 初始加载时调用 `resolveSignatureForAccount(profile, initialSenderAccount)` 设置 `signatureText` 与 `includeSignature`；
+- 新增 `signatureDirty` 标记（仅当用户在本次写信中主动修改了签名文本框或点击移除/恢复签名时置 `true`）；
+- 监听 `selectedSenderAccountId` 变化：当用户切换发件邮箱且 `!signatureDirty` 时，自动切换为新发件账户的专属签名（或回退全局默认），并同步 `includeSignature`；若已手工微调过本次落款，则保持用户改动不覆盖；
+- 写信页底部签名预览态（`!editingSignature`）改用 `renderSignatureToReactNodes(signatureText)` 渲染（展示真实加粗、斜体、链接、分割线效果，并在右侧小标签注明「专属签名」或「默认签名」），编辑态底部附带轻量 MD 语法提示。
+
+---
+
+### 3. QA 排雷与验收清单
+1. **Rust 编译与单测**：`cargo test --manifest-path crates/linenmail-core/Cargo.toml` 全绿（含 `UserProfile.account_signatures` 反序列化兼容与备份往返单测）；`cargo check --manifest-path src-tauri/Cargo.toml` 与 `cargo check --manifest-path crates/linenmail-ohos/Cargo.toml` 全绿；零 `.unwrap()` / `.expect()`。
+2. **前端构建门禁**：`fnm exec --using=22 cmd /c "npx tsc --noEmit && npm run build"` 退出码 `0`。
+3. **安全与边界必查**：
+   - `[恶意](javascript:alert(1))` 严禁渲染为 `<a>` 标签，必须按纯文本安全转义；
+   - `2 * 3 * 4` 或 `foo_bar_baz` 严禁被误斜体；
+   - 纯文本正文 + MD 签名发送时，正文内容完整保留在 `bodyHtml` 中绝不丢失，同时 `plainText` 中零原始 `**` 符号；
+   - 写信页未改签名时切发件人自动换签名，改过签名后切发件人不覆盖用户手工改动。
+
+### 4. 改动文件范围
+- `crates/linenmail-core/src/models.rs` + `crates/linenmail-core/src/db.rs`（`UserProfile.account_signatures` + `delete_account` 孤立清理 + 单元测试）
+- `src/types/mail.ts`（`UserProfile.accountSignatures`）
+- 新增 `src/utils/signatureMarkdown.ts`（零依赖安全轻量 MD 签名引擎 + React 节点渲染 + 账户签名解析）
+- `src/utils/composeRichText.ts`（双轨发信序列化接入）
+- `src/views/AccountSettingsView.tsx` + `src/components/MobileAccountCenter.tsx`（多账户独立签名配置 + 快捷语法条 + 实时预览）
+- `src/views/ComposeView.tsx`（切换发件账户自动联动签名 + MD 预览渲染）
+
+### 5. 给施工 AI 的可直接复制指令
+> 请严格参照本规格书第 1–4 节及仓库根目录 `GEMINI.md` 施工，完整 Prompt 见本次架构师对话输出《AI Studio 施工专用 Prompt》。
