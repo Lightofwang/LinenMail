@@ -28,6 +28,13 @@ import {
   UserProfile,
 } from '../types/mail';
 import { parseClientContactsFile } from '../utils/pinyinSearch';
+import {
+  applySignatureMarkdownAction,
+  getAccountSignatureRaw,
+  normalizeSignatureAccountKey,
+  renderSignatureToReactNodes,
+  SignatureMarkdownAction,
+} from '../utils/signatureMarkdown';
 import { useMobileBackHandler } from '../utils/mobileBackHandler';
 
 const BACKUP_MAX_RAW_BYTES = 16 * 1024 * 1024;
@@ -202,6 +209,20 @@ export const AccountSettingsView: React.FC<AccountSettingsViewProps> = ({
   const [profileModalOpen, setProfileModalOpen] = useState(false);
   const [nameDraft, setNameDraft] = useState(profile.name);
   const [initialDraft, setInitialDraft] = useState(profile.initial);
+
+  // Per-account signature editor state
+  const [selectedSignatureScope, setSelectedSignatureScope] = useState<string>('default');
+  const signatureTextareaRef = useRef<HTMLTextAreaElement>(null);
+
+  useEffect(() => {
+    if (selectedSignatureScope === 'default') return;
+    const exists = accounts.some(
+      (acc) => normalizeSignatureAccountKey(acc.email) === selectedSignatureScope
+    );
+    if (!exists) {
+      setSelectedSignatureScope('default');
+    }
+  }, [accounts, selectedSignatureScope]);
 
   // Add Account Modal
   const [accountModalOpen, setAccountModalOpen] = useState(false);
@@ -1728,32 +1749,269 @@ export const AccountSettingsView: React.FC<AccountSettingsViewProps> = ({
                   )}
                 </section>
 
-                {/* Card 4: Default Email Signature */}
-                <section
-                  id="signature-section"
-                  className="bg-light-surface-container-lowest rounded-2xl border border-light-outline-variant/30 shadow-[0_6px_24px_-10px_rgba(35,25,20,0.06)] p-6 flex flex-col gap-3.5 scroll-mt-6 min-w-0"
-                >
-                  <div className="flex flex-col gap-1">
-                    <h2 className="font-headline text-title-lg font-semibold text-light-on-surface">
-                      发信落款签名
-                    </h2>
-                    <p className="font-body text-body-sm text-light-on-surface-variant">
-                      自定义撰写新邮件与回复时自动附带的默认落款，修改后实时保存。
-                    </p>
-                  </div>
+                {/* Card 4: Default & Per-Account Email Signature */}
+                {(() => {
+                  const activeSigAccount =
+                    selectedSignatureScope === 'default'
+                      ? null
+                      : accounts.find(
+                          (acc) => normalizeSignatureAccountKey(acc.email) === selectedSignatureScope
+                        ) || null;
+                  const currentRawSignature = activeSigAccount
+                    ? getAccountSignatureRaw(profile, activeSigAccount)
+                    : profile.signature || '';
+                  const isAccountUsingDefaultFallback =
+                    Boolean(activeSigAccount) && currentRawSignature.trim().length === 0;
+                  const effectivePreviewText = isAccountUsingDefaultFallback
+                    ? profile.signature || ''
+                    : currentRawSignature;
 
-                  <label className="flex flex-col gap-1.5">
-                    <span className="font-label text-label-md text-light-on-surface-variant">
-                      签名内容
-                    </span>
-                    <textarea
-                      rows={3}
-                      value={profile.signature}
-                      onChange={(e) => onUpdateProfile({ signature: e.target.value })}
-                      className="w-full px-3.5 py-2.5 rounded-xl bg-light-surface-container-low border border-light-outline-variant/35 font-body text-body-md text-light-on-surface focus:ring-1 focus:ring-light-primary focus:border-light-primary focus:outline-none resize-none"
-                    />
-                  </label>
-                </section>
+                  const updateActiveSignature = (nextValue: string) => {
+                    if (!activeSigAccount) {
+                      onUpdateProfile({ signature: nextValue });
+                      return;
+                    }
+                    const emailKey = normalizeSignatureAccountKey(activeSigAccount.email);
+                    const nextMap: Record<string, string> = {
+                      ...(profile.accountSignatures || {}),
+                    };
+                    if (activeSigAccount.id && activeSigAccount.id !== emailKey) {
+                      delete nextMap[activeSigAccount.id];
+                    }
+                    for (const key of Object.keys(nextMap)) {
+                      if (key !== emailKey && key.trim().toLowerCase() === emailKey) {
+                        delete nextMap[key];
+                      }
+                    }
+                    if (nextValue.length === 0) {
+                      delete nextMap[emailKey];
+                    } else {
+                      nextMap[emailKey] = nextValue;
+                    }
+                    onUpdateProfile({ accountSignatures: nextMap });
+                  };
+
+                  const handleQuickSyntax = (action: SignatureMarkdownAction) => {
+                    const res = applySignatureMarkdownAction(
+                      signatureTextareaRef.current,
+                      currentRawSignature,
+                      action
+                    );
+                    updateActiveSignature(res.nextValue);
+                    window.requestAnimationFrame(() => {
+                      const el = signatureTextareaRef.current;
+                      if (!el) return;
+                      el.focus();
+                      try {
+                        el.setSelectionRange(res.selectionStart, res.selectionEnd);
+                      } catch {
+                        // Ignore selection range errors
+                      }
+                    });
+                  };
+
+                  return (
+                    <section
+                      id="signature-section"
+                      className="bg-light-surface-container-lowest rounded-2xl border border-light-outline-variant/30 shadow-[0_6px_24px_-10px_rgba(35,25,20,0.06)] p-6 flex flex-col gap-3.5 scroll-mt-6 min-w-0"
+                    >
+                      <div className="flex flex-col gap-1">
+                        <h2 className="font-headline text-title-lg font-semibold text-light-on-surface">
+                          发信落款签名
+                        </h2>
+                        <p className="font-body text-body-sm text-light-on-surface-variant">
+                          支持为每个邮箱账户设置专属落款（留空自动沿用全局默认），支持轻量 Markdown 排版，修改后实时保存。
+                        </p>
+                      </div>
+
+                      {/* Scope Switcher Bar (Global Default + Connected Accounts) */}
+                      <div
+                        role="tablist"
+                        aria-label="选择签名作用域"
+                        className="flex flex-wrap items-center gap-1.5"
+                      >
+                        <button
+                          type="button"
+                          role="tab"
+                          aria-selected={selectedSignatureScope === 'default'}
+                          onClick={() => setSelectedSignatureScope('default')}
+                          className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg font-label text-label-sm transition-colors cursor-pointer ${
+                            selectedSignatureScope === 'default'
+                              ? 'bg-light-primary text-light-on-primary font-semibold'
+                              : 'bg-light-surface-container-low text-light-on-surface-variant hover:bg-light-surface-container hover:text-light-on-surface'
+                          }`}
+                        >
+                          <span>全局默认</span>
+                        </button>
+                        {accounts.map((acc) => {
+                          const emailKey = normalizeSignatureAccountKey(acc.email);
+                          const isSelected = selectedSignatureScope === emailKey;
+                          const hasOverride = getAccountSignatureRaw(profile, acc).trim().length > 0;
+                          return (
+                            <button
+                              key={acc.id}
+                              type="button"
+                              role="tab"
+                              aria-selected={isSelected}
+                              title={acc.email}
+                              onClick={() => setSelectedSignatureScope(emailKey)}
+                              className={`inline-flex items-center gap-1.5 max-w-[240px] px-3 py-1.5 rounded-lg font-label text-label-sm transition-colors cursor-pointer ${
+                                isSelected
+                                  ? 'bg-light-primary text-light-on-primary font-semibold'
+                                  : 'bg-light-surface-container-low text-light-on-surface-variant hover:bg-light-surface-container hover:text-light-on-surface'
+                              }`}
+                            >
+                              <span className="truncate">{acc.email}</span>
+                              {hasOverride && (
+                                <span
+                                  aria-label="已配置专属签名"
+                                  className={`w-1.5 h-1.5 rounded-full shrink-0 ${
+                                    isSelected ? 'bg-light-on-primary' : 'bg-light-secondary'
+                                  }`}
+                                />
+                              )}
+                            </button>
+                          );
+                        })}
+                      </div>
+
+                      {/* Account Override Status & Quick Actions */}
+                      {activeSigAccount && (
+                        <div className="flex flex-wrap items-center justify-between gap-2 px-3 py-2 rounded-lg bg-light-surface-container-low/70 border border-light-outline-variant/25">
+                          <span className="font-body text-label-sm text-light-on-surface-variant">
+                            {isAccountUsingDefaultFallback
+                              ? '当前留空，发信时自动使用全局默认签名'
+                              : `已为 ${activeSigAccount.email} 启用专属签名`}
+                          </span>
+                          {isAccountUsingDefaultFallback ? (
+                            profile.signature.trim().length > 0 && (
+                              <button
+                                type="button"
+                                onClick={() => updateActiveSignature(profile.signature)}
+                                className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-light-surface-container-lowest border border-light-outline-variant/35 hover:border-light-primary/50 text-light-primary font-label text-label-sm transition-colors cursor-pointer"
+                              >
+                                <span
+                                  className="material-symbols-outlined text-[15px]! shrink-0"
+                                  aria-hidden="true"
+                                >
+                                  content_copy
+                                </span>
+                                <span>复制默认签名作为模板</span>
+                              </button>
+                            )
+                          ) : (
+                            <button
+                              type="button"
+                              onClick={() => updateActiveSignature('')}
+                              className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-light-surface-container-lowest border border-light-outline-variant/35 hover:border-light-error/50 text-light-on-surface-variant hover:text-light-error font-label text-label-sm transition-colors cursor-pointer"
+                            >
+                              <span
+                                className="material-symbols-outlined text-[15px]! shrink-0"
+                                aria-hidden="true"
+                              >
+                                restart_alt
+                              </span>
+                              <span>恢复跟随默认</span>
+                            </button>
+                          )}
+                        </div>
+                      )}
+
+                      {/* Quick Markdown Toolbar & Textarea */}
+                      <div className="flex flex-col gap-1.5">
+                        <div className="flex flex-wrap items-center justify-between gap-2">
+                          <div className="inline-flex items-center gap-1">
+                            <button
+                              type="button"
+                              onClick={() => handleQuickSyntax('bold')}
+                              title="加粗 (**文字**)"
+                              aria-label="插入加粗语法"
+                              className="inline-flex items-center justify-center h-7 min-w-[28px] px-2 rounded-lg bg-light-surface-container-low hover:bg-light-surface-container text-light-on-surface font-bold text-[12px] transition-colors cursor-pointer"
+                            >
+                              B
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => handleQuickSyntax('italic')}
+                              title="斜体 (*文字*)"
+                              aria-label="插入斜体语法"
+                              className="inline-flex items-center justify-center h-7 min-w-[28px] px-2 rounded-lg bg-light-surface-container-low hover:bg-light-surface-container text-light-on-surface italic font-serif text-[13px] transition-colors cursor-pointer"
+                            >
+                              I
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => handleQuickSyntax('link')}
+                              title="插入链接 ([文字](https://))"
+                              aria-label="插入链接语法"
+                              className="inline-flex items-center justify-center w-7 h-7 rounded-lg bg-light-surface-container-low hover:bg-light-surface-container text-light-on-surface transition-colors cursor-pointer"
+                            >
+                              <span
+                                className="material-symbols-outlined text-[16px]! shrink-0"
+                                aria-hidden="true"
+                              >
+                                link
+                              </span>
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => handleQuickSyntax('hr')}
+                              title="插入分割线 (---)"
+                              aria-label="插入分割线语法"
+                              className="inline-flex items-center justify-center w-7 h-7 rounded-lg bg-light-surface-container-low hover:bg-light-surface-container text-light-on-surface transition-colors cursor-pointer"
+                            >
+                              <span
+                                className="material-symbols-outlined text-[16px]! shrink-0"
+                                aria-hidden="true"
+                              >
+                                horizontal_rule
+                              </span>
+                            </button>
+                          </div>
+                          <span className="font-body text-[11.5px] text-light-on-surface-variant/80">
+                            支持 **加粗**、*斜体*、[文字](链接)、--- 分割线
+                          </span>
+                        </div>
+
+                        <textarea
+                          ref={signatureTextareaRef}
+                          rows={4}
+                          aria-label={
+                            activeSigAccount
+                              ? `${activeSigAccount.email} 专属签名内容`
+                              : '全局默认签名内容'
+                          }
+                          value={currentRawSignature}
+                          onChange={(e) => updateActiveSignature(e.target.value)}
+                          placeholder={
+                            activeSigAccount
+                              ? '留空将自动使用全局默认签名；输入内容即可启用该账户专属落款…'
+                              : '例如：\n**林墨** · *产品设计*\n---\n[官网](https://example.com)'
+                          }
+                          className="w-full px-3.5 py-2.5 rounded-xl bg-light-surface-container-low border border-light-outline-variant/35 font-body text-body-md text-light-on-surface placeholder:text-light-on-surface-variant/65 focus:ring-1 focus:ring-light-primary focus:border-light-primary focus:outline-none resize-none leading-relaxed"
+                        />
+                      </div>
+
+                      {/* Real-time Warm-Paper Signature Preview */}
+                      <div className="flex flex-col gap-1.5">
+                        <span className="font-label text-[11.5px] text-light-on-surface-variant/85">
+                          {isAccountUsingDefaultFallback
+                            ? '当前预览：跟随全局默认签名'
+                            : '实时落款预览'}
+                        </span>
+                        <div className="rounded-xl bg-light-surface-container-low/55 border border-light-outline-variant/25 border-l-[3px] border-l-light-primary/55 px-3.5 py-2.5 font-body text-body-sm text-light-on-surface-variant min-h-[48px]">
+                          {effectivePreviewText.trim() ? (
+                            renderSignatureToReactNodes(effectivePreviewText)
+                          ) : (
+                            <span className="italic text-light-on-surface-variant/65">
+                              暂无落款内容
+                            </span>
+                          )}
+                        </div>
+                      </div>
+                    </section>
+                  );
+                })()}
 
                 {/* Card 5: Local Security & Data Directory */}
                 <section

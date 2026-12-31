@@ -279,6 +279,7 @@ export interface UserProfile {
   enableShortcuts: boolean;
   quietNightMode: boolean;
   conversationThreading?: boolean;
+  accountSignatures?: Record<string, string>;
 }
 
 export type TranslationEngine = 'ai';

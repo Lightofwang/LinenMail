@@ -25,6 +25,10 @@ import {
   serializeEditorHtmlForSend,
   serializeHtmlForAiPolish,
 } from '../utils/composeRichText';
+import {
+  renderSignatureToReactNodes,
+  resolveSignatureForAccount,
+} from '../utils/signatureMarkdown';
 
 function getAttachmentSubjectTitle(fileName: string): string {
   const trimmed = fileName.trim();
@@ -139,11 +143,34 @@ export const ComposeView: React.FC<ComposeViewProps> = ({
   const [linkUrlInput, setLinkUrlInput] = useState('');
   const [linkLabelInput, setLinkLabelInput] = useState('');
   const [linkError, setLinkError] = useState<string | null>(null);
-  const [signatureText, setSignatureText] = useState(profile.signature || '');
+  const initialSenderAcc =
+    accounts.find(
+      (a) =>
+        a.id ===
+        (initialAccountId || (accounts.find((acc) => acc.isDefault) || accounts[0])?.id || '')
+    ) || (senderEmail ? { id: '', email: senderEmail } : null);
+  const initialResolvedSignature = resolveSignatureForAccount(profile, initialSenderAcc);
+
+  const [signatureText, setSignatureText] = useState(initialResolvedSignature.text);
   const [includeSignature, setIncludeSignature] = useState(
-    Boolean(profile.signature && profile.signature.trim().length > 0)
+    initialResolvedSignature.text.trim().length > 0
   );
+  const [signatureIsAccountOverride, setSignatureIsAccountOverride] = useState(
+    initialResolvedSignature.isAccountOverride
+  );
+  const [signatureDirty, setSignatureDirty] = useState(false);
   const [editingSignature, setEditingSignature] = useState(false);
+
+  useEffect(() => {
+    if (signatureDirty) return;
+    const activeSenderAcc =
+      accounts.find((a) => a.id === selectedSenderAccountId) ||
+      (senderEmail ? { id: '', email: senderEmail } : null);
+    const resolved = resolveSignatureForAccount(profile, activeSenderAcc);
+    setSignatureText(resolved.text);
+    setIncludeSignature(resolved.text.trim().length > 0);
+    setSignatureIsAccountOverride(resolved.isAccountOverride);
+  }, [selectedSenderAccountId, accounts, profile, senderEmail, signatureDirty]);
   const [attachments, setAttachments] = useState<EmailAttachment[]>(
     prefill?.attachments && prefill.attachments.length > 0
       ? prefill.attachments
@@ -2035,13 +2062,28 @@ export const ComposeView: React.FC<ComposeViewProps> = ({
                   <div className="flex items-center justify-between gap-2">
                     <div className="flex items-center gap-1.5 text-light-on-surface-variant/80 select-none min-w-0">
                       <span
-                        className="material-symbols-outlined text-[14px] text-light-primary/75 shrink-0"
+                        className="material-symbols-outlined text-[14px]! text-light-primary/75 shrink-0"
                         aria-hidden="true"
                       >
                         draw
                       </span>
                       <span className="font-label text-[11px] tracking-[0.06em] truncate">
                         落款签名<span className="hidden sm:inline">（发信时将自动与正文分隔）</span>
+                      </span>
+                      <span
+                        className={`shrink-0 px-1.5 py-0.5 rounded-md font-label text-[10.5px] leading-none ${
+                          signatureDirty
+                            ? 'bg-light-surface-container text-light-on-surface-variant'
+                            : signatureIsAccountOverride
+                            ? 'bg-light-secondary-container/80 text-light-on-secondary-container font-medium'
+                            : 'bg-light-surface-container-low text-light-on-surface-variant'
+                        }`}
+                      >
+                        {signatureDirty
+                          ? '已微调'
+                          : signatureIsAccountOverride
+                          ? '专属签名'
+                          : '默认签名'}
                       </span>
                     </div>
                     <div className="flex items-center gap-1 shrink-0">
@@ -2055,6 +2097,7 @@ export const ComposeView: React.FC<ComposeViewProps> = ({
                       <button
                         type="button"
                         onClick={() => {
+                          setSignatureDirty(true);
                           setIncludeSignature(false);
                           setEditingSignature(false);
                         }}
@@ -2066,17 +2109,28 @@ export const ComposeView: React.FC<ComposeViewProps> = ({
                   </div>
 
                   {editingSignature ? (
-                    <textarea
-                      rows={3}
-                      aria-label="编辑本次落款签名"
-                      value={signatureText}
-                      onChange={(e) => setSignatureText(e.target.value)}
-                      placeholder="例如：&#10;祝好，&#10;姓名 · 职位&#10;公司名称"
-                      className="w-full rounded-xl bg-light-surface-container-low/75 border border-light-outline-variant/35 border-l-[3px] border-l-light-primary/60 px-3.5 py-2.5 font-body text-body-sm text-light-on-surface placeholder:text-light-on-surface-variant/70 focus:ring-1 focus:ring-light-primary focus:outline-none resize-none leading-relaxed"
-                    />
+                    <div className="flex flex-col gap-1">
+                      <textarea
+                        rows={3}
+                        aria-label="编辑本次落款签名"
+                        value={signatureText}
+                        onChange={(e) => {
+                          setSignatureDirty(true);
+                          setSignatureText(e.target.value);
+                        }}
+                        placeholder="例如：&#10;**林墨** · *产品设计*&#10;---&#10;[官网](https://example.com)"
+                        className="w-full rounded-xl bg-light-surface-container-low/75 border border-light-outline-variant/35 border-l-[3px] border-l-light-primary/60 px-3.5 py-2.5 font-body text-body-sm text-light-on-surface placeholder:text-light-on-surface-variant/70 focus:ring-1 focus:ring-light-primary focus:outline-none resize-none leading-relaxed"
+                      />
+                      <span className="font-body text-[11px] text-light-on-surface-variant/75 px-0.5">
+                        支持 **加粗**、*斜体*、[文字](链接)、--- 分割线
+                      </span>
+                    </div>
                   ) : (
                     <div
-                      onClick={() => setEditingSignature(true)}
+                      onClick={(e) => {
+                        if ((e.target as HTMLElement | null)?.closest('a')) return;
+                        setEditingSignature(true);
+                      }}
                       role="button"
                       tabIndex={0}
                       onKeyDown={(e) => {
@@ -2086,10 +2140,10 @@ export const ComposeView: React.FC<ComposeViewProps> = ({
                         }
                       }}
                       title="点击修改本次发信签名"
-                      className="rounded-xl bg-light-surface-container-low/55 border border-light-outline-variant/25 border-l-[3px] border-l-light-primary/50 px-3.5 py-2.5 max-h-24 overflow-y-auto linen-scroll font-body text-body-sm text-light-on-surface-variant whitespace-pre-line leading-relaxed hover:bg-light-surface-container-low/80 transition-colors cursor-pointer"
+                      className="rounded-xl bg-light-surface-container-low/55 border border-light-outline-variant/25 border-l-[3px] border-l-light-primary/50 px-3.5 py-2.5 max-h-28 overflow-y-auto linen-scroll font-body text-body-sm text-light-on-surface-variant leading-relaxed hover:bg-light-surface-container-low/80 transition-colors cursor-pointer"
                     >
                       {signatureText.trim() ? (
-                        signatureText
+                        renderSignatureToReactNodes(signatureText)
                       ) : (
                         <span className="italic text-light-on-surface-variant/70">
                           点击填写本次发信的落款签名…
@@ -2102,6 +2156,7 @@ export const ComposeView: React.FC<ComposeViewProps> = ({
                 <button
                   type="button"
                   onClick={() => {
+                    setSignatureDirty(true);
                     setIncludeSignature(true);
                     if (!signatureText.trim()) {
                       setEditingSignature(true);
@@ -2109,7 +2164,7 @@ export const ComposeView: React.FC<ComposeViewProps> = ({
                   }}
                   className="linen-touch-compact min-h-[32px] inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg text-light-on-surface-variant/80 hover:text-light-on-surface hover:bg-light-surface-container-low font-label text-label-sm transition-colors cursor-pointer whitespace-nowrap"
                 >
-                  <span className="material-symbols-outlined text-[15px]" aria-hidden="true">
+                  <span className="material-symbols-outlined text-[15px]! shrink-0" aria-hidden="true">
                     draw
                   </span>
                   <span>+ 附加落款签名</span>

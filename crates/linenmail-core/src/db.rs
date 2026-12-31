@@ -1244,6 +1244,16 @@ impl Database {
     }
 
     pub fn delete_account(&self, account_id: &str) -> Result<(), String> {
+        let deleted_email: Option<String> = self
+            .conn
+            .query_row(
+                "SELECT email FROM accounts WHERE id = ?1 LIMIT 1",
+                params![account_id],
+                |row| row.get(0),
+            )
+            .optional()
+            .unwrap_or(None);
+
         let _ = self.conn.execute(
             "DELETE FROM imap_folders WHERE account_id = ?1",
             params![account_id],
@@ -1251,6 +1261,54 @@ impl Database {
         self.conn
             .execute("DELETE FROM accounts WHERE id = ?1", params![account_id])
             .map_err(|e| format!("删除账户失败: {}", e))?;
+
+        let normalized_email = deleted_email
+            .as_deref()
+            .map(|s| s.trim().to_lowercase())
+            .filter(|s| !s.is_empty());
+
+        let still_has_same_email = if let Some(ref email_lower) = normalized_email {
+            self.conn
+                .query_row(
+                    "SELECT 1 FROM accounts WHERE LOWER(TRIM(email)) = ?1 LIMIT 1",
+                    params![email_lower],
+                    |_| Ok(true),
+                )
+                .optional()
+                .unwrap_or(None)
+                .unwrap_or(false)
+        } else {
+            false
+        };
+
+        if let Ok(Some(mut profile)) = self.get_kv::<UserProfile>("user_profile") {
+            let mut changed = false;
+            if profile.account_signatures.remove(account_id).is_some() {
+                changed = true;
+            }
+            if !still_has_same_email {
+                if let Some(ref email_lower) = normalized_email {
+                    if profile.account_signatures.remove(email_lower).is_some() {
+                        changed = true;
+                    }
+                    let matching_keys: Vec<String> = profile
+                        .account_signatures
+                        .keys()
+                        .filter(|k| k.trim().to_lowercase() == *email_lower)
+                        .cloned()
+                        .collect();
+                    for key in matching_keys {
+                        if profile.account_signatures.remove(&key).is_some() {
+                            changed = true;
+                        }
+                    }
+                }
+            }
+            if changed {
+                let _ = self.set_kv("user_profile", &profile);
+            }
+        }
+
         Ok(())
     }
 
@@ -4733,8 +4791,18 @@ impl Database {
 
         // 8. User Profile & System Settings (kv_store)
         let mut restored_profile = false;
-        if let Some(ref profile) = payload.user_profile {
-            self.set_kv("user_profile", profile)?;
+        if let Some(ref incoming_profile) = payload.user_profile {
+            let final_profile = if is_replace {
+                incoming_profile.clone()
+            } else {
+                let existing = self.get_user_profile().unwrap_or_default();
+                let mut merged = incoming_profile.clone();
+                for (k, v) in existing.account_signatures {
+                    merged.account_signatures.entry(k).or_insert(v);
+                }
+                merged
+            };
+            self.set_kv("user_profile", &final_profile)?;
             restored_profile = true;
         }
 
@@ -5920,6 +5988,164 @@ mod tests {
 
         drop(db);
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn user_profile_account_signatures_compat_backup_and_delete_cleanup() {
+        // 1. Legacy JSON without accountSignatures must deserialize cleanly to an empty map
+        let legacy_json = r#"{
+            "name": "林墨",
+            "initial": "林",
+            "primaryEmail": "lin@example.com",
+            "signature": "此致\n林墨",
+            "undoSeconds": 5,
+            "minimalReading": true,
+            "enableShortcuts": true,
+            "quietNightMode": false
+        }"#;
+        let parsed: UserProfile = match serde_json::from_str(legacy_json) {
+            Ok(p) => p,
+            Err(e) => panic!("legacy UserProfile deserialization failed: {}", e),
+        };
+        assert!(parsed.account_signatures.is_empty());
+        assert_eq!(parsed.signature, "此致\n林墨");
+
+        // 2. Persist per-account signatures and verify encrypted backup round-trip
+        let dir = make_temp_test_dir("sig-test");
+        let db = match Database::open_in_test_dir(dir.clone()) {
+            Ok(d) => d,
+            Err(e) => panic!("failed to open test db: {}", e),
+        };
+
+        let acc_work = AccountConfigInput {
+            id: Some("acc-work".into()),
+            email: "Work@Example.com".into(),
+            badge_char: Some("W".into()),
+            label: Some("工作邮箱".into()),
+            provider: "custom".into(),
+            imap_host: "imap.example.com".into(),
+            imap_port: 993,
+            smtp_host: "smtp.example.com".into(),
+            smtp_port: 465,
+            auth_code: "secret-work".into(),
+            is_default: true,
+        };
+        let acc_personal = AccountConfigInput {
+            id: Some("acc-personal".into()),
+            email: "me@example.org".into(),
+            badge_char: Some("M".into()),
+            label: Some("个人邮箱".into()),
+            provider: "custom".into(),
+            imap_host: "imap.example.org".into(),
+            imap_port: 993,
+            smtp_host: "smtp.example.org".into(),
+            smtp_port: 465,
+            auth_code: "secret-me".into(),
+            is_default: false,
+        };
+        assert!(db.save_account(&acc_work).is_ok());
+        assert!(db.save_account(&acc_personal).is_ok());
+
+        let mut profile = UserProfile {
+            name: "林墨".into(),
+            initial: "林".into(),
+            primary_email: "work@example.com".into(),
+            signature: "全局默认落款".into(),
+            ..UserProfile::default()
+        };
+        profile.account_signatures.insert(
+            "work@example.com".into(),
+            "**林墨** · *工作落款*\n[官网](https://example.com)".into(),
+        );
+        profile.account_signatures.insert(
+            "me@example.org".into(),
+            "个人专属落款".into(),
+        );
+        assert!(db.set_kv("user_profile", &profile).is_ok());
+
+        let (exported, _counts) = match db.export_config_backup_payload() {
+            Ok(res) => res,
+            Err(e) => panic!("export backup payload failed: {}", e),
+        };
+        let exported_json = match serde_json::to_string(&exported) {
+            Ok(s) => s,
+            Err(e) => panic!("serialize backup payload failed: {}", e),
+        };
+        let envelope = match encrypt_backup_envelope(
+            &exported_json,
+            "SigRoundTrip#2026",
+            "2026-12-31T00:00:00Z",
+            "1.3.0",
+        ) {
+            Ok(env) => env,
+            Err(e) => panic!("encrypt backup envelope failed: {}", e),
+        };
+        let (decrypted_json, meta) = match decrypt_backup_envelope(&envelope, "SigRoundTrip#2026") {
+            Ok(res) => res,
+            Err(e) => panic!("decrypt backup envelope failed: {}", e),
+        };
+        let decoded_payload: ConfigBackupPayload = match serde_json::from_str(&decrypted_json) {
+            Ok(p) => p,
+            Err(e) => panic!("deserialize decrypted payload failed: {}", e),
+        };
+
+        // Import into a second fresh DB and verify round-trip preservation
+        let dir2 = make_temp_test_dir("sig-test-restore");
+        let db2 = match Database::open_in_test_dir(dir2.clone()) {
+            Ok(d) => d,
+            Err(e) => panic!("failed to open second test db: {}", e),
+        };
+        assert!(db2
+            .import_config_backup_payload(
+                &decoded_payload,
+                "replace",
+                &meta.created_at,
+                &meta.app_version,
+            )
+            .is_ok());
+        let restored_profile = match db2.get_user_profile() {
+            Ok(p) => p,
+            Err(e) => panic!("get_user_profile failed: {}", e),
+        };
+        assert_eq!(
+            restored_profile
+                .account_signatures
+                .get("work@example.com")
+                .map(String::as_str),
+            Some("**林墨** · *工作落款*\n[官网](https://example.com)")
+        );
+        assert_eq!(
+            restored_profile
+                .account_signatures
+                .get("me@example.org")
+                .map(String::as_str),
+            Some("个人专属落款")
+        );
+
+        // 3. Delete acc-work and verify its account signature is cleaned while acc-personal stays intact
+        assert!(db.delete_account("acc-work").is_ok());
+        let profile_after_delete = match db.get_user_profile() {
+            Ok(p) => p,
+            Err(e) => panic!("get_user_profile after delete failed: {}", e),
+        };
+        assert!(!profile_after_delete
+            .account_signatures
+            .contains_key("work@example.com"));
+        assert!(!profile_after_delete
+            .account_signatures
+            .contains_key("acc-work"));
+        assert_eq!(
+            profile_after_delete
+                .account_signatures
+                .get("me@example.org")
+                .map(String::as_str),
+            Some("个人专属落款")
+        );
+
+        drop(db);
+        drop(db2);
+        let _ = fs::remove_dir_all(&dir);
+        let _ = fs::remove_dir_all(&dir2);
     }
 }
 

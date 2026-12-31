@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react';
+import React, { useMemo, useRef, useState } from 'react';
 import { CARDDAV_PRESETS } from '../services/mailService';
 import {
   AppRoute,
@@ -9,6 +9,14 @@ import {
   TestConnectionResult,
   UserProfile,
 } from '../types/mail';
+import {
+  applySignatureMarkdownAction,
+  getAccountSignatureRaw,
+  normalizeSignatureAccountKey,
+  renderSignatureToPlainText,
+  renderSignatureToReactNodes,
+  SignatureMarkdownAction,
+} from '../utils/signatureMarkdown';
 
 export type MobileAccountSubPage =
   | 'overview'
@@ -373,7 +381,12 @@ export const MobileAccountCenter: React.FC<MobileAccountCenterProps> = ({
 }) => {
   const [advancedServerOpen, setAdvancedServerOpen] = useState(false);
   const [showAddAccountPass, setShowAddAccountPass] = useState(false);
+  const [signatureScope, setSignatureScope] = useState<string>('default');
   const [signatureDraft, setSignatureDraft] = useState(profile.signature);
+  const [accountSigDrafts, setAccountSigDrafts] = useState<Record<string, string>>(
+    () => ({ ...(profile.accountSignatures || {}) })
+  );
+  const mobileSigTextareaRef = useRef<HTMLTextAreaElement>(null);
   const [signatureSavedNotice, setSignatureSavedNotice] = useState(false);
   const [confirmDeleteAccount, setConfirmDeleteAccount] = useState<ConnectedAccount | null>(null);
   const [deletingAccount, setDeletingAccount] = useState(false);
@@ -391,18 +404,49 @@ export const MobileAccountCenter: React.FC<MobileAccountCenterProps> = ({
   );
 
   const signatureSummary = useMemo(() => {
-    const firstLine = (profile.signature || '')
+    const plainDefault = renderSignatureToPlainText(profile.signature || '');
+    const firstLine = plainDefault
       .split('\n')
       .map((s) => s.trim())
       .find(Boolean);
-    if (!firstLine) return '未设置';
-    return firstLine.length > 14 ? `${firstLine.slice(0, 14)}…` : firstLine;
-  }, [profile.signature]);
+    const overrideCount = accounts.filter(
+      (acc) => getAccountSignatureRaw(profile, acc).trim().length > 0
+    ).length;
+    if (!firstLine) {
+      return overrideCount > 0 ? `${overrideCount} 个账户专属签名` : '未设置';
+    }
+    const shortLine = firstLine.length > 14 ? `${firstLine.slice(0, 14)}…` : firstLine;
+    return overrideCount > 0 ? `${shortLine} · +${overrideCount}` : shortLine;
+  }, [profile, accounts]);
 
   const handleOpenSignaturePage = () => {
-    setSignatureDraft(profile.signature);
+    const normalizedMap: Record<string, string> = {};
+    for (const acc of accounts) {
+      const emailKey = normalizeSignatureAccountKey(acc.email);
+      const raw = getAccountSignatureRaw(profile, acc);
+      if (emailKey && raw.trim().length > 0) {
+        normalizedMap[emailKey] = raw;
+      }
+    }
+    setSignatureScope('default');
+    setSignatureDraft(profile.signature || '');
+    setAccountSigDrafts(normalizedMap);
     setSignatureSavedNotice(false);
     onChangeSubPage('signature');
+  };
+
+  const commitMobileSignatures = () => {
+    const cleanedMap: Record<string, string> = {};
+    for (const [k, v] of Object.entries(accountSigDrafts)) {
+      const normKey = k.trim().toLowerCase();
+      if (normKey && v.trim().length > 0) {
+        cleanedMap[normKey] = v;
+      }
+    }
+    onUpdateProfile({
+      signature: signatureDraft,
+      accountSignatures: cleanedMap,
+    });
   };
 
   const handleConfirmDeleteAccount = async () => {
@@ -1368,6 +1412,57 @@ export const MobileAccountCenter: React.FC<MobileAccountCenterProps> = ({
   // L2 · 发信落款签名
   // =========================================================================
   if (subPage === 'signature') {
+    const activeMobileSigAccount =
+      signatureScope === 'default'
+        ? null
+        : accounts.find((acc) => normalizeSignatureAccountKey(acc.email) === signatureScope) ||
+          null;
+    const activeEmailKey = activeMobileSigAccount
+      ? normalizeSignatureAccountKey(activeMobileSigAccount.email)
+      : '';
+    const currentMobileSigValue = activeMobileSigAccount
+      ? accountSigDrafts[activeEmailKey] ?? ''
+      : signatureDraft;
+    const isMobileAccountFallback =
+      Boolean(activeMobileSigAccount) && currentMobileSigValue.trim().length === 0;
+    const mobilePreviewText = isMobileAccountFallback ? signatureDraft : currentMobileSigValue;
+
+    const updateMobileActiveSig = (nextVal: string) => {
+      setSignatureSavedNotice(false);
+      if (!activeMobileSigAccount) {
+        setSignatureDraft(nextVal);
+        return;
+      }
+      setAccountSigDrafts((prev) => {
+        const next = { ...prev };
+        if (nextVal.length === 0) {
+          delete next[activeEmailKey];
+        } else {
+          next[activeEmailKey] = nextVal;
+        }
+        return next;
+      });
+    };
+
+    const handleMobileQuickSyntax = (action: SignatureMarkdownAction) => {
+      const res = applySignatureMarkdownAction(
+        mobileSigTextareaRef.current,
+        currentMobileSigValue,
+        action
+      );
+      updateMobileActiveSig(res.nextValue);
+      window.requestAnimationFrame(() => {
+        const el = mobileSigTextareaRef.current;
+        if (!el) return;
+        el.focus();
+        try {
+          el.setSelectionRange(res.selectionStart, res.selectionEnd);
+        } catch {
+          // Ignore selection range errors
+        }
+      });
+    };
+
     return (
       <div className="md:hidden flex-1 min-h-0 flex flex-col bg-light-surface overflow-hidden">
         <div className={`shrink-0 bg-light-surface ${topSafePadding}`}>
@@ -1388,7 +1483,7 @@ export const MobileAccountCenter: React.FC<MobileAccountCenterProps> = ({
             <button
               type="button"
               onClick={() => {
-                onUpdateProfile({ signature: signatureDraft });
+                commitMobileSignatures();
                 setSignatureSavedNotice(true);
               }}
               className="px-2 py-1 rounded-lg font-label text-[13.5px] font-semibold text-light-primary active:bg-[#FFF1EB] cursor-pointer linen-touch-compact"
@@ -1398,24 +1493,159 @@ export const MobileAccountCenter: React.FC<MobileAccountCenterProps> = ({
           </header>
         </div>
 
-        <div className="flex-1 min-h-0 overflow-y-auto px-4 pt-2 pb-6 space-y-4">
+        <div className="flex-1 min-h-0 overflow-y-auto px-4 pt-2 pb-6 space-y-3.5">
+          {/* Scope Switcher */}
+          <div
+            role="tablist"
+            aria-label="选择签名作用域"
+            className="flex items-center gap-1.5 overflow-x-auto pb-0.5"
+          >
+            <button
+              type="button"
+              role="tab"
+              aria-selected={signatureScope === 'default'}
+              onClick={() => setSignatureScope('default')}
+              className={`shrink-0 inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg font-label text-[12.5px] transition-colors cursor-pointer ${
+                signatureScope === 'default'
+                  ? 'bg-light-primary text-light-on-primary font-semibold'
+                  : 'bg-light-surface-container-lowest border border-light-outline-variant/30 text-light-on-surface-variant'
+              }`}
+            >
+              <span>全局默认</span>
+            </button>
+            {accounts.map((acc) => {
+              const emailKey = normalizeSignatureAccountKey(acc.email);
+              const isSelected = signatureScope === emailKey;
+              const hasOverride = (accountSigDrafts[emailKey] || '').trim().length > 0;
+              return (
+                <button
+                  key={acc.id}
+                  type="button"
+                  role="tab"
+                  aria-selected={isSelected}
+                  onClick={() => setSignatureScope(emailKey)}
+                  className={`shrink-0 inline-flex items-center gap-1.5 max-w-[200px] px-3 py-1.5 rounded-lg font-label text-[12.5px] transition-colors cursor-pointer ${
+                    isSelected
+                      ? 'bg-light-primary text-light-on-primary font-semibold'
+                      : 'bg-light-surface-container-lowest border border-light-outline-variant/30 text-light-on-surface-variant'
+                  }`}
+                >
+                  <span className="truncate">{acc.email}</span>
+                  {hasOverride && (
+                    <span
+                      className={`w-1.5 h-1.5 rounded-full shrink-0 ${
+                        isSelected ? 'bg-light-on-primary' : 'bg-light-secondary'
+                      }`}
+                    />
+                  )}
+                </button>
+              );
+            })}
+          </div>
+
           <section className="rounded-2xl bg-light-surface-container-lowest border border-light-outline-variant/30 p-4 space-y-3">
             <p className="font-body text-[12px] text-light-on-surface-variant leading-relaxed">
-              撰写新邮件、回复或转发时，素笺将自动在正文末尾附带此处配置的落款签名。
+              {activeMobileSigAccount
+                ? isMobileAccountFallback
+                  ? '当前留空，发信时自动使用全局默认签名。'
+                  : `已为 ${activeMobileSigAccount.email} 配置专属落款。`
+                : '撰写新邮件、回复或转发时，素笺将自动附带此处配置的落款签名；支持 **加粗**、*斜体*、[文字](链接)、--- 分割线。'}
             </p>
+
+            {activeMobileSigAccount && (
+              <div className="flex items-center justify-end gap-2">
+                {isMobileAccountFallback ? (
+                  signatureDraft.trim().length > 0 && (
+                    <button
+                      type="button"
+                      onClick={() => updateMobileActiveSig(signatureDraft)}
+                      className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-light-surface-container-low text-light-primary font-label text-[12px] cursor-pointer"
+                    >
+                      <span>复制默认签名作为模板</span>
+                    </button>
+                  )
+                ) : (
+                  <button
+                    type="button"
+                    onClick={() => updateMobileActiveSig('')}
+                    className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-light-surface-container-low text-light-on-surface-variant active:text-light-error font-label text-[12px] cursor-pointer"
+                  >
+                    <span>恢复跟随默认</span>
+                  </button>
+                )}
+              </div>
+            )}
+
+            {/* Mobile Quick Markdown Toolbar */}
+            <div className="flex items-center gap-1.5">
+              <button
+                type="button"
+                onClick={() => handleMobileQuickSyntax('bold')}
+                aria-label="插入加粗语法"
+                className="inline-flex items-center justify-center h-8 min-w-[32px] px-2.5 rounded-lg bg-light-surface-container-low active:bg-light-surface-container text-light-on-surface font-bold text-[12.5px] cursor-pointer linen-touch-compact"
+              >
+                B
+              </button>
+              <button
+                type="button"
+                onClick={() => handleMobileQuickSyntax('italic')}
+                aria-label="插入斜体语法"
+                className="inline-flex items-center justify-center h-8 min-w-[32px] px-2.5 rounded-lg bg-light-surface-container-low active:bg-light-surface-container text-light-on-surface italic font-serif text-[13.5px] cursor-pointer linen-touch-compact"
+              >
+                I
+              </button>
+              <button
+                type="button"
+                onClick={() => handleMobileQuickSyntax('link')}
+                aria-label="插入链接语法"
+                className="inline-flex items-center justify-center w-8 h-8 rounded-lg bg-light-surface-container-low active:bg-light-surface-container text-light-on-surface cursor-pointer linen-touch-compact"
+              >
+                <span className="material-symbols-outlined text-[17px]! shrink-0" aria-hidden="true">
+                  link
+                </span>
+              </button>
+              <button
+                type="button"
+                onClick={() => handleMobileQuickSyntax('hr')}
+                aria-label="插入分割线语法"
+                className="inline-flex items-center justify-center w-8 h-8 rounded-lg bg-light-surface-container-low active:bg-light-surface-container text-light-on-surface cursor-pointer linen-touch-compact"
+              >
+                <span className="material-symbols-outlined text-[17px]! shrink-0" aria-hidden="true">
+                  horizontal_rule
+                </span>
+              </button>
+            </div>
+
             <textarea
-              rows={6}
-              value={signatureDraft}
-              onChange={(e) => {
-                setSignatureDraft(e.target.value);
-                setSignatureSavedNotice(false);
-              }}
-              placeholder="例如：\n此致\n敬礼\n—— 林墨"
+              ref={mobileSigTextareaRef}
+              rows={5}
+              value={currentMobileSigValue}
+              onChange={(e) => updateMobileActiveSig(e.target.value)}
+              placeholder={
+                activeMobileSigAccount
+                  ? '留空将自动使用全局默认签名…'
+                  : '例如：\n**林墨** · *产品设计*\n---\n[官网](https://example.com)'
+              }
               className="w-full p-3.5 rounded-xl bg-light-surface-container-low border border-light-outline-variant/40 font-body text-[14px] leading-relaxed text-light-on-surface focus:outline-none focus:ring-2 focus:ring-light-primary/60 resize-none"
             />
+
+            {/* Live Warm-Paper Preview */}
+            <div className="space-y-1.5">
+              <span className="font-label text-[11.5px] text-light-on-surface-variant/85">
+                {isMobileAccountFallback ? '当前预览：跟随全局默认签名' : '实时落款预览'}
+              </span>
+              <div className="rounded-xl bg-light-surface-container-low/60 border border-light-outline-variant/25 border-l-[3px] border-l-light-primary/55 px-3.5 py-2.5 font-body text-[13px] text-light-on-surface-variant min-h-[46px]">
+                {mobilePreviewText.trim() ? (
+                  renderSignatureToReactNodes(mobilePreviewText)
+                ) : (
+                  <span className="italic text-light-on-surface-variant/65">暂无落款内容</span>
+                )}
+              </div>
+            </div>
+
             {signatureSavedNotice && (
               <p className="font-label text-[12px] text-light-secondary flex items-center gap-1">
-                <span className="material-symbols-outlined text-[15px]" aria-hidden="true">
+                <span className="material-symbols-outlined text-[15px]! shrink-0" aria-hidden="true">
                   check_circle
                 </span>
                 <span>签名已保存并即时生效</span>
@@ -1428,7 +1658,7 @@ export const MobileAccountCenter: React.FC<MobileAccountCenterProps> = ({
           <button
             type="button"
             onClick={() => {
-              onUpdateProfile({ signature: signatureDraft });
+              commitMobileSignatures();
               onChangeSubPage('overview');
             }}
             className="w-full h-12 rounded-xl bg-light-primary text-light-on-primary font-label text-[14.5px] font-semibold cursor-pointer active:opacity-90"

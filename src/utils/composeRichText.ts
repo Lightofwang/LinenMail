@@ -1,4 +1,9 @@
 import { InlineImageAttachment } from '../types/mail';
+import {
+  hasSignatureMarkdownSyntax,
+  renderSignatureToInlineHtml,
+  renderSignatureToPlainText,
+} from './signatureMarkdown';
 
 export const INLINE_IMAGE_ALLOWED_MIMES = new Set([
   'image/png',
@@ -563,27 +568,41 @@ export function serializeEditorHtmlForSend(
     ctx.usedCids.has(img.cid.trim().toLowerCase())
   );
 
-  let plainText = extractPlainTextFromEditorHtml(editorHtml);
+  const bodyPlainText = extractPlainTextFromEditorHtml(editorHtml);
+  let plainText = bodyPlainText;
 
   const trimmedSig = signature?.trim() || '';
+  const sigHasRich = trimmedSig ? hasSignatureMarkdownSyntax(trimmedSig) : false;
+  const finalHasRich = ctx.hasRichFormatting || sigHasRich;
+
   if (trimmedSig) {
-    plainText = plainText ? `${plainText}\n\n--\n${trimmedSig}` : `--\n${trimmedSig}`;
-    if (ctx.hasRichFormatting) {
-      const sigHtml = trimmedSig
-        .replace(/\r\n/g, '\n')
-        .split('\n')
-        .map((line) => escapeHtml(line))
-        .join('<br>');
-      sanitizedHtml = `${sanitizedHtml}<div style="margin-top:16px;padding-top:10px;border-top:1px dashed #DFD4CB;color:#6E5D53;font-size:13px;">${sigHtml}</div>`;
+    const plainSig = renderSignatureToPlainText(trimmedSig);
+    plainText = plainText ? `${plainText}\n\n--\n${plainSig}` : `--\n${plainSig}`;
+    if (finalHasRich) {
+      if (!sanitizedHtml && bodyPlainText) {
+        sanitizedHtml = bodyPlainText
+          .replace(/\r\n/g, '\n')
+          .split(/\n{2,}/)
+          .map(
+            (para) =>
+              `<p style="margin:0 0 10px 0;">${para
+                .split('\n')
+                .map((line) => escapeHtml(line))
+                .join('<br />')}</p>`
+          )
+          .join('');
+      }
+      const sigHtml = renderSignatureToInlineHtml(trimmedSig);
+      sanitizedHtml = `${sanitizedHtml}<div style="margin-top:16px;padding-top:10px;border-top:1px dashed #DFD4CB;color:#6E5D53;font-size:13px;line-height:1.6;">${sigHtml}</div>`;
     }
   }
 
   return {
     plainText,
-    bodyHtml: ctx.hasRichFormatting ? sanitizedHtml : null,
-    draftHtml: ctx.hasRichFormatting ? sanitizedHtml : null,
+    bodyHtml: finalHasRich ? sanitizedHtml : null,
+    draftHtml: finalHasRich ? sanitizedHtml : null,
     activeInlineImages,
-    hasRichFormatting: ctx.hasRichFormatting,
+    hasRichFormatting: finalHasRich,
   };
 }
 

@@ -252,6 +252,8 @@ pub struct UserProfile {
     pub quiet_night_mode: bool,
     #[serde(default)]
     pub conversation_threading: bool,
+    #[serde(default)]
+    pub account_signatures: std::collections::HashMap<String, String>,
 }
 
 impl Default for UserProfile {
@@ -266,6 +268,7 @@ impl Default for UserProfile {
             enable_shortcuts: true,
             quiet_night_mode: false,
             conversation_threading: false,
+            account_signatures: std::collections::HashMap::new(),
         }
     }
 }
