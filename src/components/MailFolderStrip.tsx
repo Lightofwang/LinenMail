@@ -928,18 +928,18 @@ export const MailFolderStrip: React.FC<MailFolderStripProps> = ({
   };
 
   const renderVerticalFolderList = (isCompactRail: boolean, isMobileList: boolean) => {
-    // Desktop rows share uniform `w-full pl-2.5 pr-2.5` + `w-5` icon box so icon center stays locked at 26px across states
+    // Desktop rows share uniform `w-full pl-2 pr-2` + `w-6 h-6` icon box (6 + 8 + 12 = 26.0px exact icon center across states)
     const rowPadding = isCompactRail
-      ? 'w-full h-9 pl-2.5 pr-2.5 justify-start'
+      ? 'w-full h-9 pl-2 pr-2 justify-start'
       : isMobileList
       ? 'w-full justify-between px-3 py-2.5 min-h-[44px]'
-      : 'w-full h-9 justify-between pl-2.5 pr-2.5';
+      : 'w-full h-9 justify-between pl-2 pr-2';
 
     const customRowPadding = isCompactRail
-      ? 'w-full h-9 pl-2.5 pr-2.5 justify-start'
+      ? 'w-full h-9 pl-2 pr-2 justify-start'
       : isMobileList
       ? 'w-full justify-between px-3 py-2.5 min-h-[44px]'
-      : 'w-full min-h-[36px] py-1.5 justify-between pl-2.5 pr-2.5';
+      : 'w-full min-h-[36px] py-1.5 justify-between pl-2 pr-2';
 
     const activeRowClass = isMobileList
       ? 'bg-light-surface-container-lowest text-light-primary font-semibold shadow-[0_2px_10px_-2px_rgba(35,25,20,0.1)] ring-1 ring-light-primary/25'
@@ -993,10 +993,10 @@ export const MailFolderStrip: React.FC<MailFolderStripProps> = ({
                 />
               )}
 
-              <span className="flex items-center gap-2.5 min-w-0">
-                <span className="w-5 h-5 shrink-0 inline-flex items-center justify-center">
+              <span className={`flex items-center ${isMobileList ? 'gap-2.5' : 'gap-2'} min-w-0`}>
+                <span className={`${isMobileList ? 'w-5 h-5' : 'w-6 h-6'} shrink-0 inline-flex items-center justify-center`}>
                   <span
-                    className={`material-symbols-outlined text-[19px] shrink-0 ${
+                    className={`material-symbols-outlined ${isMobileList ? 'text-[19px]' : 'text-[20px]!'} shrink-0 ${
                       selected ? 'text-light-primary material-symbols-filled' : ''
                     }`}
                     aria-hidden="true"
@@ -1056,10 +1056,10 @@ export const MailFolderStrip: React.FC<MailFolderStripProps> = ({
                         }`
                       : `收起 ${customFolders.length} 个自定义文件夹`
                   }
-                  className="relative shrink-0 w-full h-7 pl-2.5 pr-2.5 rounded-lg inline-flex items-center justify-start text-light-on-surface-variant hover:bg-light-surface-container-low hover:text-light-on-surface transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-light-primary cursor-pointer"
+                  className="relative shrink-0 w-full h-7 pl-2 pr-2 rounded-lg inline-flex items-center justify-start text-light-on-surface-variant hover:bg-light-surface-container-low hover:text-light-on-surface transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-light-primary cursor-pointer"
                 >
-                  <span className="w-5 h-5 shrink-0 inline-flex items-center justify-center">
-                    <span className="material-symbols-outlined text-[18px]" aria-hidden="true">
+                  <span className="w-6 h-6 shrink-0 inline-flex items-center justify-center">
+                    <span className="material-symbols-outlined text-[18px]! shrink-0" aria-hidden="true">
                       {isCustomCollapsed ? 'unfold_more' : 'unfold_less'}
                     </span>
                   </span>
@@ -1082,7 +1082,7 @@ export const MailFolderStrip: React.FC<MailFolderStripProps> = ({
                 >
                   <span className="inline-flex items-center gap-1 min-w-0">
                     <span
-                      className={`material-symbols-outlined text-[16px] shrink-0 text-light-on-surface-variant/80 transition-transform duration-200 ease-out ${
+                      className={`material-symbols-outlined text-[16px]! shrink-0 text-light-on-surface-variant/80 transition-transform duration-200 ease-out ${
                         isCustomCollapsed ? '-rotate-90' : 'rotate-0'
                       }`}
                       aria-hidden="true"
@@ -1154,10 +1154,10 @@ export const MailFolderStrip: React.FC<MailFolderStripProps> = ({
                         />
                       )}
 
-                      <span className="flex items-center gap-2.5 min-w-0">
-                        <span className="w-5 h-5 shrink-0 inline-flex items-center justify-center">
+                      <span className={`flex items-center ${isMobileList ? 'gap-2.5' : 'gap-2'} min-w-0`}>
+                        <span className={`${isMobileList ? 'w-5 h-5' : 'w-6 h-6'} shrink-0 inline-flex items-center justify-center`}>
                           <span
-                            className={`material-symbols-outlined text-[19px] shrink-0 ${
+                            className={`material-symbols-outlined ${isMobileList ? 'text-[19px]' : 'text-[20px]!'} shrink-0 ${
                               selected ? 'text-light-primary material-symbols-filled' : ''
                             }`}
                             aria-hidden="true"
@@ -1227,11 +1227,11 @@ export const MailFolderStrip: React.FC<MailFolderStripProps> = ({
                         title={`标签：${lbl.name}${lbl.count > 0 ? ` (${lbl.count})` : ''}`}
                         onClick={() => onSelectTagFilter?.(selected ? null : lbl.name)}
                         aria-current={selected ? 'page' : undefined}
-                        className={`relative shrink-0 w-full h-9 pl-2.5 pr-2.5 flex items-center justify-start rounded-lg transition-colors cursor-pointer ${
+                        className={`relative shrink-0 w-full h-9 pl-2 pr-2 flex items-center justify-start rounded-lg transition-colors cursor-pointer ${
                           selected ? activeRowClass : idleRowClass
                         }`}
                       >
-                        <span className="w-5 h-5 shrink-0 inline-flex items-center justify-center">
+                        <span className="w-6 h-6 shrink-0 inline-flex items-center justify-center">
                           <span
                             className={`w-2.5 h-2.5 rounded-full shrink-0 ${lbl.dotClass}`}
                             aria-hidden="true"
@@ -1244,7 +1244,7 @@ export const MailFolderStrip: React.FC<MailFolderStripProps> = ({
               )
             ) : (
               <>
-                <div className="shrink-0 flex items-center justify-between gap-2 pl-2.5 pr-1 pt-3 pb-1 mt-1 border-t border-light-outline-variant/25">
+                <div className="shrink-0 flex items-center justify-between gap-2 pl-2 pr-1 pt-3 pb-1 mt-1 border-t border-light-outline-variant/25">
                   <span className={`${fadeClass} font-label text-label-sm text-light-on-surface-variant/85 whitespace-nowrap`}>
                     个人标签
                   </span>
@@ -1256,7 +1256,7 @@ export const MailFolderStrip: React.FC<MailFolderStripProps> = ({
                       title="新建或管理个人标签"
                       className={`${fadeClass} inline-flex items-center justify-center w-6 h-6 rounded-lg text-light-on-surface-variant hover:bg-light-surface-container-low hover:text-light-primary transition-colors cursor-pointer shrink-0`}
                     >
-                      <span className="material-symbols-outlined text-[16px]" aria-hidden="true">
+                      <span className="material-symbols-outlined text-[16px]! shrink-0" aria-hidden="true">
                         add
                       </span>
                     </button>
@@ -1264,7 +1264,7 @@ export const MailFolderStrip: React.FC<MailFolderStripProps> = ({
                 </div>
 
                 {labels.length === 0 ? (
-                  <p className={`${fadeClass} px-2.5 py-1.5 font-body text-label-sm text-light-on-surface-variant/75 whitespace-nowrap`}>
+                  <p className={`${fadeClass} px-2 py-1.5 font-body text-label-sm text-light-on-surface-variant/75 whitespace-nowrap`}>
                     暂无个人标签
                   </p>
                 ) : (
@@ -1277,12 +1277,12 @@ export const MailFolderStrip: React.FC<MailFolderStripProps> = ({
                         title={lbl.name}
                         onClick={() => onSelectTagFilter?.(selected ? null : lbl.name)}
                         aria-current={selected ? 'page' : undefined}
-                        className={`shrink-0 w-full h-9 flex items-center justify-between gap-2 pl-2.5 pr-2.5 rounded-lg font-label text-label-md transition-colors duration-state-change focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-light-primary cursor-pointer ${
+                        className={`shrink-0 w-full h-9 flex items-center justify-between gap-2 pl-2 pr-2 rounded-lg font-label text-label-md transition-colors duration-state-change focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-light-primary cursor-pointer ${
                           selected ? activeRowClass : idleRowClass
                         }`}
                       >
-                        <span className="flex items-center gap-2.5 min-w-0">
-                          <span className="w-5 h-5 shrink-0 inline-flex items-center justify-center">
+                        <span className="flex items-center gap-2 min-w-0">
+                          <span className="w-6 h-6 shrink-0 inline-flex items-center justify-center">
                             <span
                               className={`w-2.5 h-2.5 rounded-full shrink-0 ${lbl.dotClass}`}
                               aria-hidden="true"
@@ -1535,17 +1535,17 @@ export const MailFolderStrip: React.FC<MailFolderStripProps> = ({
 
   const renderDesktopSidebarInner = (isCompactRail: boolean, isAnimatingOverlay: boolean) => (
     <>
-      {/* Top Primary Compose CTA (40px rounded-xl, icon anchored at 26px in both states) */}
+      {/* Top Primary Compose CTA (40px rounded-xl, icon anchored at 26.0px in both states) */}
       {onCompose && (
         <button
           type="button"
           onClick={onCompose}
           title={isCompactRail ? '写新邮件' : undefined}
           aria-label="写新邮件"
-          className="shrink-0 w-full h-10 pl-2.5 pr-2.5 inline-flex items-center justify-start gap-2.5 rounded-xl bg-light-primary hover:bg-light-primary-container text-light-on-primary shadow-[0_3px_12px_-3px_rgba(144,63,0,0.34)] transition-colors duration-state-change focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-light-primary focus-visible:ring-offset-2 cursor-pointer"
+          className="shrink-0 w-full h-10 pl-2 pr-2 inline-flex items-center justify-start gap-2 rounded-xl bg-light-primary hover:bg-light-primary-container text-light-on-primary shadow-[0_3px_12px_-3px_rgba(144,63,0,0.34)] transition-colors duration-state-change focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-light-primary focus-visible:ring-offset-2 cursor-pointer"
         >
-          <span className="w-5 h-5 shrink-0 inline-flex items-center justify-center">
-            <span className="material-symbols-outlined text-[19px]" aria-hidden="true">
+          <span className="w-6 h-6 shrink-0 inline-flex items-center justify-center">
+            <span className="material-symbols-outlined text-[20px]! shrink-0" aria-hidden="true">
               edit_square
             </span>
           </span>
@@ -1560,7 +1560,7 @@ export const MailFolderStrip: React.FC<MailFolderStripProps> = ({
       {/* Sidebar Header (uniform h-8 across expanded & collapsed states) */}
       <div
         className={`relative shrink-0 w-full h-8 flex items-center ${
-          isCompactRail ? 'justify-start' : 'justify-between pl-2.5 pr-0.5'
+          isCompactRail ? 'justify-start' : 'justify-between pl-2 pr-0.5'
         }`}
       >
         {isAnimatingOverlay && (
@@ -1568,10 +1568,10 @@ export const MailFolderStrip: React.FC<MailFolderStripProps> = ({
             type="button"
             onClick={toggleCollapsed}
             aria-label={collapsed ? '展开文件夹侧边栏' : '收起文件夹侧边栏'}
-            className="linen-sidebar-fade-inv absolute left-0 top-0 w-10 h-8 pl-2.5 pr-2.5 inline-flex items-center justify-start rounded-lg text-light-on-surface-variant hover:bg-light-surface-container-low hover:text-light-on-surface transition-colors cursor-pointer"
+            className="linen-sidebar-fade-inv absolute left-0 top-0 w-10 h-8 pl-2 pr-2 inline-flex items-center justify-start rounded-lg text-light-on-surface-variant hover:bg-light-surface-container-low hover:text-light-on-surface transition-colors cursor-pointer"
           >
-            <span className="w-5 h-5 shrink-0 inline-flex items-center justify-center">
-              <span className="material-symbols-outlined text-[19px]" aria-hidden="true">
+            <span className="w-6 h-6 shrink-0 inline-flex items-center justify-center">
+              <span className="material-symbols-outlined text-[20px]! shrink-0" aria-hidden="true">
                 left_panel_open
               </span>
             </span>
@@ -1597,7 +1597,7 @@ export const MailFolderStrip: React.FC<MailFolderStripProps> = ({
                   : 'text-light-on-surface-variant hover:bg-light-surface-container-low hover:text-light-primary'
               }`}
             >
-              <span className="material-symbols-outlined text-title-md" aria-hidden="true">
+              <span className="material-symbols-outlined text-[20px]! shrink-0" aria-hidden="true">
                 create_new_folder
               </span>
             </button>
@@ -1613,7 +1613,7 @@ export const MailFolderStrip: React.FC<MailFolderStripProps> = ({
               className="inline-flex items-center justify-center w-7 h-7 rounded-lg text-light-on-surface-variant hover:bg-light-surface-container-low hover:text-light-on-surface transition-colors duration-state-change focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-light-primary cursor-pointer disabled:opacity-50"
             >
               <span
-                className={`material-symbols-outlined text-title-md ${
+                className={`material-symbols-outlined text-[20px]! shrink-0 ${
                   refreshingFolders ? 'animate-spin' : ''
                 }`}
                 aria-hidden="true"
@@ -1629,11 +1629,11 @@ export const MailFolderStrip: React.FC<MailFolderStripProps> = ({
             aria-label={collapsed ? '展开文件夹侧边栏' : '收起文件夹侧边栏'}
             title={collapsed ? '展开文件夹侧边栏' : '收起文件夹侧边栏'}
             className={`inline-flex items-center rounded-lg text-light-on-surface-variant hover:bg-light-surface-container-low hover:text-light-on-surface transition-colors duration-state-change focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-light-primary cursor-pointer ${
-              isCompactRail ? 'w-full h-8 pl-2.5 pr-2.5 justify-start' : 'w-7 h-7 justify-center'
+              isCompactRail ? 'w-full h-8 pl-2 pr-2 justify-start' : 'w-7 h-7 justify-center'
             }`}
           >
-            <span className="w-5 h-5 shrink-0 inline-flex items-center justify-center">
-              <span className="material-symbols-outlined text-[19px]" aria-hidden="true">
+            <span className="w-6 h-6 shrink-0 inline-flex items-center justify-center">
+              <span className="material-symbols-outlined text-[20px]! shrink-0" aria-hidden="true">
                 {isCompactRail ? 'left_panel_open' : 'left_panel_close'}
               </span>
             </span>
@@ -1645,7 +1645,7 @@ export const MailFolderStrip: React.FC<MailFolderStripProps> = ({
       {!isCompactRail && showFilterInput && (
         <div className="linen-sidebar-fade relative shrink-0">
           <span
-            className="material-symbols-outlined text-body-md text-light-on-surface-variant absolute left-2.5 top-1/2 -translate-y-1/2 pointer-events-none"
+            className="material-symbols-outlined text-[18px]! shrink-0 text-light-on-surface-variant absolute left-2.5 top-1/2 -translate-y-1/2 pointer-events-none"
             aria-hidden="true"
           >
             search

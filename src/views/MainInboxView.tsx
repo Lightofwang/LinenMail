@@ -2548,88 +2548,56 @@ export const MainInboxView: React.FC<MainInboxViewProps> = ({
 
         {/* Desktop Triage Title & Native Segmented Control (>= md) */}
         <div className="hidden md:flex shrink-0 flex-col gap-2 px-1">
-          <div className="flex items-center justify-between gap-gutter-sm">
-            <div className="flex items-center gap-gutter-sm min-w-0">
+          <div className="flex items-center justify-between gap-2">
+            <div className="flex items-center gap-2 min-w-0 flex-1">
               <h1
-                title={activeImapFolder ? `${activeImapFolder.displayName} (${activeImapFolder.accountEmail})` : undefined}
-                className="font-headline text-headline-lg text-light-on-surface truncate"
+                title={(() => {
+                  const baseTitle = activeImapFolder
+                    ? `${activeImapFolder.displayName} (${activeImapFolder.accountEmail})`
+                    : currentFolderTitle;
+                  if (isSearching) return baseTitle;
+                  const totalText = threadingActive
+                    ? `共 ${emailThreads.length} 组`
+                    : `共 ${folderEmails.length} 封`;
+                  return unreadCount > 0
+                    ? `${baseTitle} · ${totalText}，${unreadCount} 封未读`
+                    : `${baseTitle} · ${totalText}`;
+                })()}
+                className="font-headline text-headline-lg text-light-on-surface truncate min-w-0"
               >
                 {currentFolderTitle}
               </h1>
-              {tagFilter && (
-                <button
-                  type="button"
-                  onClick={onClearTagFilter}
-                  className="inline-flex items-center gap-gutter-xs px-2 py-0.5 rounded-md bg-light-secondary-container text-light-on-secondary-container font-label text-label-sm hover:opacity-90 cursor-pointer shrink-0"
-                >
-                  <span>标签：{tagFilter}</span>
-                  <span className="material-symbols-outlined text-body-sm" aria-hidden="true">
-                    close
+              {!isSearching &&
+                (unreadCount > 0 ? (
+                  <span className="shrink-0 whitespace-nowrap px-1.5 py-0.5 rounded-md bg-light-primary/10 text-light-primary font-mono text-[11px] font-semibold leading-none tabular-nums">
+                    {unreadCount} 未读
                   </span>
-                </button>
-              )}
+                ) : (
+                  <span className="shrink-0 whitespace-nowrap font-mono text-[11px] text-light-on-surface-variant/80 tabular-nums leading-none">
+                    {threadingActive ? `${emailThreads.length} 组` : `${folderEmails.length} 封`}
+                  </span>
+                ))}
             </div>
-            <div className="flex items-center gap-1.5 shrink-0">
-              {activeFolder === 'trash' && folderEmails.length > 0 && onEmptyTrash && (
-                <button
-                  type="button"
-                  disabled={emptyingTrash}
-                  onClick={() => setEmptyTrashConfirmOpen(true)}
-                  title="彻底清空已删除文件夹"
-                  className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-light-error-container/75 hover:bg-light-error-container text-light-on-error-container font-label text-label-sm whitespace-nowrap transition-colors cursor-pointer disabled:opacity-60"
-                >
-                  <span className="material-symbols-outlined text-body-md" aria-hidden="true">
-                    delete_sweep
-                  </span>
-                  <span>清空已删除</span>
-                </button>
-              )}
+            <div className="flex items-center gap-0.5 shrink-0">
               {(activeImapFolder || canSyncActiveFolder) && onSyncActiveFolder && (
                 <button
                   type="button"
                   disabled={syncingFolder || syncing}
                   onClick={onSyncActiveFolder}
-                  title="静默同步此文件夹的最新邮件"
-                  className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-light-surface-container-low hover:bg-light-surface-container text-light-on-surface-variant hover:text-light-on-surface font-label text-label-sm whitespace-nowrap transition-colors cursor-pointer disabled:opacity-60"
+                  aria-label={syncingFolder ? '正在同步此文件夹' : '同步此文件夹'}
+                  title={syncingFolder ? '正在同步此文件夹...' : '同步此文件夹'}
+                  className="linen-touch-compact shrink-0 inline-flex items-center justify-center w-7 h-7 rounded-lg text-light-on-surface-variant hover:bg-light-surface-container-low hover:text-light-on-surface transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-light-primary cursor-pointer disabled:opacity-50"
                 >
                   <span
-                    className={`material-symbols-outlined text-body-md ${
+                    className={`material-symbols-outlined text-[18px]! shrink-0 ${
                       syncingFolder ? 'animate-spin' : ''
                     }`}
                     aria-hidden="true"
                   >
                     sync
                   </span>
-                  <span>{syncingFolder ? '同步中' : '同步'}</span>
                 </button>
               )}
-              <span className="font-label text-label-sm text-light-on-surface-variant tabular-nums whitespace-nowrap inline-flex items-center gap-1.5">
-                {isSearching ? (
-                  threadingActive ? (
-                    <>找到 {emailThreads.length} 组会话</>
-                  ) : (
-                    <>找到 {filteredEmails.length} 封</>
-                  )
-                ) : threadingActive ? (
-                  <>
-                    <span>共 {emailThreads.length} 组</span>
-                    {unreadCount > 0 && (
-                      <span className="px-1.5 py-0.5 rounded-md bg-light-primary/10 text-light-primary font-mono text-[11px] font-semibold leading-none">
-                        {unreadCount} 未读
-                      </span>
-                    )}
-                  </>
-                ) : (
-                  <>
-                    <span>共 {folderEmails.length} 封</span>
-                    {unreadCount > 0 && (
-                      <span className="px-1.5 py-0.5 rounded-md bg-light-primary/10 text-light-primary font-mono text-[11px] font-semibold leading-none">
-                        {unreadCount} 未读
-                      </span>
-                    )}
-                  </>
-                )}
-              </span>
               {!selectionMode && canMarkFolderAllRead && (
                 <button
                   type="button"
@@ -2639,7 +2607,7 @@ export const MainInboxView: React.FC<MainInboxViewProps> = ({
                   onClick={() => setMarkAllReadConfirmOpen(true)}
                   className="linen-touch-compact shrink-0 inline-flex items-center justify-center w-7 h-7 rounded-lg text-light-on-surface-variant hover:bg-light-surface-container-low hover:text-light-on-surface transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-light-primary cursor-pointer disabled:opacity-50"
                 >
-                  <span className="material-symbols-outlined text-[18px]" aria-hidden="true">
+                  <span className="material-symbols-outlined text-[18px]! shrink-0" aria-hidden="true">
                     done_all
                   </span>
                 </button>
@@ -2652,13 +2620,49 @@ export const MainInboxView: React.FC<MainInboxViewProps> = ({
                   onClick={() => setSelectionMode(true)}
                   className="linen-touch-compact shrink-0 inline-flex items-center justify-center w-7 h-7 rounded-lg text-light-on-surface-variant hover:bg-light-surface-container-low hover:text-light-on-surface transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-light-primary cursor-pointer"
                 >
-                  <span className="material-symbols-outlined text-[18px]" aria-hidden="true">
+                  <span className="material-symbols-outlined text-[18px]! shrink-0" aria-hidden="true">
                     checklist
                   </span>
                 </button>
               )}
             </div>
           </div>
+
+          {tagFilter && (
+            <div className="flex items-center gap-1.5 min-w-0">
+              <button
+                type="button"
+                onClick={onClearTagFilter}
+                title={`清除标签筛选：${tagFilter}`}
+                className="inline-flex items-center gap-1 max-w-full px-2 py-0.5 rounded-md bg-light-secondary-container text-light-on-secondary-container font-label text-label-sm hover:opacity-90 transition-opacity cursor-pointer"
+              >
+                <span className="truncate">标签：{tagFilter}</span>
+                <span className="material-symbols-outlined text-[14px]! shrink-0" aria-hidden="true">
+                  close
+                </span>
+              </button>
+            </div>
+          )}
+
+          {activeFolder === 'trash' && folderEmails.length > 0 && onEmptyTrash && !isSearching && (
+            <div className="flex items-center justify-between gap-2 px-2.5 py-1.5 rounded-lg bg-light-error-container/35 border border-light-error/15">
+              <span className="font-body text-label-sm text-light-on-surface-variant truncate">
+                共 {folderEmails.length} 封已删除邮件
+              </span>
+              <button
+                type="button"
+                disabled={emptyingTrash}
+                onClick={() => setEmptyTrashConfirmOpen(true)}
+                title="彻底清空已删除文件夹"
+                className="shrink-0 inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-light-error/10 hover:bg-light-error/18 text-light-error font-label text-label-sm whitespace-nowrap transition-colors cursor-pointer disabled:opacity-60"
+              >
+                <span className="material-symbols-outlined text-[15px]! shrink-0" aria-hidden="true">
+                  delete_sweep
+                </span>
+                <span>清空已删除</span>
+              </button>
+            </div>
+          )}
 
           {isSearching && (
             <div
