@@ -1,9 +1,9 @@
 # LinenMail 架构与质量验收报告 (Review Report)
 
-- **验收批次**：轻量 Markdown 发信签名 + 多账户独立签名
-- **验收提交**：`fa1318c`（`feat(accounts): add per-account custom email signatures support`）
+- **验收批次**：根治 Windows 无边框窗口拖动永久死锁（绕开 `tao 0.37.3` `state.dragging` 卡死与 `DesktopTitleBar` 误触发治理）
+- **验收提交**：`4e43b25`（`fix(desktop): improve native window dragging on Windows`）
 - **验收时间**：2026-12-31
-- **最终结论**：**[PASS]**（严格限定 8 个文件精准落地，前后端/Rust/OHOS 4 大编译与单测门禁全绿，8 项 MD 安全与降级实测断言全通过，零 SQLite 改表、零第三方依赖、零 `dangerouslySetInnerHTML`、Rust 生产代码零 `.unwrap()` / `.expect()`）
+- **最终结论**：**[PASS]**（严格限定 2 个文件精准落地，零新增 Cargo 依赖、零 SQLite 改表、零 `.unwrap()` / `.expect()`，前后端编译与 `src-tauri` 全部 10 项单测一次通过，彻底根除 `tao 0.37.3` Windows 窗口拖动永久死锁）
 
 ---
 
@@ -11,30 +11,27 @@
 
 | 校验项 | 执行命令 | 结果 | 详情 |
 | :--- | :--- | :--- | :--- |
-| **前端类型与生产构建** | `fnm exec --using=22 cmd /c "npx tsc --noEmit && npm run build"` | **PASS** | Node `v22.21.1`，0 TS Error，Vite `456ms` 打包成功 |
-| **Rust 核心单测** | `cargo test --manifest-path crates/linenmail-core/Cargo.toml` | **PASS** | `32 passed; 0 failed`（含新增 `user_profile_account_signatures_compat_backup_and_delete_cleanup` 覆盖旧 JSON 反序列化兼容、加密备份往返、删号孤立清理） |
-| **Tauri 桌面后端编译与单测** | `cargo check` + `cargo test --manifest-path src-tauri/Cargo.toml --lib` | **PASS** | 0 Error，`9 passed; 0 failed` |
-| **OHOS N-API 绑定编译检查** | `cargo check --manifest-path crates/linenmail-ohos/Cargo.toml` | **PASS** | 0 Error（`4.12s` 通过） |
-| **MD 引擎安全与降级实测** | `npx tsx` 实测 `signatureMarkdown.ts` 8 项断言 | **PASS** | `javascript:` 拒绝、`<script>` 转义、`2 * 3 * 4`/`foo_bar_baz` 防误伤、`mailto:` 折叠、大小写无关邮箱匹配全部通过 |
+| **前端类型与生产构建** | `fnm exec --using=22 cmd /c "npx tsc --noEmit && npm run build"` | **PASS** | Node `v22.21.1`，0 TS Error，Vite `535ms` 打包成功 |
+| **Tauri 桌面后端编译与单测** | `cargo check` + `cargo test --manifest-path src-tauri/Cargo.toml --lib` | **PASS** | 0 Error、0 新增 Warning，`10 passed; 0 failed`（含新增多屏负坐标测试 `test_win32_drag_pack_lparam_handles_negative_multimonitor_coords`） |
+| **Rust 零 Panic 红线扫描** | `git diff HEAD~1 -- src-tauri/ crates/` 扫描 `.unwrap(` / `.expect(` | **PASS** | 0 命中 |
 
 ---
 
 ## 二、架构红线与 QA 排雷审查结论
 
-1. **零改表数据模型与跨端备份兼容（`crates/linenmail-core/src/models.rs`、`db.rs`、`src/types/mail.ts`）**：
-   - `UserProfile` 新增 `#[serde(default)] pub account_signatures: HashMap<String, String>` 与前端 `accountSignatures?: Record<string, string>` 契约严格一致；
-   - `import_config_backup_payload` 在 `merge` 模式下主动合并保留本地已有 `account_signatures`，`replace` 模式全量覆盖；`delete_account` 删除账户后在确认无同邮箱其他账户时自动清理对应归一化邮箱与 `account_id` 键，全程无 `.unwrap()` / `.expect()`。
-2. **零依赖安全轻量 Markdown 引擎与双轨发信（`src/utils/signatureMarkdown.ts`、`src/utils/composeRichText.ts`）**：
-   - 词法分词器仅支持 `**加粗**`、`*斜体*`、`[文字](url)`、`---` 四项高频语法；链接经 `isSafeExternalUrl` 校验且拦截控制字符与超长 URL，非法协议安全降级为转义纯文本；
-   - 预览走 `renderSignatureToReactNodes` 直接生成 React 节点，**零 `dangerouslySetInnerHTML`**；
-   - `serializeEditorHtmlForSend` 在纯文本正文叠加 MD 签名时正确开启双轨输出：`plainText` 剥离星号并展开链接，`bodyHtml` 保留完整正文段落并附带暖纸虚线内联样式签名容器；无任何富文本/MD 时仍保持轻量纯文本发信（`bodyHtml: null`）。
-3. **双端配置与写信联动体验（`AccountSettingsView.tsx`、`MobileAccountCenter.tsx`、`ComposeView.tsx`）**：
-   - 桌面设置页与移动端账户中心均支持「全局默认 + 各绑定账户」作用域切换、4 枚快捷语法插槽按钮、「复制默认签名作为模板 / 恢复跟随默认」以及实时暖纸落款预览；
-   - 写信页切换发件账户时，在 `!signatureDirty` 下自动联动目标账户专属/默认签名；一旦用户手工微调本次签名或显式开关则尊重手工改动不覆盖；预览区点击链接不误触进入编辑态。
+1. **彻底绕开 `tao 0.37.3` 永久死锁与错误 `LPARAM`（`src-tauri/src/commands.rs`）**：
+   - 新增私有 `#[cfg(target_os = "windows")] mod win32_drag`，通过系统 `user32` 最小化声明 5 个标准 Win32 FFI（`ReleaseCapture`、`GetCursorPos`、`GetAsyncKeyState`、`GetSystemMetrics`、`PostMessageW`），零新增第三方依赖，不污染 `Cargo.toml` / `Cargo.lock`。
+   - `is_primary_mouse_button_down()` 通过 `SM_SWAPBUTTON = 23` 自动兼容左手鼠标用户，且在进入命令与主线程执行前双重校验主鼠标键仍按下，彻底避免松手后悬空消息。
+   - `pack_lparam(x, y)` 按 Win32 `MAKELPARAM` 规则保留 `i16` 补码低/高 16 位，经单元测试验证同时支持正坐标与副屏负坐标（`-500, -120`）。
+   - `start_window_drag` 通过 `win.hwnd().map_err(...)` 安全取句柄并在 `app.run_on_main_thread` 中调用 `ReleaseCapture() + PostMessageW(WM_NCLBUTTONDOWN, HTCAPTION, lparam)`，全程不触碰 `tao` 内部有毒的 `window_state.dragging` 锁，也去除了 Windows 拖前冗余 `set_focus()` 干扰，完整保留原生 Aero Snap 与拖离最大化重定位体验。
+   - 条件编译严格分离 `#[cfg(not(desktop))]`、`#[cfg(target_os = "windows")]`、`#[cfg(all(desktop, not(target_os = "windows")))]` 三分支，确保 Android / macOS / Linux 零回归。
+2. **前端标题栏废除零位移盲发与零监听泄漏（`src/components/DesktopTitleBar.tsx`）**：
+   - 移除非最大化态 `mousedown` 瞬间的立即 `startWindowDrag` 调用，杜绝单击聚焦或双击最大化（`e.detail === 2`）触发误拖与竞态。
+   - 统一按移动阈值（非最大化 `3px` / 最大化 `6px`）单次触发 `mailService.startWindowDrag({ unmaximizeIfNeeded: true, cursorXRatio })`，后端始终以实时 `win.is_maximized()` 为准，彻底消除前后端状态不同步。
+   - `dragCleanupRef` 在触发拖动、`mouseup`、`blur` 及组件卸载时均完整解绑 `window` 监听器，零内存泄漏；未叠加 `data-tauri-drag-region`。
 
 ---
 
 ## 三、`[架构建议]`（非阻塞）
 
-1. 若未来鸿蒙原生端也需要同步支持多账户专属签名与轻量 Markdown 预览，只需在 `harmony/` 前端对接已存在于 `UserProfile` JSON 中的 `accountSignatures` 字段并重编 `liblinenmail_ohos.so` 即可，底层 Rust 核心与 SQLite 均已一步到位。
-2. 在 `composeRichText.ts:582` 的 `if (!sanitizedHtml && bodyPlainText)` 兜底分支中，当前常规 `contentEditable` 输入均自带 `<br>`/`<div>`；若未来新增纯文本直传 `editorHtml` 场景（无任何标签但含 `\n`），可顺带把纯文本节点里的 `\n` 转为 `<br />` 进一步增强防御。
+1. `commands.rs` 中 `#[cfg(target_os = "windows")]` 与 `#[cfg(all(desktop, not(target_os = "windows")))]` 分支共用一段约 20 行的「最大化还原并按 `cursor_x_ratio` 重定位到光标下方」逻辑，后续若再维护桌面窗口手势可顺手抽为 `#[cfg(desktop)] fn restore_maximized_window_under_cursor(...)` 复用，减少重复代码。
