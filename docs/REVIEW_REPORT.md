@@ -1,9 +1,9 @@
 # LinenMail 架构与质量验收报告 (Review Report)
 
-- **验收批次**：PC 桌面端禁用浏览器默认右键菜单与原生上下文菜单治理
-- **验收提交**：`101c845`（`feat(desktop): add context menu guard component`）
-- **验收时间**：2026-12-30
-- **最终结论**：**[PASS]**（严格限定 2 个前端文件精准落地，前后端编译门禁全绿，5 类右键上下文分流与生产桌面高危快捷键防护完备，零业务菜单冲突、零移动端回归、零内存泄漏）
+- **验收批次**：桌面端列表顶栏防挤压重构 + 收起态侧栏图标 2px 错位根治
+- **验收提交**：`fd57a88`（`refactor: refine folder strip spacing and enhance inbox title tooltip`）
+- **验收时间**：2026-12-31
+- **最终结论**：**[PASS]**（严格限定 `MailFolderStrip.tsx` 与 `MainInboxView.tsx` 2 个前端文件精准落地，前后端编译门禁全绿，编译产物 CSS 已实证产出 `!important` 字号规则彻底突破 Google Fonts 未分层 `24px` 覆盖，零回归）
 
 ---
 
@@ -11,28 +11,20 @@
 
 | 校验项 | 执行命令 | 结果 | 详情 |
 | :--- | :--- | :--- | :--- |
-| **前端类型与生产构建** | `fnm exec --using=22 cmd /c "npx tsc --noEmit && npm run build"` | **PASS** | Node `v22.21.1`，0 TS Error，Vite `635ms` 打包成功 |
-| **Tauri 桌面后端编译检查** | `cargo check --manifest-path src-tauri/Cargo.toml` | **PASS** | 0 Error（`3.91s`，零 Rust / SQLite / IPC 改动） |
-| **架构范围与零越界检查** | `git show --stat 101c845` | **PASS** | 严格仅新建 `DesktopContextMenuGuard.tsx` 与修改 `src/main.tsx` |
+| **前端类型与生产构建** | `fnm exec --using=22 cmd /c "npx tsc --noEmit && npm run build"` | **PASS** | Node `v22.21.1`，0 TS Error，Vite `475ms` 打包成功 |
+| **CSS `!important` 产物实证** | 检索 `dist/assets/index-*.css` | **PASS** | 确认已正确生成 `.text-[14px]!` / `15px!` / `16px!` / `18px!` / `20px!` 对应 `font-size: ... !important`，按 CSS Cascade Layers 规范严格胜过未分层 Google Fonts `24px` |
+| **Tauri 桌面后端编译检查** | `cargo check --manifest-path src-tauri/Cargo.toml` | **PASS** | 0 Error（`3.01s`，零 Rust / SQLite / IPC 改动） |
+| **架构范围与零越界检查** | `git show --stat fd57a88` | **PASS** | 严格仅改 `src/components/MailFolderStrip.tsx` 与 `src/views/MainInboxView.tsx` 2 个文件 |
 
 ---
 
 ## 二、架构师与 QA 排雷审查结论
 
-1. **五类桌面右键上下文精细分流（`src/components/DesktopContextMenuGuard.tsx`）**：
-   - **业务菜单零冲突**：冒泡阶段 `contextmenu` 首行判断 `if (e.defaultPrevented) { setMenu(null); return; }`，既 100% 放行侧栏文件夹（`MailFolderStrip`）与邮件列表行（`MainInboxView`）专属右键菜单，又会在打开业务菜单时自动收起可能残留的文本上下文菜单；
-   - **可编辑区域原生编辑菜单**：覆盖 `<input>`（排除非文本类型）、`<textarea>` 与 `contentEditable` 写信编辑器，提供素笺风格「剪切 / 复制 / 粘贴 / 全选」；主动禁止 `type="password"` 密码框右键剪切/复制（允许粘贴授权码），符合安全最佳实践；
-   - **焦点与 React 19 受控保真**：所有菜单按钮绑定 `onMouseDown={(ev) => ev.preventDefault()}` 防失焦；`<input>`/`<textarea>` 通过原生 prototype value setter + `setSelectionRange` + `dispatchEvent(new Event('input', { bubbles: true }))` 保证受控状态同步；`contentEditable` 克隆保存 `Range` 并在操作前还原选区，剪贴板操作具备 `navigator.clipboard` → `execCommand` → 2 秒轻提示「请按 Ctrl+V 粘贴」多层降级；
-   - **阅读区划词与链接菜单**：仅在有划选文字或命中经 `isSafeExternalUrl` 校验的 `http:`/`https:`/`mailto:` 链接时展示「复制 / 复制链接地址 / 在浏览器中打开」，空白处、按钮、设置项及 `ToastOverlayApp`（`silentOnly={isToastWindow}`）彻底静默禁用 Edge 浏览器默认菜单。
-2. **高危浏览器快捷键防护与跨端边界**：
-   - 冒泡阶段 `keydown` 尊重 `e.defaultPrevented`，仅在生产桌面环境（`!import.meta.env.DEV`）拦截 `F5`、`F7`、`Ctrl/Cmd+R`（含 `Shift`）、`Ctrl/Cmd+P`、`Ctrl/Cmd+S`、`Ctrl/Cmd+U`、`Alt+ArrowLeft/ArrowRight`，开发模式完整保留调试快捷键；
-   - 通过 `isMobileUserAgent()` + `window.matchMedia('(pointer: coarse)')` 对移动端/触控端放行，零手势干扰。
-3. **Portal 防裁切与内存清理红线**：
-   - 菜单与提示条统一通过 `createPortal(..., document.body)` 渲染于 `z-[70]`/`z-[75]`，经 `useLayoutEffect` 实测 `getBoundingClientRect()` 做视口 `8px` 边界防溢出裁剪；
-   - 全部全局事件监听（`contextmenu`、`keydown`、`mousedown`、`scroll`、`resize`、`blur`）与 `toastTimerRef` 定时器均在 `useEffect` 清理函数中对称释放，无泄漏隐患。
-
----
-
-## 三、`[架构建议]`（非阻塞）
-
-1. 当前 `mailto:` 链接右键已支持「复制链接地址」（复制内容为 `mailto:user@example.com`），后续若需进一步细化体验，可为 `mailto:` 额外提供「复制邮箱地址」（剥离 `mailto:` 前缀）或直接跳转写信页预填收件人。
+1. **收起态侧栏 14 枚图标中轴线精确对齐（`src/components/MailFolderStrip.tsx`）**：
+   - 桌面侧栏全部行（写新邮件、展开/收起钮、动画覆盖层接力展开钮、6 个系统文件夹、自定义文件夹折叠钮、自定义文件夹项、个人标签项）统一采用 `pl-2 pr-2`（`8px`）+ `w-6 h-6 shrink-0 inline-flex items-center justify-center`（`24×24px`），几何中心在展开态、动画态与收起态均严格锁死在 `6 + 8 + 12 = 26.0px`；
+   - 全部 `.material-symbols-outlined` 补齐 `shrink-0` 并使用 `text-[20px]!` / `text-[18px]!` / `text-[16px]!`，彻底消除原先「写新邮件 / 展开 / 折叠」3 枚图标因缺 `shrink-0` 与 Google Fonts `24px` 覆盖导致的 `+1.5~2px` 右偏与右边框裁切；
+   - 移动端（`isMobileList === true`）完整保留原有 `px-3 py-2.5 min-h-[44px]` 与 `w-5 h-5`，零视觉回归。
+2. **桌面中栏顶栏防挤压与回收站清空条分层（`src/views/MainInboxView.tsx`）**：
+   - 顶行右侧收敛为 `sync`、`done_all`、`checklist` 三枚 `28×28` 紧凑图标按钮（总宽 ≤ `88px`，均带 `text-[18px]! shrink-0` 防撑爆），左侧标题与单轨计数微徽章（有未读显示 `{unreadCount} 未读`，无未读显示 `{N} 封/组`，悬停 `title` 保留完整摘要）享有 `220px+` 宽裕空间，彻底根治「已删除」及长自定义文件夹名被挤成半字重叠；
+   - `tagFilter` 清除芯片与非空「已删除」回收站提示条（`共 N 封已删除邮件` + `[delete_sweep 清空已删除]`）独立下移至标题行正下方，高危清空与同步/全部已读物理分层隔离防误触，且保留既有二次确认弹窗。
+3. **架构红线复核**：零 Rust/SQLite 变更、零内存与事件监听泄漏、Portal 右键菜单与 60fps 侧栏过渡动画零回归。
