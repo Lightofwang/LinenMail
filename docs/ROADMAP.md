@@ -8,6 +8,7 @@
 - [x] **AI 助手与桌面体验**：多模型接口润色/翻译/摘要、系统托盘常驻、定时发信调度、夜间免打扰通知
 
 ## 待补齐架构加固与演进池 (Backlog)
+- [ ] **P0 - 根治 Windows 无边框窗口偶发无法拖动（绕开 `tao 0.37.3` `state.dragging` 永久死锁 + 移动阈值触发）**：彻底根治 PC 端（如弹出更新横幅、单击/双击标题栏后）按住标题栏无法拖动窗口、直到拖动边框 Resize 才恢复的底层死锁——`tao 0.37.3` 的 `start_dragging()` 仅在 `WM_EXITSIZEMOVE` 时重置 `state.dragging`，一旦单击/双击/失焦未进入系统拖拽循环便永久锁死且误传栈地址给 `LPARAM`；改为 Windows 端在 `commands.rs` 使用零外部依赖的原生 `user32` Win32 `ReleaseCapture + PostMessageW(WM_NCLBUTTONDOWN, HTCAPTION, MAKELPARAM(x, y))` 并校验主鼠标键仍按下（完整保留 Aero Snap 与多屏负坐标），同时前端 `DesktopTitleBar.tsx` 废除 `mousedown` 零位移立即触发，统一按移动阈值（非最大化 `3px` / 最大化 `6px`）单次触发拖动，兼顾 macOS/Linux/Android 零回归
 - [x] **P0 - 历史邮件分页跳年断层根治（按真实 `INTERNALDATE` 时间倒序分页 + 废除 `MIN(remote_uid)` 锚点截断）**：彻底修复“今年 5 月下一封直接跳到 2020 年、中间年份缺失”的 3 重根因——废除 `select_older_uids_batch` 中 `u < MIN(remote_uid)` 过滤导致的早期小 UID 锚点中毒跳过中间数年邮件；引入压缩序列段 `UID FETCH (UID INTERNALDATE)` 与进程级 TTL 缓存，使初次同步（30 封）与「加载更早邮件」均严格按真实服务器接收时间 `(internal_date DESC, uid DESC)` 从新到旧无缝推进（免疫腾讯企业邮/迁移邮箱非单调 UID 与移回老邮件大 UID），且初次同步游标取服务器最大 UID 防止旧邮件误触发新来信通知；全量正文拉取补齐 `INTERNALDATE` 与合法日期区间兜底
 - [x] **P1 - 桌面端侧边栏 60fps GPU 合成平滑展开/收起过渡动画**：彻底解决早期 `transition-[width]` 每帧引发右侧富文本 HTML `iframe` 与三栏全页 Reflow 卡顿、以及后来删掉动画过于生硬的痛点——采用「双阶段 GPU 合成滑动（`translate3d` + `clip-path`）+ 0 帧动画期重排 + 0px 右边缘露白 + 图标水平锚点纹丝不动 + 文字平滑淡入淡出」，同步覆盖 `MainInboxView` 与 `DraftsView`，并顺带为自定义文件夹分组补齐 CSS Grid `grid-template-rows` 顺滑折叠过渡与 `prefers-reduced-motion` 无障碍降级
 - [x] **P1 - PC 桌面端禁用浏览器默认右键菜单与高危快捷键（去网页套壳感 + 素笺原生文本编辑/链接菜单）**：彻底移除 Edge WebView2 默认弹出的「返回 / 刷新 / 另存为 HTML / 打印 / 更多工具共享」网页菜单，在保留已有文件夹与邮件业务右键菜单的前提下，为输入框/写信编辑器提供素笺风格「剪切 / 复制 / 粘贴 / 全选」、为正文划词与链接提供「复制 / 复制链接 / 浏览器打开」轻浮层菜单，并在生产环境桌面端拦截 `F5`/`Ctrl+R`/`Ctrl+P`/`Ctrl+S`/`Ctrl+U`/`Alt+←→` 防整页重载与误打断，开发模式保留调试快捷键且移动端零干扰
@@ -4843,6 +4844,110 @@ PC 桌面端当前未做全局 WebView 右键拦截，在空白区、阅读区�
 - `src/utils/composeRichText.ts`（双轨发信序列化接入）
 - `src/views/AccountSettingsView.tsx` + `src/components/MobileAccountCenter.tsx`（多账户独立签名配置 + 快捷语法条 + 实时预览）
 - `src/views/ComposeView.tsx`（切换发件账户自动联动签名 + MD 预览渲染）
+
+### 5. 给施工 AI 的可直接复制指令
+> 请严格参照本规格书第 1–4 节及仓库根目录 `GEMINI.md` 施工，完整 Prompt 见本次架构师对话输出《AI Studio 施工专用 Prompt》。
+
+---
+
+## Bug 修复规格书：根治 Windows 无边框窗口拖动永久死锁（绕开 `tao 0.37.3` `state.dragging` 卡死与 `DesktopTitleBar` 误触发治理）
+
+> **制定日期**：2026-12-31
+> **架构基线**：`714aff2`（`v1.3.1`）
+> **用户反馈现象**：PC 桌面端（Windows 无边框 `decorations: false`）在弹出顶部更新提示横幅（`UpdateNoticeBanner`）或日常操作后，按住顶部自定义标题栏无法拖动软件窗口位置；只要拖一下窗口边缘修改窗口大小（Resize），立刻就又能拖动窗口位置了。
+
+---
+
+### 1. 铁证级根因解剖（为何「拖不动，但改一下大小立刻恢复」）
+
+直接审查 `src-tauri/Cargo.lock` 锁定的 `tao 0.37.3` Windows 平台源码（`tao-0.37.3/src/platform_impl/windows/window.rs:485-519` 与 `event_loop.rs:977-985`）以及前端 [DesktopTitleBar.tsx](src/components/DesktopTitleBar.tsx)，锁定 **3 重精确叠加根因**：
+
+1. **终极主因：`tao 0.37.3` Windows `start_dragging()` 存在永久状态死锁**
+   - `win.start_dragging()` 底层进入 `tao::handle_os_dragging(HTCAPTION)`：
+     - 先把互斥状态 `window_state.dragging` 置为 `true`；若已经是 `true`，直接 `return` 且返回 `Ok(())`，**什么都不做**。
+     - 整个 `tao-0.37.3` 代码库中，**唯一**将 `state.dragging` 置回 `false` 的地方是 `event_loop.rs:977-982` 的 `WM_EXITSIZEMOVE` 消息处理！
+   - 只要任意一次 `start_dragging()` 调用后 Windows **没有进入系统 Move 模态循环**（因此不会派发 `WM_EXITSIZEMOVE`），例如：
+     - 单击标题栏就松手（异步 IPC 到达主线程时左键已松开或未移动）；
+     - 双击标题栏最大化/还原（第 1 击 `mousedown` 已将 `dragging = true` 锁死，第 2 击走 `toggleMaximize()` 从未进入 SizeMove 循环）；
+     - 窗口处于最大化/失焦态或刚弹出更新横幅时在标题栏轻点激活；
+     **`state.dragging` 就会永久卡死在 `true`**，后续无论怎么按住标题栏猛拖，全部被 `tao` 静默丢弃！
+   - **同时存在次生 Bug**：`tao-0.37.3/src/platform_impl/windows/window.rs:517` 向 `PostMessageW(WM_NCLBUTTONDOWN)` 传入了 `LPARAM(&points as *const _ as _)`（栈上局部变量地址指针而非 `MAKELPARAM(x, y)` 物理坐标），本身就容易导致异常坐标判断。
+   - **为何“改一下窗口大小立刻能拖”**：拖拽窗口边框 Resize 走原生 Win32 `WM_NCHITTEST`，绕开了 `handle_os_dragging`；松手完成 Resize 时 Windows 必然派发 `WM_EXITSIZEMOVE`，**顺带把卡死的 `state.dragging` 重置回 `false`**，死锁瞬间解除！
+
+2. **放大器：`DesktopTitleBar.tsx` 在 `mousedown` 零位移时立即调用 `startWindowDrag`**
+   - 当前 `DesktopTitleBar.tsx:157-165` 在非最大化状态下，左键刚按下（尚未移动 1px、还不确定用户是要单击激活窗口还是双击最大化）就立刻发送 `start_window_drag` IPC；
+   - 这导致每一次单击标题栏或双击标题栏都会必然踩中上述 `tao` 永久死锁，且第 1 击的拖动 IPC 会与第 2 击的 `toggleMaximize()` 形成竞态。
+
+3. **辅助隐患：`commands.rs:1459-1461` 在拖动前主动 `win.set_focus()` 且未校验主鼠标键仍按下**
+   - 在 Windows 上，异步 IPC 到达 Rust 时若用户已松开左键，仍向窗口发送 `WM_NCLBUTTONDOWN` 属于无效空发；而在 `ReleaseCapture()` 之前人为调 `win.set_focus()` 也可能干扰当前鼠标左键上下文（原生 `WM_NCLBUTTONDOWN(HTCAPTION)` 本身会自动激活前置窗口）。
+
+---
+
+### 2. 前后端协同治本方案（零新增第三方 Crate 依赖，全平台零回归）
+
+#### 2.1 Rust 后端（`src-tauri/src/commands.rs`）：Windows 端绕开 `tao::start_dragging` 死锁，走原生 Win32 `WM_NCLBUTTONDOWN`
+1. **新增私有模块 `#[cfg(target_os = "windows")] mod win32_drag`**（零 `Cargo.toml` 依赖变更，直接链接系统 `user32`）：
+   - 最小化 FFI 声明 5 个标准 Win32 API：
+     - `ReleaseCapture() -> i32`
+     - `GetCursorPos(lp_point: *mut Point) -> i32`（`#[repr(C)] struct Point { x: i32, y: i32 }`）
+     - `GetAsyncKeyState(v_key: i32) -> i16`
+     - `GetSystemMetrics(n_index: i32) -> i32`（用 `SM_SWAPBUTTON = 23` 自动兼容左手鼠标用户，判断 `VK_RBUTTON = 0x02` 或 `VK_LBUTTON = 0x01`）
+     - `PostMessageW(hwnd: *mut c_void, msg: u32, wparam: usize, lparam: isize) -> i32`
+   - 提供 `is_primary_mouse_button_down() -> bool`：`GetAsyncKeyState(primary_vk) < 0`；
+   - 提供 `start_native_caption_drag(hwnd_raw: usize) -> bool`：
+     - 若 `hwnd_raw == 0 || !is_primary_mouse_button_down()` 直接返回 `false`（用户已松手绝不空发）；
+     - 调用 `GetCursorPos(&mut pt)` 读取真实物理屏幕坐标；
+     - **严格按 Win32 `MAKELPARAM` 打包坐标（完整支持多显示器副屏负坐标二进制补码）**：
+       ```rust
+       let x = (pt.x as i16 as u16) as usize;
+       let y = (pt.y as i16 as u16) as usize;
+       let lparam = (x | (y << 16)) as isize;
+       ```
+     - 调用 `ReleaseCapture()` 释放 WebView2 鼠标捕获；
+     - 发送 `PostMessageW(hwnd_raw as *mut c_void, WM_NCLBUTTONDOWN /* 0x00A1 */, HTCAPTION /* 2 */, lparam) != 0`；
+     - **全程不触碰 `tao` 内部有毒的 `window_state.dragging` 锁**，永不死锁，且 100% 保留 Windows 10/11 原生 Aero Snap 顶边最大化、分屏与跨显示器 DPI 拖动体验！
+
+2. **改造 `start_window_drag`（`src-tauri/src/commands.rs:1441`）**：
+   - **`#[cfg(not(desktop))]`**：保持 `let _ = (app, unmaximize_if_needed, cursor_x_ratio); Ok(())`，保证 Android 交叉编译零警告零报错；
+   - **`#[cfg(target_os = "windows")]`**：
+     1. 获取 `main` 窗口 `let Some(win) = app.get_webview_window("main") else { return Ok(()); };`；
+     2. 先守卫检查 `if !win32_drag::is_primary_mouse_button_down() { return Ok(()); }`（松手直接忽略）；
+     3. 若 `win.is_minimized().unwrap_or(false)` 先 `let _ = win.unminimize();`；
+     4. 若 `unmaximize_if_needed.unwrap_or(false) && win.is_maximized().unwrap_or(false)`：保留现有「读取 `cursor_pos` → `win.unmaximize()` → 读取还原后 `outer_size` → 按 `cursor_x_ratio.clamp(0.15, 0.85)` 将窗口重定位至光标正下方」的丝滑拖离还原逻辑；
+     5. 读取 `let hwnd_raw = win.hwnd().map_err(|e| format!("获取窗口句柄失败: {}", e))?.0 as usize;`（严禁 `.unwrap()` / `.expect()`）；
+     6. 通过 `app.run_on_main_thread(move || { let _ = win32_drag::start_native_caption_drag(hwnd_raw); }).map_err(|e| format!("窗口拖动调度失败: {}", e))?;` 在主线程安全执行（内部会再次校验 `is_primary_mouse_button_down()`，彻底杜绝排队期间松手造成的幽灵拖动）；
+   - **`#[cfg(all(desktop, not(target_os = "windows")))]`**：保留原有非 Windows（macOS / Linux）分支的 `win.start_dragging()` 逻辑，零回归。
+
+#### 2.2 前端标题栏（`src/components/DesktopTitleBar.tsx`）：废除零位移盲发，统一移动阈值单次触发
+1. **彻底移除 `mousedown` 瞬间（`if (!wasMaximized)` 分支）的立即 `startWindowDrag` 调用**：
+   - 左键按下（`e.button === 0` 且未命中交互元素 `button, a, input, select, textarea, [data-no-drag="true"]`）时：
+     - `e.preventDefault()` + 清理既有临时监听 `dragCleanupRef.current?.()`；
+     - 若 `e.detail === 2`：直接 `getCurrentWindow().toggleMaximize()` 并返回（再也不会在第 1 击偷偷发拖动跟双击最大化打架！）；
+     - 清理残留选区 `window.getSelection()?.removeAllRanges()`；
+     - 记录起点 `(startX, startY) = (e.screenX, e.screenY)` 与水平比例 `cursorXRatio`（`clamp(0.15, 0.85)`）；
+     - 注册临时 `window` 级 `mousemove` / `mouseup` / `blur` 监听：
+       - 若 `(ev.buttons & 1) === 0` 立即 `cleanup()`；
+       - 仅当移动距离 `Math.hypot(ev.screenX - startX, ev.screenY - startY) >= threshold`（非最大化 `3px` 几乎零感知跟手；最大化 `6px` 防止轻抖误还原）时，立即 `cleanup()` 并**单次调用** `mailService.startWindowDrag({ unmaximizeIfNeeded: true, cursorXRatio })`；
+       - 注意 `unmaximizeIfNeeded` 统一传 `true`：因为只有在用户确已拖动超过阈值后才触发，后端始终以实时 `win.is_maximized()` 为准，彻底消除前后端最大化状态不同步引发的卡死！
+2. **保留完备清理与跨路由一致体验**：
+   - `useEffect` 卸载、`mouseup`、`blur` 时 100% 清理临时监听器，零泄漏；
+   - 保持 `DesktopTitleBar` 在全路由及 `UpdateNoticeBanner` 展示期间 `z-40`、`shrink-0`、无遮挡、严禁叠加 `data-tauri-drag-region`。
+
+---
+
+### 3. QA 排雷与验收清单
+1. **连续单击标题栏 10 次后再拖动**：每次单击不触发拖动、绝不锁死，第 11 次按住拖动立刻丝滑移动（彻底击毙原 `tao` 永久死锁）。
+2. **双击标题栏最大化 → 再双击还原 → 立即拖动**：全程流畅无卡死；最大化状态下单击标题栏不误还原，按住拖动 `>= 6px` 丝滑还原并跟随光标移动。
+3. **弹出更新横幅（`UpdateNoticeBanner`）期间拖动**：弹出“发现素笺新版本”横幅后，无论先点击横幅/标题栏还是直接按住顶部标题栏拖动，无需先修改窗口大小即可一次丝滑拖动。
+4. **Windows Aero Snap 与多显示器**：拖至屏幕顶边可触发最大化、拖至左右边缘可分屏、在主屏左侧/上方负坐标副屏中拖动窗口位置不瞬移不报错。
+5. **编译与安全门禁**：
+   - `fnm exec --using=22 cmd /c "npx tsc --noEmit && npm run build"` 0 报错；
+   - `cargo check --manifest-path src-tauri/Cargo.toml` 与 `cargo test --manifest-path src-tauri/Cargo.toml --lib` 全绿；
+   - Rust 新增代码 0 `.unwrap()` / `.expect()`，且 `#[cfg(target_os = "windows")]` / `#[cfg(all(desktop, not(target_os = "windows")))]` / `#[cfg(not(desktop))]` 三分支完整隔离，不破坏 macOS / Android 构建。
+
+### 4. 改动文件范围
+- `src-tauri/src/commands.rs`（新增 `#[cfg(target_os = "windows")] mod win32_drag` 并重构 `start_window_drag` 绕开 `tao` 死锁）
+- `src/components/DesktopTitleBar.tsx`（废除 `mousedown` 零位移立即触发，改为统一移动阈值单次触发 + 始终 `unmaximizeIfNeeded: true`）
 
 ### 5. 给施工 AI 的可直接复制指令
 > 请严格参照本规格书第 1–4 节及仓库根目录 `GEMINI.md` 施工，完整 Prompt 见本次架构师对话输出《AI Studio 施工专用 Prompt》。
