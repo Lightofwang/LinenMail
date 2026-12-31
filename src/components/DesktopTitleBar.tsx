@@ -116,7 +116,7 @@ export const DesktopTitleBar: React.FC<DesktopTitleBarProps> = ({ subtitle }) =>
     const startY = e.screenY;
     const wasMaximized = isMaximizedRef.current;
 
-    let retryTriggered = false;
+    let dragTriggered = false;
     const cleanup = () => {
       window.removeEventListener('mousemove', onMouseMove);
       window.removeEventListener('mouseup', cleanup);
@@ -127,18 +127,14 @@ export const DesktopTitleBar: React.FC<DesktopTitleBarProps> = ({ subtitle }) =>
     };
 
     const onMouseMove = (ev: MouseEvent) => {
-      if (retryTriggered) {
-        cleanup();
-        return;
-      }
-      if ((ev.buttons & 1) === 0) {
+      if (dragTriggered || (ev.buttons & 1) === 0) {
         cleanup();
         return;
       }
       const dist = Math.hypot(ev.screenX - startX, ev.screenY - startY);
-      const threshold = wasMaximized ? 6 : 4;
+      const threshold = wasMaximized ? 6 : 3;
       if (dist >= threshold) {
-        retryTriggered = true;
+        dragTriggered = true;
         cleanup();
         void mailService
           .startWindowDrag({
@@ -153,15 +149,6 @@ export const DesktopTitleBar: React.FC<DesktopTitleBarProps> = ({ subtitle }) =>
     window.addEventListener('mousemove', onMouseMove);
     window.addEventListener('mouseup', cleanup);
     window.addEventListener('blur', cleanup);
-
-    if (!wasMaximized) {
-      void mailService
-        .startWindowDrag({
-          unmaximizeIfNeeded: false,
-          cursorXRatio,
-        })
-        .catch(() => {});
-    }
   };
 
   const handleMinimize = () => {

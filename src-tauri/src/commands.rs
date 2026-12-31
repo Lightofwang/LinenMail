@@ -1437,6 +1437,65 @@ pub fn restore_and_focus_main_window(app: &AppHandle) {
     }
 }
 
+#[cfg(target_os = "windows")]
+mod win32_drag {
+    use std::ffi::c_void;
+
+    const SM_SWAPBUTTON: i32 = 23;
+    const VK_LBUTTON: i32 = 0x01;
+    const VK_RBUTTON: i32 = 0x02;
+    const WM_NCLBUTTONDOWN: u32 = 0x00A1;
+    const HTCAPTION: usize = 2;
+
+    #[repr(C)]
+    #[derive(Default)]
+    struct Point {
+        x: i32,
+        y: i32,
+    }
+
+    #[link(name = "user32")]
+    extern "system" {
+        fn ReleaseCapture() -> i32;
+        fn GetCursorPos(lp_point: *mut Point) -> i32;
+        fn GetAsyncKeyState(v_key: i32) -> i16;
+        fn GetSystemMetrics(n_index: i32) -> i32;
+        fn PostMessageW(hwnd: *mut c_void, msg: u32, wparam: usize, lparam: isize) -> i32;
+    }
+
+    pub fn is_primary_mouse_button_down() -> bool {
+        unsafe {
+            let primary_vk = if GetSystemMetrics(SM_SWAPBUTTON) != 0 {
+                VK_RBUTTON
+            } else {
+                VK_LBUTTON
+            };
+            GetAsyncKeyState(primary_vk) < 0
+        }
+    }
+
+    pub fn pack_lparam(x: i32, y: i32) -> isize {
+        let low = (x as i16 as u16) as usize;
+        let high = (y as i16 as u16) as usize;
+        (low | (high << 16)) as isize
+    }
+
+    pub fn start_native_caption_drag(hwnd_raw: usize) -> bool {
+        if hwnd_raw == 0 || !is_primary_mouse_button_down() {
+            return false;
+        }
+        unsafe {
+            let mut pt = Point::default();
+            if GetCursorPos(&mut pt) == 0 {
+                return false;
+            }
+            let lparam = pack_lparam(pt.x, pt.y);
+            let _ = ReleaseCapture();
+            PostMessageW(hwnd_raw as *mut c_void, WM_NCLBUTTONDOWN, HTCAPTION, lparam) != 0
+        }
+    }
+}
+
 #[tauri::command]
 pub fn start_window_drag(
     app: AppHandle,
@@ -1449,7 +1508,51 @@ pub fn start_window_drag(
         Ok(())
     }
 
-    #[cfg(desktop)]
+    #[cfg(target_os = "windows")]
+    {
+        let Some(win) = app.get_webview_window("main") else {
+            return Ok(());
+        };
+        if !win32_drag::is_primary_mouse_button_down() {
+            return Ok(());
+        }
+        if win.is_minimized().unwrap_or(false) {
+            let _ = win.unminimize();
+        }
+        if unmaximize_if_needed.unwrap_or(false) && win.is_maximized().unwrap_or(false) {
+            let cursor_pos = win.cursor_position().ok();
+            let _ = win.unmaximize();
+            let outer_size = win.outer_size().ok();
+            if let (Some(cursor_pos), Some(outer_size)) = (cursor_pos, outer_size) {
+                let ratio = cursor_x_ratio
+                    .filter(|v| v.is_finite())
+                    .unwrap_or(0.5)
+                    .clamp(0.15, 0.85);
+                let monitor_top = win
+                    .current_monitor()
+                    .ok()
+                    .flatten()
+                    .map(|m| m.position().y as f64)
+                    .unwrap_or(0.0);
+                let target_x = (cursor_pos.x - (outer_size.width as f64) * ratio).round() as i32;
+                let target_y = (cursor_pos.y - 16.0).round().max(monitor_top) as i32;
+                let _ = win.set_position(tauri::Position::Physical(
+                    tauri::PhysicalPosition::new(target_x, target_y),
+                ));
+            }
+        }
+        let hwnd_raw = win
+            .hwnd()
+            .map_err(|e| format!("获取窗口句柄失败: {}", e))?
+            .0 as usize;
+        app.run_on_main_thread(move || {
+            let _ = win32_drag::start_native_caption_drag(hwnd_raw);
+        })
+        .map_err(|e| format!("窗口拖动调度失败: {}", e))?;
+        Ok(())
+    }
+
+    #[cfg(all(desktop, not(target_os = "windows")))]
     {
         let Some(win) = app.get_webview_window("main") else {
             return Ok(());
@@ -1637,5 +1740,17 @@ mod tests {
         let top = select_top_incoming_notifications(&items, 3);
         let ids: Vec<&str> = top.into_iter().map(|n| n.email_id.as_str()).collect();
         assert_eq!(ids, vec!["n3", "n2", "n1"]);
+    }
+
+    #[cfg(target_os = "windows")]
+    #[test]
+    fn test_win32_drag_pack_lparam_handles_negative_multimonitor_coords() {
+        let pos = win32_drag::pack_lparam(640, 120) as usize;
+        assert_eq!((pos & 0xFFFF) as u16 as i16 as i32, 640);
+        assert_eq!(((pos >> 16) & 0xFFFF) as u16 as i16 as i32, 120);
+
+        let neg = win32_drag::pack_lparam(-500, -120) as usize;
+        assert_eq!((neg & 0xFFFF) as u16 as i16 as i32, -500);
+        assert_eq!(((neg >> 16) & 0xFFFF) as u16 as i16 as i32, -120);
     }
 }
